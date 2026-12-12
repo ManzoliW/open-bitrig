@@ -25,6 +25,16 @@ pub const SCROLLBACK_LIMIT: usize = 512 * 1024;
 /// How long to wait for remaining output after the process ends.
 pub const DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 
+/// "Where is the cursor?" (DSR 6). On Windows, ConPTY asks this once at start
+/// and holds the program until it gets an answer.
+const CURSOR_QUERY: &[u8] = b"\x1b[6n";
+
+/// Answer to [`CURSOR_QUERY`]: top-left corner.
+const CURSOR_REPLY: &[u8] = b"\x1b[1;1R";
+
+/// How much early output is searched for ConPTY's start-up cursor query.
+const STARTUP_QUERY_WINDOW: usize = 4096;
+
 const CHANNEL_CAPACITY: usize = 1024;
 
 #[derive(Debug, thiserror::Error)]
@@ -149,7 +159,7 @@ impl Session {
         let reader_inner = Arc::clone(&inner);
         std::thread::Builder::new()
             .name("agent-reader".into())
-            .spawn(move || read_output(reader, &reader_inner, drained_tx))?;
+            .spawn(move || read_output(reader, &reader_inner, drained_tx, cfg!(windows)))?;
 
         let waiter_inner = Arc::clone(&inner);
         std::thread::Builder::new()
@@ -219,6 +229,13 @@ impl Session {
             Ok(()) => Ok(()),
             // It may have ended between the check and the kill.
             Err(_) if self.status() != Status::Running => Ok(()),
+            // portable-pty 0.9's Windows killer reports a successful
+            // TerminateProcess as an error (its check is inverted), so the
+            // result says nothing there; the waiter thread reports the exit.
+            Err(e) if cfg!(windows) => {
+                tracing::debug!("ignoring Windows kill result: {e}");
+                Ok(())
+            }
             Err(e) => Err(e.into()),
         }
     }
@@ -239,25 +256,59 @@ impl Session {
     }
 }
 
-fn read_output(mut reader: Box<dyn Read + Send>, inner: &Inner, drained: mpsc::Sender<()>) {
+/// Copies terminal output into the scrollback and to attached clients.
+///
+/// With `answer_startup_query` (Windows), the first cursor-position query in
+/// the early output is answered here and removed from the output. Otherwise
+/// the program would wait for an answer only an attached terminal could give,
+/// and a terminal that attaches later would answer it again from the
+/// scrollback, typing stray characters into the program.
+fn read_output(
+    mut reader: Box<dyn Read + Send>,
+    inner: &Inner,
+    drained: mpsc::Sender<()>,
+    answer_startup_query: bool,
+) {
     let mut buf = [0u8; 8192];
+    let mut watching = answer_startup_query;
+    let mut seen = 0usize;
     loop {
-        match reader.read(&mut buf) {
+        let n = match reader.read(&mut buf) {
             Ok(0) => break,
-            Ok(n) => {
-                let chunk: Arc<[u8]> = Arc::from(&buf[..n]);
-                let mut state = lock(&inner.state);
-                state.scrollback.extend(chunk.iter());
-                let excess = state.scrollback.len().saturating_sub(SCROLLBACK_LIMIT);
-                state.scrollback.drain(..excess);
-                let _ = state.events.send(Event::Output(chunk));
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             // Linux reports EIO once the process side closes: that is the end.
             Err(_) => break,
+        };
+        let mut chunk = buf[..n].to_vec();
+        if watching {
+            if let Some(at) = find(&chunk, CURSOR_QUERY) {
+                chunk.drain(at..at + CURSOR_QUERY.len());
+                if let Some(writer) = lock(&inner.writer).as_mut() {
+                    let _ = writer.write_all(CURSOR_REPLY).and_then(|()| writer.flush());
+                }
+                watching = false;
+            }
+            seen += n;
+            if seen >= STARTUP_QUERY_WINDOW {
+                watching = false;
+            }
         }
+        if chunk.is_empty() {
+            continue;
+        }
+        let chunk: Arc<[u8]> = chunk.into();
+        let mut state = lock(&inner.state);
+        state.scrollback.extend(chunk.iter());
+        let excess = state.scrollback.len().saturating_sub(SCROLLBACK_LIMIT);
+        state.scrollback.drain(..excess);
+        let _ = state.events.send(Event::Output(chunk));
     }
     let _ = drained.send(());
+}
+
+fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack.windows(needle.len()).position(|w| w == needle)
 }
 
 #[cfg(test)]
@@ -321,6 +372,53 @@ mod tests {
         let all = text(&session);
         assert!(all.contains("two"), "{all:?}");
         assert!(all.ends_with(&*seen), "{all:?} / {seen:?}");
+    }
+
+    #[test]
+    fn startup_cursor_query_is_answered_and_hidden() {
+        let (events, _) = broadcast::channel(16);
+        let reply = Arc::new(Mutex::new(Vec::new()));
+
+        struct Shared(Arc<Mutex<Vec<u8>>>);
+        impl Write for Shared {
+            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+                lock(&self.0).extend_from_slice(b);
+                Ok(b.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        #[derive(Debug)]
+        struct NoKill;
+        impl ChildKiller for NoKill {
+            fn kill(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+            fn clone_killer(&self) -> Box<dyn ChildKiller + Send + Sync> {
+                Box::new(NoKill)
+            }
+        }
+
+        let inner = Inner {
+            state: Mutex::new(State {
+                scrollback: VecDeque::new(),
+                status: Status::Running,
+                events,
+            }),
+            master: Mutex::new(None),
+            writer: Mutex::new(Some(Box::new(Shared(Arc::clone(&reply))))),
+            killer: Mutex::new(Box::new(NoKill)),
+        };
+        let output = b"\x1b[?25l\x1b[6nhello \x1b[6n".to_vec();
+        let (tx, _rx) = mpsc::channel();
+        read_output(Box::new(std::io::Cursor::new(output)), &inner, tx, true);
+
+        assert_eq!(*lock(&reply), CURSOR_REPLY);
+        let kept: Vec<u8> = lock(&inner.state).scrollback.iter().copied().collect();
+        // The first query is answered and removed; later ones are the
+        // program's own and go to the attached terminal.
+        assert_eq!(kept, b"\x1b[?25lhello \x1b[6n");
     }
 
     #[tokio::test]
