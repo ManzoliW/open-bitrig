@@ -11,7 +11,7 @@ use crossterm::terminal;
 use futures_util::StreamExt;
 use rig_core::client::Client;
 use rig_proto::methods::{
-    AgentAttach, AgentExit, AgentExitParams, AgentIdParams, AgentInfo, AgentInput,
+    AgentAttach, AgentDetach, AgentExit, AgentExitParams, AgentIdParams, AgentInfo, AgentInput,
     AgentInputParams, AgentKill, AgentList, AgentOutput, AgentOutputParams, AgentResize,
     AgentResizeParams, AgentSpawn, AgentSpawnParams, AgentStatus, NotificationMethod,
 };
@@ -151,15 +151,21 @@ pub async fn attach(client: &Client, id: &str) -> anyhow::Result<()> {
     let attached = client
         .call::<AgentAttach>(AgentIdParams { id: id.to_owned() })
         .await?;
+    let running = attached.info.status == AgentStatus::Running;
+    // Decide before printing anything: a finished session's output can go to
+    // a file or pipe, but a live one needs a terminal to type into.
+    if running && !crossterm::tty::IsTty::is_tty(&std::io::stdin()) {
+        let _ = client
+            .call::<AgentDetach>(AgentIdParams { id: id.to_owned() })
+            .await;
+        bail!("`rig agent attach` needs an interactive terminal while the agent runs");
+    }
     let mut stdout = std::io::stdout();
     stdout.write_all(&BASE64.decode(&attached.scrollback)?)?;
     stdout.flush()?;
-    if let AgentStatus::Exited { .. } = attached.info.status {
+    if !running {
         println!("\n[agent {id} {}]", status_text(&attached.info.status));
         return Ok(());
-    }
-    if !crossterm::tty::IsTty::is_tty(&std::io::stdin()) {
-        bail!("`rig agent attach` needs an interactive terminal");
     }
 
     eprintln!("[attached to agent {id}; {DETACH_HINT} detaches]\r");
