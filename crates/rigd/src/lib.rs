@@ -34,6 +34,7 @@ use tokio::sync::{broadcast, mpsc};
 use tokio::task::JoinHandle;
 
 pub mod agents;
+pub mod env;
 
 use agents::Agents;
 

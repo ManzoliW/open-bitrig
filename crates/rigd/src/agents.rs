@@ -65,6 +65,7 @@ impl Agents {
                     tree.path.to_string_lossy().into_owned(),
                 ),
             ],
+            remove_env: crate::env::agent_env_denylist(),
             cols: params.cols,
             rows: params.rows,
         })

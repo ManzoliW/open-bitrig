@@ -22,6 +22,11 @@ cargo run -p rigd -- --version     # the daemon
 
 Release binaries end up in `target/release/` after `cargo build --release`.
 
+On Windows a running program's file is locked, so stop `rigd` before
+rebuilding, or install a copy for daily use with
+`cargo install --path crates/rigd` and `cargo install --path crates/rig-cli`
+(they go to `~/.cargo/bin`).
+
 ## Run
 
 ```sh
@@ -48,6 +53,10 @@ Worktrees go in `~/.rig/worktrees/<repo>-<hash>/<branch>`. A new branch starts
 from `HEAD` (or `--base <commit>`); an existing branch is checked out. When an
 agent's work is done, merge its branch as usual and remove the worktree with
 `git worktree remove <path>`. Stopping `rigd` stops every agent.
+
+Agents get `rigd`'s environment minus the markers of whatever tool `rigd` was
+started in (Claude Code, Orca, VS Code, the terminal itself), so start `rigd`
+wherever is convenient.
 
 ## Tokens
 

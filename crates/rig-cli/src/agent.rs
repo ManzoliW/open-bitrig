@@ -8,7 +8,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use crossterm::event::{Event, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crossterm::terminal;
-use futures_util::StreamExt;
+use futures_util::{FutureExt, StreamExt};
 use rig_core::client::Client;
 use rig_proto::methods::{
     AgentAttach, AgentDetach, AgentExit, AgentExitParams, AgentIdParams, AgentInfo, AgentInput,
@@ -197,16 +197,32 @@ pub async fn attach(client: &Client, id: &str) -> anyhow::Result<()> {
             }
             event = keys.next() => {
                 let Some(event) = event else { break Ended::Detached };
-                match event? {
-                    Event::Key(key) if is_detach(&key) => break Ended::Detached,
-                    Event::Key(key) => {
-                        if let Some(bytes) = key_bytes(&key) {
-                            input(client, id, &bytes).await?;
+                // Take everything that is already waiting, so input that
+                // arrived together (a paste, a terminal's reply) is sent in
+                // one write. rigd strips terminal replies per write.
+                let mut batch = vec![event?];
+                while let Some(Some(next)) = keys.next().now_or_never() {
+                    batch.push(next?);
+                }
+                let mut bytes = Vec::new();
+                let mut detach = false;
+                for event in batch {
+                    match event {
+                        Event::Key(key) if is_detach(&key) => {
+                            detach = true;
+                            break;
                         }
+                        Event::Key(key) => bytes.extend(key_bytes(&key).unwrap_or_default()),
+                        Event::Paste(text) => bytes.extend_from_slice(text.as_bytes()),
+                        Event::Resize(cols, rows) => resize(client, id, cols, rows).await?,
+                        _ => {}
                     }
-                    Event::Paste(text) => input(client, id, text.as_bytes()).await?,
-                    Event::Resize(cols, rows) => resize(client, id, cols, rows).await?,
-                    _ => {}
+                }
+                if !bytes.is_empty() {
+                    input(client, id, &bytes).await?;
+                }
+                if detach {
+                    break Ended::Detached;
                 }
             }
         }
