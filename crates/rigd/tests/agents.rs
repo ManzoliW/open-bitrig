@@ -136,7 +136,11 @@ async fn attached_client_streams_output_and_sends_input() {
     let mut notes = client.take_notifications().unwrap();
 
     let (cmd, args): (&str, &[&str]) = if cfg!(windows) {
-        ("cmd", &["/Q", "/C", "set /p LINE= & echo got:%LINE%"])
+        // /V:ON and !LINE!: %LINE% would be expanded before `set /p` runs.
+        (
+            "cmd",
+            &["/V:ON", "/Q", "/C", "set /p LINE= & echo got:!LINE!"],
+        )
     } else {
         ("sh", &["-c", "read LINE; echo got:$LINE"])
     };

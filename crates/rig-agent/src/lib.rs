@@ -430,10 +430,18 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
     #[tokio::test]
     async fn input_reaches_the_process() {
-        let session = Session::spawn(shell("read line; echo got:$line")).unwrap();
+        let session = if cfg!(windows) {
+            // /V:ON and !LINE!: %LINE% would be expanded before `set /p` runs.
+            Session::spawn(options(
+                "cmd",
+                &["/V:ON", "/Q", "/C", "set /p LINE= & echo got:!LINE!"],
+            ))
+            .unwrap()
+        } else {
+            Session::spawn(shell("read line; echo got:$line")).unwrap()
+        };
         session.write(b"ping\r").unwrap();
         assert_eq!(session.wait().await, Some(0));
         assert!(text(&session).contains("got:ping"), "{:?}", text(&session));
