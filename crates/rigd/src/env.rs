@@ -40,9 +40,44 @@ pub const AGENT_ENV_DENYLIST: &[&str] = &[
     "WINDOW",
 ];
 
+/// Defaults that Claude Code's tool shell sets for its own non-interactive
+/// commands. In an agent's interactive terminal they do harm: `GIT_EDITOR=true`
+/// makes `git commit` without `-m` save an empty message, `NO_COLOR` turns
+/// colour off. Removed only when `rigd` itself runs in such a shell (see
+/// [`started_from_claude_tool_shell`]); otherwise they are the user's own.
+pub const CLAUDE_TOOL_SHELL_DEFAULTS: &[&str] = &[
+    "NO_COLOR",
+    "FORCE_HYPERLINK",
+    "GIT_EDITOR",
+    "GIT_TERMINAL_PROMPT",
+    "GCM_INTERACTIVE",
+    "PYTHONIOENCODING",
+    "POWERLEVEL9K_DISABLE_CONFIGURATION_WIZARD",
+    "COREPACK_ENABLE_AUTO_PIN",
+    "PSExecutionPolicyPreference",
+];
+
+/// True when `rigd` was started from a Claude Code tool shell.
+pub fn started_from_claude_tool_shell() -> bool {
+    std::env::vars_os().any(|(key, _)| key.eq_ignore_ascii_case("CLAUDECODE"))
+}
+
 /// The deny list as owned patterns, for [`rig_agent::SpawnOptions`].
 pub fn agent_env_denylist() -> Vec<String> {
-    AGENT_ENV_DENYLIST.iter().map(|s| (*s).to_owned()).collect()
+    denylist(started_from_claude_tool_shell())
+}
+
+fn denylist(from_claude_tool_shell: bool) -> Vec<String> {
+    let extra: &[&str] = if from_claude_tool_shell {
+        CLAUDE_TOOL_SHELL_DEFAULTS
+    } else {
+        &[]
+    };
+    AGENT_ENV_DENYLIST
+        .iter()
+        .chain(extra)
+        .map(|s| (*s).to_owned())
+        .collect()
 }
 
 #[cfg(test)]
@@ -50,8 +85,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn tool_shell_defaults_only_go_when_started_from_one() {
+        assert!(!rig_agent::env_matches("GIT_EDITOR", &denylist(false)));
+        assert!(!rig_agent::env_matches("NO_COLOR", &denylist(false)));
+        assert!(rig_agent::env_matches("GIT_EDITOR", &denylist(true)));
+        assert!(rig_agent::env_matches("no_color", &denylist(true)));
+    }
+
+    #[test]
     fn denylist_covers_the_variables_seen_on_windows() {
-        let list = agent_env_denylist();
+        let list = denylist(false);
         for name in [
             "CLAUDECODE",
             "CLAUDE_CODE_SESSION_ID",

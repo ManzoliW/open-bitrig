@@ -135,6 +135,28 @@ pub fn worktree_path(worktrees_root: &Path, repo: &Path, branch: &str) -> PathBu
         .join(folder)
 }
 
+/// The first `<prefix><n>` (n = 1, 2, ...) that is neither a branch of the
+/// repository containing `dir` nor an existing worktree folder.
+///
+/// Used for default branch names, so they never collide with an earlier
+/// session's branch, even across `rigd` restarts.
+pub async fn free_branch(
+    dir: &Path,
+    prefix: &str,
+    worktrees_root: &Path,
+) -> Result<String, WorktreeError> {
+    let repo = repo_root(dir).await?;
+    for n in 1u32.. {
+        let branch = format!("{prefix}{n}");
+        if !branch_exists(&repo, &branch).await?
+            && !worktree_path(worktrees_root, &repo, &branch).exists()
+        {
+            return Ok(branch);
+        }
+    }
+    unreachable!("u32 branch numbers ran out")
+}
+
 /// Makes a worktree of the repository containing `dir`, on `branch`.
 ///
 /// The branch is created from `base` (default `HEAD`) if it does not exist,
@@ -279,6 +301,29 @@ mod tests {
             create(repo.path(), "dup", None, root.path()).await,
             Err(WorktreeError::Exists(_))
         ));
+    }
+
+    #[tokio::test]
+    async fn free_branch_skips_used_names() {
+        let repo = test_repo().await;
+        let root = tempfile::tempdir().unwrap();
+        let first = free_branch(repo.path(), "rig/x-", root.path())
+            .await
+            .unwrap();
+        assert_eq!(first, "rig/x-1");
+        create(repo.path(), &first, None, root.path())
+            .await
+            .unwrap();
+        // A plain branch with the next name is skipped too.
+        git(["-C", &repo.path().to_string_lossy(), "branch", "rig/x-2"])
+            .await
+            .unwrap();
+        assert_eq!(
+            free_branch(repo.path(), "rig/x-", root.path())
+                .await
+                .unwrap(),
+            "rig/x-3"
+        );
     }
 
     #[tokio::test]

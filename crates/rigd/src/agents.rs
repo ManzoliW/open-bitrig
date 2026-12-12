@@ -11,6 +11,8 @@ use rig_proto::rpc::RpcError;
 /// Every session started since `rigd` began, running or exited.
 pub struct Agents {
     worktrees_root: PathBuf,
+    /// Variables of rigd's own that agents do not get.
+    remove_env: Vec<String>,
     sessions: Mutex<Vec<(AgentInfo, Session)>>,
     next_id: Mutex<u32>,
 }
@@ -20,6 +22,7 @@ impl Agents {
     pub fn new(worktrees_root: PathBuf) -> Self {
         Self {
             worktrees_root,
+            remove_env: crate::env::agent_env_denylist(),
             sessions: Mutex::new(Vec::new()),
             next_id: Mutex::new(1),
         }
@@ -34,16 +37,15 @@ impl Agents {
         if params.cmd.trim().is_empty() {
             return Err(RpcError::invalid_params("cmd is empty"));
         }
-        let id = {
-            let mut next = self.next_id.lock().unwrap_or_else(|p| p.into_inner());
-            let id = *next;
-            *next += 1;
-            id.to_string()
+        let branch = match &params.branch {
+            Some(branch) => branch.clone(),
+            None => {
+                let prefix = format!("rig/{}-", program_name(&params.cmd));
+                worktree::free_branch(params.repo.as_ref(), &prefix, &self.worktrees_root)
+                    .await
+                    .map_err(|e| RpcError::failed(e.to_string()))?
+            }
         };
-        let branch = params
-            .branch
-            .clone()
-            .unwrap_or_else(|| format!("rig/{}-{id}", program_name(&params.cmd)));
 
         let tree = worktree::create(
             params.repo.as_ref(),
@@ -53,6 +55,14 @@ impl Agents {
         )
         .await
         .map_err(|e| RpcError::failed(e.to_string()))?;
+
+        // Taken only now, so a failed spawn does not use up an id.
+        let id = {
+            let mut next = self.next_id.lock().unwrap_or_else(|p| p.into_inner());
+            let id = *next;
+            *next += 1;
+            id.to_string()
+        };
 
         let session = Session::spawn(SpawnOptions {
             cmd: params.cmd.clone(),
@@ -65,7 +75,7 @@ impl Agents {
                     tree.path.to_string_lossy().into_owned(),
                 ),
             ],
-            remove_env: crate::env::agent_env_denylist(),
+            remove_env: self.remove_env.clone(),
             cols: params.cols,
             rows: params.rows,
         })

@@ -50,6 +50,13 @@ async fn main() -> anyhow::Result<()> {
         addr = %listener.local_addr()?,
         "rigd listening"
     );
+    if rigd::env::started_from_claude_tool_shell() {
+        tracing::warn!(
+            "rigd was started from a Claude Code tool shell; agents will not get its \
+             session markers or non-interactive defaults (NO_COLOR, GIT_EDITOR, ...). \
+             Start rigd from a normal terminal to pass your own settings unchanged"
+        );
+    }
     let state = Arc::new(ServerState::new(tokens, home.join("worktrees")));
     rigd::serve(listener, Arc::clone(&state), shutdown_signal()).await?;
     state.agents().kill_all();
