@@ -1,0 +1,214 @@
+//! Serves the built web UI (`app/dist`) at `/`, and guards every HTTP
+//! request against DNS rebinding while rigd listens on loopback only.
+//!
+//! The UI is read from disk at request time, so `npm run build` takes effect
+//! without restarting rigd. See docs/decisions/003-desktop-app.md.
+
+use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
+
+use axum::body::Body;
+use axum::extract::{Request, State};
+use axum::http::{HeaderValue, StatusCode, Uri, header};
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Response};
+
+use crate::ServerState;
+
+/// Where rigd finds the UI when the config does not say: `ui/` next to the
+/// executable (installed layout), then the source tree's `app/dist`.
+pub fn default_dir() -> Option<PathBuf> {
+    let beside_exe = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.join("ui")));
+    let source_tree = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("app")
+        .join("dist");
+    [beside_exe, Some(source_tree)]
+        .into_iter()
+        .flatten()
+        .find(|dir| dir.join("index.html").is_file())
+}
+
+/// Content security policy for UI pages: scripts and styles from rigd only
+/// (xterm.js sets inline styles), sockets to rigd only.
+const CSP: &str = "default-src 'self'; style-src 'self' 'unsafe-inline'; \
+     img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'";
+
+const NOT_BUILT: &str = "<!doctype html><meta charset=utf-8><title>rig</title>\
+<p>rigd is running, but the web UI is not built.</p>\
+<p>Build it with <code>npm ci &amp;&amp; npm run build</code> in <code>app/</code>, \
+or set <code>daemon.ui_dir</code> in <code>~/.rig/config.toml</code>.</p>";
+
+/// `GET /*`: a file from the UI folder; paths without an extension get
+/// `index.html`, so the UI can route on the client.
+pub async fn serve(State(state): State<Arc<ServerState>>, uri: Uri) -> Response {
+    let Some(dir) = state.ui_dir() else {
+        return page(StatusCode::OK, "text/html; charset=utf-8", NOT_BUILT.into());
+    };
+    let Some(relative) = safe_relative(uri.path()) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let wants_page = relative.extension().is_none();
+    let file = if wants_page {
+        dir.join("index.html")
+    } else {
+        dir.join(&relative)
+    };
+    match tokio::fs::read(&file).await {
+        Ok(bytes) => {
+            let mut response = page(StatusCode::OK, content_type(&file), bytes.into());
+            // Vite puts a content hash in every asset name.
+            let cache = if relative.starts_with("assets") {
+                "public, max-age=31536000, immutable"
+            } else {
+                "no-cache"
+            };
+            response
+                .headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
+            response
+        }
+        Err(_) => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+fn page(status: StatusCode, content_type: &'static str, body: Body) -> Response {
+    let mut response = (status, body).into_response();
+    let headers = response.headers_mut();
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(CSP),
+    );
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    response
+}
+
+/// The request path as a relative path with only normal components, or
+/// `None` if it tries to leave the UI folder.
+fn safe_relative(path: &str) -> Option<PathBuf> {
+    let mut out = PathBuf::new();
+    for segment in path.split('/').filter(|s| !s.is_empty()) {
+        // Backslashes and drive letters mean something on Windows.
+        if segment.contains(['\\', ':', '%']) {
+            return None;
+        }
+        let mut parts = Path::new(segment).components();
+        match (parts.next(), parts.next()) {
+            (Some(Component::Normal(part)), None) => out.push(part),
+            _ => return None,
+        }
+    }
+    Some(out)
+}
+
+fn content_type(file: &Path) -> &'static str {
+    match file.extension().and_then(|e| e.to_str()).unwrap_or("") {
+        "html" => "text/html; charset=utf-8",
+        "js" | "mjs" => "text/javascript; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "json" | "map" => "application/json",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "ico" => "image/x-icon",
+        "woff2" => "font/woff2",
+        "wasm" => "application/wasm",
+        "txt" => "text/plain; charset=utf-8",
+        _ => "application/octet-stream",
+    }
+}
+
+/// While rigd listens on loopback, only requests addressed to a loopback
+/// name are served. A web page on another site could otherwise point its own
+/// host name at 127.0.0.1 (DNS rebinding) and read the UI or the socket as
+/// same-origin.
+pub async fn check_host(
+    State(state): State<Arc<ServerState>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    if state.loopback_only() {
+        let host = request
+            .headers()
+            .get(header::HOST)
+            .and_then(|h| h.to_str().ok())
+            .unwrap_or("");
+        if !is_loopback_host(host) {
+            tracing::warn!(host, "refused a request for a non-loopback host name");
+            return (StatusCode::FORBIDDEN, "rigd answers only on localhost").into_response();
+        }
+    }
+    next.run(request).await
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    let name = match host.rsplit_once(':') {
+        // `[::1]:7420` or `127.0.0.1:7420`; a bare `[::1]` has `:` inside.
+        Some((name, port))
+            if !port.is_empty()
+                && port.bytes().all(|b| b.is_ascii_digit())
+                && !name.ends_with(':') =>
+        {
+            name
+        }
+        _ => host,
+    };
+    matches!(name, "127.0.0.1" | "localhost" | "[::1]")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn relative_paths_stay_inside() {
+        assert_eq!(safe_relative("/"), Some(PathBuf::new()));
+        assert_eq!(
+            safe_relative("/assets/index-abc.js"),
+            Some(Path::new("assets").join("index-abc.js"))
+        );
+        for bad in [
+            "/../secret",
+            "/assets/../../x",
+            "/./x",
+            "/C:/Windows",
+            "/a\\..\\b",
+            "/%2e%2e/x",
+        ] {
+            assert_eq!(safe_relative(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn loopback_hosts() {
+        for ok in [
+            "127.0.0.1",
+            "127.0.0.1:7420",
+            "localhost:7420",
+            "[::1]",
+            "[::1]:7420",
+        ] {
+            assert!(is_loopback_host(ok), "{ok}");
+        }
+        for bad in [
+            "",
+            "evil.example",
+            "evil.example:7420",
+            "127.0.0.1.evil.example",
+            "localhost.:7420",
+            "::1",
+        ] {
+            assert!(!is_loopback_host(bad), "{bad}");
+        }
+    }
+}

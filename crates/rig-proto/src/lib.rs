@@ -11,6 +11,8 @@
 pub mod frame;
 pub mod methods;
 pub mod rpc;
+#[cfg(test)]
+mod ts_methods;
 
 /// Default TCP port for the `rigd` WebSocket endpoint.
 pub const DEFAULT_PORT: u16 = 7420;

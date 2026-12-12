@@ -1,0 +1,81 @@
+// Starts the workspace's debug rigd with its own home folder and port.
+
+import { spawn, execFileSync, type ChildProcess } from "node:child_process";
+import { mkdtempSync, readFileSync, writeFileSync, mkdirSync, existsSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { createServer } from "node:net";
+
+const root = resolve(import.meta.dirname, "..", "..");
+const exe = process.platform === "win32" ? "rigd.exe" : "rigd";
+
+export type Rigd = { base: string; token: string; home: string; stop: () => Promise<void> };
+
+function freePort(): Promise<number> {
+  return new Promise((done, fail) => {
+    const server = createServer();
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      server.close(() =>
+        typeof address === "object" && address ? done(address.port) : fail(new Error("no port")),
+      );
+    });
+  });
+}
+
+export async function startRigd(): Promise<Rigd> {
+  const binary = join(root, "target", "debug", exe);
+  if (!existsSync(binary)) {
+    throw new Error(`${binary} is missing; run \`cargo build -p rigd\``);
+  }
+  const home = mkdtempSync(join(tmpdir(), "rig-e2e-"));
+  const port = await freePort();
+  const ui = join(root, "app", "dist");
+  // TOML basic strings take backslashes as escapes; literal strings do not.
+  writeFileSync(
+    join(home, "config.toml"),
+    `[daemon]\nport = ${port}\nui_dir = '${ui}'\n`,
+  );
+  const child: ChildProcess = spawn(binary, ["--config", join(home, "config.toml")], {
+    env: { ...process.env, RIG_HOME: home, RUST_LOG: "info" },
+    stdio: ["ignore", "ignore", "pipe"],
+  });
+  let log = "";
+  child.stderr?.on("data", (chunk) => (log += chunk));
+  const base = `http://127.0.0.1:${port}`;
+  for (let i = 0; ; i++) {
+    if (child.exitCode !== null) throw new Error(`rigd exited:\n${log}`);
+    try {
+      if ((await fetch(base + "/")).ok) break;
+    } catch {
+      // Not listening yet.
+    }
+    if (i > 100) throw new Error(`rigd did not start:\n${log}`);
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  const token = readFileSync(join(home, "local-token"), "utf8").trim();
+  return {
+    base,
+    token,
+    home,
+    stop: () =>
+      new Promise((done) => {
+        if (child.exitCode !== null) return done();
+        child.once("exit", () => done());
+        child.kill();
+      }),
+  };
+}
+
+/** A git repository with one commit. */
+export function testRepo(home: string): string {
+  const dir = join(home, "repos", "demo");
+  mkdirSync(dir, { recursive: true });
+  const git = (...args: string[]) =>
+    execFileSync("git", ["-C", dir, "-c", "user.name=rig e2e", "-c", "user.email=e2e@example.invalid", ...args]);
+  git("init", "-q");
+  writeFileSync(join(dir, "README.md"), "demo\n");
+  git("add", ".");
+  git("commit", "-q", "-m", "init");
+  return dir;
+}

@@ -6,13 +6,14 @@ rig lets you write code and run coding agents on a Windows, Linux or macOS
 computer while a Mac on your network builds and runs the iOS or macOS app,
 with the simulator streamed back. See [docs/PRD.md](docs/PRD.md) for the plan.
 
-> **Status:** milestone M2. `rigd` runs coding agents in their own git
-> worktrees, driven by `rig status` and `rig agent`; the other commands say
-> which milestone will implement them.
+> **Status:** milestone M3. `rigd` runs coding agents in their own git
+> worktrees; drive them from the desktop app, a browser (`rig ui`) or the
+> `rig` CLI. The other commands say which milestone will implement them.
 
 ## Build
 
-You need Rust stable (install it with [rustup](https://rustup.rs)).
+You need Rust stable (install it with [rustup](https://rustup.rs)), and
+Node.js 24 for the UI.
 
 ```sh
 cargo build
@@ -21,6 +22,20 @@ cargo run -p rigd -- --version     # the daemon
 ```
 
 Release binaries end up in `target/release/` after `cargo build --release`.
+
+The web UI and desktop app live in `app/`:
+
+```sh
+cd app
+npm ci
+npm run build          # app/dist, which rigd serves at /
+npm run tauri dev      # the desktop app, with live reload (needs rigd running)
+npm run tauri build    # an installer in app/src-tauri/target/release/bundle
+```
+
+The desktop app needs the platform's WebView: WebView2 on Windows (part of
+Windows 11), WebKit on macOS, and on Linux `libwebkit2gtk-4.1-dev`,
+`libgtk-3-dev` and `librsvg2-dev`.
 
 On Windows a running program's file is locked, so stop `rigd` before
 rebuilding, or install a copy for daily use with
@@ -32,6 +47,22 @@ rebuilding, or install a copy for daily use with
 ```sh
 cargo run -p rigd           # start the daemon (Ctrl-C stops it)
 cargo run -p rig-cli -- status
+```
+
+## App and browser
+
+Start `rigd`, then open the desktop app, or run `rig ui` to open the same UI
+in your browser, signed in (`rig ui --print` shows the address instead; it
+holds your token). Add a project by pasting the path of a git repository,
+start agents with **+ Agent**, and switch between their terminals in tabs.
+**Stop** ends an agent's process; closing a tab only detaches.
+
+Projects can also be managed from the CLI:
+
+```sh
+rig project open path/to/repo
+rig project list
+rig project close path/to/repo
 ```
 
 ## Agents
@@ -83,6 +114,11 @@ The same checks run in CI on Windows, Linux and macOS, which also fails if
 cargo fmt --all --check
 cargo clippy --all-targets -- -D warnings
 cargo test
+
+cd app
+npm run typecheck && npm test && npm run build
+npx playwright install chromium   # once
+npm run e2e                       # real rigd + Chromium; needs `cargo build -p rigd`
 ```
 
 ## Configuration
@@ -95,6 +131,7 @@ optional; these are the defaults:
 [daemon]
 bind = "127.0.0.1"   # stays on localhost until a node is paired
 port = 7420
+# ui_dir = "..."     # built web UI; default: ui/ next to rigd, then app/dist
 
 [log]
 level = "info"       # RUST_LOG overrides this
@@ -111,4 +148,7 @@ level = "info"       # RUST_LOG overrides this
 | `crates/rig-mcp` | MCP stdio server for coding agents |
 | `crates/rigd` | The daemon binary |
 | `crates/rig-cli` | The `rig` binary |
-| `app/src/proto` | Generated TypeScript protocol types (do not edit) |
+| `app/src` | The web UI (React + xterm.js), shared by the desktop app and browsers |
+| `app/src/proto` | Generated TypeScript protocol types and method map (do not edit) |
+| `app/src-tauri` | The desktop app's Tauri shell (its own Cargo workspace) |
+| `app/e2e` | Browser end-to-end tests against a real `rigd` |

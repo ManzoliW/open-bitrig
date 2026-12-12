@@ -12,6 +12,7 @@ use rig_core::{Config, auth, config};
 use rig_proto::methods::NodeInfoMethod;
 
 mod agent;
+mod project;
 
 /// Code on any OS, build Apple apps on a paired Mac.
 #[derive(Debug, Parser)]
@@ -37,6 +38,13 @@ enum Command {
     /// Open and inspect projects.
     #[command(subcommand)]
     Project(ProjectCommand),
+    /// Open the rig web UI in your browser, signed in to the local rigd.
+    Ui {
+        /// Print the address instead of opening a browser. It holds the
+        /// local token: treat it like a password.
+        #[arg(long)]
+        print: bool,
+    },
     /// Build a scheme on a build node.
     Build(BuildArgs),
     /// Build, install and launch the app on a simulator.
@@ -80,14 +88,21 @@ enum NodeCommand {
 
 #[derive(Debug, Subcommand)]
 enum ProjectCommand {
-    /// Open a project and list its schemes.
+    /// Add a git repository to the project list (its Xcode schemes are
+    /// listed from M5).
     Open {
-        /// Folder with an .xcworkspace, .xcodeproj or Package.swift.
+        /// Any folder inside the repository.
         #[arg(default_value = ".")]
         path: PathBuf,
     },
     /// List open projects.
     List,
+    /// Remove a project from the list; its worktrees are kept.
+    Close {
+        /// The project's folder.
+        #[arg(default_value = ".")]
+        path: PathBuf,
+    },
 }
 
 #[derive(Debug, clap::Args)]
@@ -146,8 +161,9 @@ impl Command {
         match self {
             Command::Status => "M1",
             Command::Agent(_) => "M2",
+            Command::Project(_) | Command::Ui { .. } => "M3",
             Command::Pair | Command::Node(_) => "M4",
-            Command::Project(_) | Command::Build(_) => "M5",
+            Command::Build(_) => "M5",
             Command::Run(_) | Command::Shot { .. } | Command::Logs { .. } => "M6",
             Command::Mcp => "M7",
         }
@@ -195,6 +211,17 @@ async fn main() -> anyhow::Result<()> {
             client.close().await;
             result
         }
+        Command::Project(command) => {
+            let client = connect_local(&config).await?;
+            let result = match command {
+                ProjectCommand::Open { path } => project::open(&client, &path).await,
+                ProjectCommand::List => project::list(&client).await,
+                ProjectCommand::Close { path } => project::close(&client, &path).await,
+            };
+            client.close().await;
+            result
+        }
+        Command::Ui { print } => ui(&config, print).await,
         other => bail!(
             "this command is not implemented yet (milestone {})",
             other.milestone()
@@ -220,6 +247,44 @@ async fn connect_local(config: &Config) -> anyhow::Result<Client> {
         ),
         Err(ClientError::Rpc(e)) => bail!("rigd refused the local token: {e}"),
         Err(e) => Err(e.into()),
+    }
+}
+
+/// `rig ui`: the UI's address, with the local token in the fragment, which
+/// browsers never send to the server.
+async fn ui(config: &Config, print: bool) -> anyhow::Result<()> {
+    // Fail here, not in the browser, when rigd is down or refuses the token.
+    connect_local(config).await?.close().await;
+    let token = auth::read_local_token(&config::rig_home()?)?;
+    let url = format!("http://127.0.0.1:{}/#token={token}", config.daemon.port);
+    if print {
+        println!("{url}");
+        return Ok(());
+    }
+    open_browser(&url)
+        .context("cannot open a browser; run `rig ui --print` and open the address yourself")?;
+    println!("Opened the rig UI in your browser.");
+    Ok(())
+}
+
+fn open_browser(url: &str) -> std::io::Result<()> {
+    let mut command = if cfg!(target_os = "macos") {
+        std::process::Command::new("open")
+    } else if cfg!(windows) {
+        // `start` would need cmd.exe and its quoting rules.
+        let mut c = std::process::Command::new("rundll32");
+        c.arg("url.dll,FileProtocolHandler");
+        c
+    } else {
+        std::process::Command::new("xdg-open")
+    };
+    let status = command.arg(url).status()?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(std::io::Error::other(format!(
+            "browser launcher failed: {status}"
+        )))
     }
 }
 
@@ -273,6 +338,8 @@ mod tests {
             &["rig", "node", "remove", "mac"],
             &["rig", "project", "open", "examples/HelloRig"],
             &["rig", "project", "list"],
+            &["rig", "project", "close", "."],
+            &["rig", "ui", "--print"],
             &["rig", "build", "--scheme", "HelloRig"],
             &["rig", "run", "-s", "HelloRig", "-d", "iPhone 17"],
             &["rig", "shot", "-o", "out.png"],

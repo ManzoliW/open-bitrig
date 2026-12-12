@@ -1,0 +1,464 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import type { FormEvent } from "react";
+import type { AgentInfo } from "./proto/AgentInfo";
+import type { NodeInfo } from "./proto/NodeInfo";
+import type { Project } from "./proto/Project";
+import { RigClient } from "./lib/rpc";
+import { findConnection, forgetToken, saveToken } from "./lib/connection";
+import { AgentTerminal } from "./AgentTerminal";
+
+/** The agent list has no change notifications yet; poll it. */
+const REFRESH_MS = 2000;
+
+type Phase =
+  | { kind: "connecting" }
+  | { kind: "need-token"; url: string; error?: string }
+  | { kind: "offline"; url: string; error: string }
+  | { kind: "ready"; client: RigClient };
+
+export function App() {
+  const [phase, setPhase] = useState<Phase>({ kind: "connecting" });
+
+  const connect = useCallback(async (tokenOverride?: string) => {
+    setPhase({ kind: "connecting" });
+    let url = "";
+    try {
+      const found = await findConnection();
+      url = found.url;
+      const token = tokenOverride ?? found.token;
+      if (!token) {
+        setPhase({ kind: "need-token", url });
+        return;
+      }
+      const client = await RigClient.connect(url, token);
+      if (tokenOverride) saveToken(tokenOverride);
+      client.onClose((reason) => setPhase({ kind: "offline", url, error: reason }));
+      setPhase({ kind: "ready", client });
+    } catch (e) {
+      const error = e instanceof Error ? e.message : String(e);
+      if (/unauthorized/i.test(error)) {
+        forgetToken();
+        setPhase({ kind: "need-token", url, error: "rigd refused that token." });
+      } else {
+        setPhase({ kind: "offline", url, error });
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    void connect();
+    // A `rig ui` link opened in a tab already showing the UI changes only
+    // the fragment, which does not reload the page.
+    const onHash = () => {
+      if (location.hash.includes("token=")) void connect();
+    };
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, [connect]);
+
+  switch (phase.kind) {
+    case "connecting":
+      return <Centered>Connecting to rigd…</Centered>;
+    case "need-token":
+      return <TokenPrompt error={phase.error} onToken={(t) => void connect(t)} />;
+    case "offline":
+      return (
+        <Centered>
+          <h2>rigd is not reachable</h2>
+          <p className="muted">
+            {phase.url}: {phase.error}
+          </p>
+          <p>
+            Start it with <code>rigd</code> in a terminal, then retry.
+          </p>
+          <button onClick={() => void connect()}>Retry</button>
+        </Centered>
+      );
+    case "ready":
+      return <Workspace client={phase.client} />;
+  }
+}
+
+function Centered({ children }: { children: React.ReactNode }) {
+  return <div className="centered">{children}</div>;
+}
+
+function TokenPrompt({ error, onToken }: { error?: string; onToken: (t: string) => void }) {
+  const [token, setToken] = useState("");
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    if (token.trim()) onToken(token.trim());
+  };
+  return (
+    <Centered>
+      <h2>Connect to rigd</h2>
+      <p>
+        Run <code>rig ui</code> in a terminal to open this page signed in, or paste the
+        token from <code>~/.rig/local-token</code>.
+      </p>
+      {error && <p className="error">{error}</p>}
+      <form onSubmit={submit} className="row">
+        <input
+          autoFocus
+          type="password"
+          placeholder="64-character token"
+          value={token}
+          onChange={(e) => setToken(e.target.value)}
+        />
+        <button type="submit">Connect</button>
+      </form>
+    </Centered>
+  );
+}
+
+function Workspace({ client }: { client: RigClient }) {
+  const [node, setNode] = useState<NodeInfo | null>(null);
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [agents, setAgents] = useState<AgentInfo[]>([]);
+  const [tabs, setTabs] = useState<string[]>([]);
+  const [active, setActive] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const refresh = useCallback(async () => {
+    try {
+      const [p, a, n] = await Promise.all([
+        client.call("project.list", null),
+        client.call("agent.list", null),
+        client.call("node.info", null),
+      ]);
+      setProjects(p);
+      setAgents(a);
+      setNode(n);
+    } catch {
+      // A closed socket switches the whole app to "offline".
+    }
+  }, [client]);
+
+  useEffect(() => {
+    void refresh();
+    const timer = setInterval(() => void refresh(), REFRESH_MS);
+    return () => clearInterval(timer);
+  }, [refresh]);
+
+  const report = (e: unknown) => setError(e instanceof Error ? e.message : String(e));
+
+  const openTab = (id: string) => {
+    setTabs((t) => (t.includes(id) ? t : [...t, id]));
+    setActive(id);
+  };
+  const closeTab = (id: string) => {
+    const rest = tabs.filter((x) => x !== id);
+    setTabs(rest);
+    if (active === id) setActive(rest[rest.length - 1] ?? null);
+  };
+
+  const openProject = async (path: string) => {
+    try {
+      await client.call("project.open", { path });
+      setError(null);
+      await refresh();
+    } catch (e) {
+      report(e);
+    }
+  };
+  const closeProject = async (path: string) => {
+    try {
+      await client.call("project.close", { path });
+      await refresh();
+    } catch (e) {
+      report(e);
+    }
+  };
+  const spawn = async (repo: string, cmd: string, branch: string, args: string) => {
+    try {
+      const agent = await client.call("agent.spawn", {
+        cmd,
+        repo,
+        args: args.trim() ? args.trim().split(/\s+/) : [],
+        branch: branch.trim() || undefined,
+      });
+      setError(null);
+      await refresh();
+      openTab(agent.id);
+      return true;
+    } catch (e) {
+      report(e);
+      return false;
+    }
+  };
+  const stop = async (id: string) => {
+    try {
+      await client.call("agent.kill", { id });
+      await refresh();
+    } catch (e) {
+      report(e);
+    }
+  };
+
+  const byId = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
+  const listed = new Set(projects.map((p) => p.path));
+  const others = agents.filter((a) => !listed.has(a.repo));
+
+  return (
+    <div className="workspace">
+      <aside className="sidebar">
+        <header className="brand">rig</header>
+        <div className="scroll">
+          <AddProject onOpen={openProject} />
+          {projects.length === 0 && (
+            <p className="muted small">Add a git repository to start agents in it.</p>
+          )}
+          {projects.map((project) => (
+            <ProjectSection
+              key={project.path}
+              project={project}
+              agents={agents.filter((a) => a.repo === project.path)}
+              active={active}
+              onSelect={openTab}
+              onSpawn={(cmd, branch, args) => spawn(project.path, cmd, branch, args)}
+              onClose={() => void closeProject(project.path)}
+            />
+          ))}
+          {others.length > 0 && (
+            <section className="project">
+              <div className="project-head">
+                <span className="project-name">Other agents</span>
+              </div>
+              <AgentList agents={others} active={active} onSelect={openTab} />
+            </section>
+          )}
+        </div>
+        <NodePanel node={node} />
+      </aside>
+      <main className="main">
+        {error && (
+          <div className="banner error" role="alert">
+            <span>{error}</span>
+            <button className="link" onClick={() => setError(null)}>
+              Dismiss
+            </button>
+          </div>
+        )}
+        {tabs.length > 0 && (
+          <nav className="tabs">
+            {tabs.map((id) => {
+              const agent = byId.get(id);
+              return (
+                <div key={id} className={`tab ${id === active ? "active" : ""}`}>
+                  <button className="tab-label" onClick={() => setActive(id)}>
+                    <StatusDot agent={agent} />
+                    {agent ? `${agent.cmd} · ${agent.branch}` : `agent ${id}`}
+                  </button>
+                  {agent?.status.state === "running" && (
+                    <button
+                      className="tab-action"
+                      title="Stop the agent's process (the worktree is kept)"
+                      onClick={() => void stop(id)}
+                    >
+                      Stop
+                    </button>
+                  )}
+                  <button
+                    className="tab-action"
+                    title="Close this tab (the agent keeps running)"
+                    onClick={() => closeTab(id)}
+                  >
+                    ×
+                  </button>
+                </div>
+              );
+            })}
+          </nav>
+        )}
+        <div className="terminals">
+          {tabs.map((id) => (
+            <AgentTerminal
+              key={id}
+              client={client}
+              id={id}
+              visible={id === active}
+              onExit={() => void refresh()}
+            />
+          ))}
+          {tabs.length === 0 && (
+            <div className="empty muted">
+              Pick an agent on the left, or start a new one in a project.
+            </div>
+          )}
+        </div>
+      </main>
+    </div>
+  );
+}
+
+function AddProject({ onOpen }: { onOpen: (path: string) => Promise<void> }) {
+  const [path, setPath] = useState("");
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!path.trim()) return;
+    await onOpen(path.trim());
+    setPath("");
+  };
+  return (
+    <form className="add-project" onSubmit={(e) => void submit(e)}>
+      <input
+        placeholder="Add project: path to a git repo"
+        value={path}
+        onChange={(e) => setPath(e.target.value)}
+        spellCheck={false}
+      />
+    </form>
+  );
+}
+
+type SectionProps = {
+  project: Project;
+  agents: AgentInfo[];
+  active: string | null;
+  onSelect: (id: string) => void;
+  onSpawn: (cmd: string, branch: string, args: string) => Promise<boolean>;
+  onClose: () => void;
+};
+
+function ProjectSection({ project, agents, active, onSelect, onSpawn, onClose }: SectionProps) {
+  const [form, setForm] = useState(false);
+  const [cmd, setCmd] = useState("claude");
+  const [branch, setBranch] = useState("");
+  const [args, setArgs] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!cmd.trim()) return;
+    setBusy(true);
+    const ok = await onSpawn(cmd.trim(), branch, args);
+    setBusy(false);
+    if (ok) {
+      setForm(false);
+      setBranch("");
+      setArgs("");
+    }
+  };
+
+  return (
+    <section className="project">
+      <div className="project-head" title={project.path}>
+        <span className="project-name">{project.name}</span>
+        <button className="link" onClick={() => setForm((f) => !f)}>
+          {form ? "Cancel" : "+ Agent"}
+        </button>
+        <button className="link quiet" title="Remove from the list" onClick={onClose}>
+          ×
+        </button>
+      </div>
+      {form && (
+        <form className="spawn" onSubmit={(e) => void submit(e)}>
+          <label>
+            Command
+            <input value={cmd} onChange={(e) => setCmd(e.target.value)} spellCheck={false} />
+          </label>
+          <label>
+            Arguments
+            <input
+              value={args}
+              placeholder="optional"
+              onChange={(e) => setArgs(e.target.value)}
+              spellCheck={false}
+            />
+          </label>
+          <label>
+            Branch
+            <input
+              value={branch}
+              placeholder={`rig/${cmd || "cmd"}-N`}
+              onChange={(e) => setBranch(e.target.value)}
+              spellCheck={false}
+            />
+          </label>
+          <button type="submit" disabled={busy}>
+            {busy ? "Starting…" : "Start agent"}
+          </button>
+        </form>
+      )}
+      <AgentList agents={agents} active={active} onSelect={onSelect} />
+    </section>
+  );
+}
+
+function AgentList({
+  agents,
+  active,
+  onSelect,
+}: {
+  agents: AgentInfo[];
+  active: string | null;
+  onSelect: (id: string) => void;
+}) {
+  return (
+    <ul className="agents">
+      {agents.map((agent) => (
+        <li key={agent.id}>
+          <button
+            className={`agent ${agent.id === active ? "active" : ""}`}
+            onClick={() => onSelect(agent.id)}
+            title={agent.worktree}
+          >
+            <StatusDot agent={agent} />
+            <span className="agent-branch">{agent.branch}</span>
+            <span className="muted small">
+              {agent.cmd} #{agent.id}
+            </span>
+          </button>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function StatusDot({ agent }: { agent?: AgentInfo }) {
+  const running = agent?.status.state === "running";
+  const label = !agent
+    ? "unknown"
+    : agent.status.state === "running"
+      ? "running"
+      : agent.status.code === null
+        ? "killed"
+        : `exited ${agent.status.code}`;
+  return <span className={`dot ${running ? "running" : "exited"}`} title={label} />;
+}
+
+function NodePanel({ node }: { node: NodeInfo | null }) {
+  return (
+    <footer className="nodes">
+      <div className="node">
+        <div className="node-title">
+          <span className="dot running" />
+          {node ? node.name : "…"}
+          <span className="muted small"> this machine</span>
+        </div>
+        {node && (
+          <div className="muted small">
+            {node.os}/{node.arch} · rigd {node.version} · up {formatUptime(node.uptime_ms)}
+          </div>
+        )}
+      </div>
+      <div className="node">
+        <div className="node-title">
+          <span className="dot exited" />
+          Mac build node
+        </div>
+        <div className="muted small">None paired yet (pairing arrives in M4).</div>
+      </div>
+    </footer>
+  );
+}
+
+export function formatUptime(ms: number): string {
+  const s = Math.floor(ms / 1000);
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m}m`;
+  const h = Math.floor(m / 60);
+  if (h < 24) return `${h}h ${m % 60}m`;
+  return `${Math.floor(h / 24)}d ${h % 24}h`;
+}

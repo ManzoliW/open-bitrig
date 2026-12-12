@@ -57,7 +57,16 @@ async fn main() -> anyhow::Result<()> {
              Start rigd from a normal terminal to pass your own settings unchanged"
         );
     }
-    let state = Arc::new(ServerState::new(tokens, home.join("worktrees")));
+    let ui_dir = config.daemon.ui_dir.clone().or_else(rigd::ui::default_dir);
+    match &ui_dir {
+        Some(dir) => tracing::info!(dir = %dir.display(), "serving the web UI"),
+        None => tracing::info!("web UI not built; / shows how to build it"),
+    }
+    let state = ServerState::new(tokens, home)
+        .context("loading the project list")?
+        .with_ui_dir(ui_dir)
+        .with_loopback_only(bind.is_loopback());
+    let state = Arc::new(state);
     rigd::serve(listener, Arc::clone(&state), shutdown_signal()).await?;
     state.agents().kill_all();
     tracing::info!("rigd stopped");

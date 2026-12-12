@@ -1,0 +1,28 @@
+[package]
+name = "rig-app"
+description = "rig desktop app: the web UI in a Tauri window"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+# Its own workspace: Tauri needs WebView system libraries and the built UI
+# (app/dist), which the daemon crates do not. See docs/decisions/003-desktop-app.md.
+[workspace]
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+rig-core = { path = "../../crates/rig-core" }
+serde = { version = "1", features = ["derive"] }
+tauri = { version = "2", features = [] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+opt-level = "s"

@@ -1,4 +1,5 @@
-//! The `rigd` server: one WebSocket endpoint at `/rpc` speaking JSON-RPC 2.0.
+//! The `rigd` server: one WebSocket endpoint at `/rpc` speaking JSON-RPC 2.0,
+//! and the web UI at `/`.
 //!
 //! Every connection must authenticate first: its first message is an `auth`
 //! request with a token `rigd` accepts. Anything else gets an `unauthorized`
@@ -20,11 +21,14 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use futures_util::{SinkExt, StreamExt};
 use rig_agent::Event;
 use rig_core::auth::TokenStore;
+use rig_core::projects::{ProjectStore, ProjectsError};
+use rig_core::worktree;
 use rig_proto::methods::{
     AgentAttach, AgentAttachResult, AgentDetach, AgentExit, AgentExitParams, AgentIdParams,
     AgentInput, AgentInputParams, AgentKill, AgentList, AgentOutput, AgentOutputParams,
     AgentResize, AgentResizeParams, AgentSpawn, AgentSpawnParams, Auth, AuthParams, AuthResult,
-    Method, NodeInfo, NodeInfoMethod, NotificationMethod,
+    Method, NodeInfo, NodeInfoMethod, NotificationMethod, Project, ProjectClose, ProjectList,
+    ProjectOpen, ProjectPathParams,
 };
 use rig_proto::rpc::{Message, Notification, Request, Response, RpcError};
 use serde::Serialize;
@@ -35,6 +39,7 @@ use tokio::task::JoinHandle;
 
 pub mod agents;
 pub mod env;
+pub mod ui;
 
 use agents::Agents;
 
@@ -50,17 +55,50 @@ pub struct ServerState {
     started: Instant,
     name: String,
     agents: Agents,
+    home: PathBuf,
+    projects: tokio::sync::Mutex<ProjectStore>,
+    ui_dir: Option<PathBuf>,
+    loopback_only: bool,
 }
 
 impl ServerState {
-    /// `worktrees_root` is where agent worktrees are made.
-    pub fn new(tokens: TokenStore, worktrees_root: PathBuf) -> Self {
-        Self {
+    /// State for a `rigd` whose home folder is `home` (`~/.rig`): agent
+    /// worktrees go in `home/worktrees`, the project list is
+    /// `home/projects.toml`. It serves no UI and answers only on loopback
+    /// host names until told otherwise.
+    pub fn new(tokens: TokenStore, home: PathBuf) -> Result<Self, ProjectsError> {
+        Ok(Self {
             tokens,
             started: Instant::now(),
             name: gethostname::gethostname().to_string_lossy().into_owned(),
-            agents: Agents::new(worktrees_root),
-        }
+            agents: Agents::new(home.join("worktrees")),
+            projects: tokio::sync::Mutex::new(ProjectStore::load(&home)?),
+            home,
+            ui_dir: None,
+            loopback_only: true,
+        })
+    }
+
+    /// Serves the built UI in `dir` at `/`.
+    #[must_use]
+    pub fn with_ui_dir(mut self, dir: Option<PathBuf>) -> Self {
+        self.ui_dir = dir;
+        self
+    }
+
+    /// Whether to refuse requests addressed to a non-loopback host name.
+    #[must_use]
+    pub fn with_loopback_only(mut self, loopback_only: bool) -> Self {
+        self.loopback_only = loopback_only;
+        self
+    }
+
+    pub fn ui_dir(&self) -> Option<&std::path::Path> {
+        self.ui_dir.as_deref()
+    }
+
+    pub fn loopback_only(&self) -> bool {
+        self.loopback_only
     }
 
     pub fn agents(&self) -> &Agents {
@@ -83,6 +121,11 @@ impl ServerState {
 pub fn router(state: Arc<ServerState>) -> Router {
     Router::new()
         .route(rig_proto::RPC_PATH, get(rpc_upgrade))
+        .fallback(get(ui::serve))
+        .layer(axum::middleware::from_fn_with_state(
+            Arc::clone(&state),
+            ui::check_host,
+        ))
         .with_state(state)
 }
 
@@ -257,12 +300,62 @@ async fn dispatch(state: &ServerState, conn: &mut Connection, request: Request) 
                 .map_err(|e| RpcError::failed(e.to_string()))?;
             to_value(())
         }),
+        ProjectList::NAME => to_value(state.projects.lock().await.list()),
+        ProjectOpen::NAME => match parse_params::<ProjectPathParams>(&request) {
+            Ok(p) => open_project(state, &p.path).await.and_then(to_value),
+            Err(e) => Err(e),
+        },
+        ProjectClose::NAME => match parse_params::<ProjectPathParams>(&request) {
+            Ok(p) => close_project(state, &p.path).await.and_then(to_value),
+            Err(e) => Err(e),
+        },
         other => Err(RpcError::method_not_found(other)),
     };
     match result {
         Ok(value) => Response::ok(id, value),
         Err(error) => Response::err(Some(id), error),
     }
+}
+
+async fn open_project(state: &ServerState, path: &str) -> Result<Project, RpcError> {
+    let root = worktree::repo_root(path.as_ref())
+        .await
+        .map_err(|e| RpcError::failed(e.to_string()))?;
+    let mut projects = state.projects.lock().await;
+    let (project, new) = projects.add(&root);
+    if new {
+        projects
+            .save(&state.home)
+            .map_err(|e| RpcError::failed(error_chain(&e)))?;
+        tracing::info!(path = project.path, "opened project");
+    }
+    Ok(project)
+}
+
+async fn close_project(state: &ServerState, path: &str) -> Result<(), RpcError> {
+    // A project whose folder is gone can still be closed by its listed path.
+    let root = match worktree::repo_root(path.as_ref()).await {
+        Ok(root) => root,
+        Err(_) => PathBuf::from(path),
+    };
+    let mut projects = state.projects.lock().await;
+    if !projects.remove(&root) {
+        return Err(RpcError::not_found(format!("no open project at {path}")));
+    }
+    projects
+        .save(&state.home)
+        .map_err(|e| RpcError::failed(error_chain(&e)))
+}
+
+fn error_chain(error: &dyn std::error::Error) -> String {
+    let mut text = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        text.push_str(": ");
+        text.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    text
 }
 
 fn to_value(value: impl Serialize) -> Result<serde_json::Value, RpcError> {

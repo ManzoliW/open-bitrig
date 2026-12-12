@@ -45,6 +45,11 @@ pub struct DaemonConfig {
     pub bind: String,
     /// TCP port of the WebSocket endpoint.
     pub port: u16,
+    /// Folder holding the built web UI (`app/dist`), served at `/`. When
+    /// unset, rigd looks for `ui/` next to its executable, then for the
+    /// source tree's `app/dist`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ui_dir: Option<PathBuf>,
 }
 
 impl Default for DaemonConfig {
@@ -52,6 +57,7 @@ impl Default for DaemonConfig {
         Self {
             bind: "127.0.0.1".to_owned(),
             port: rig_proto::DEFAULT_PORT,
+            ui_dir: None,
         }
     }
 }

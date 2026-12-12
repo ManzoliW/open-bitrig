@@ -265,6 +265,58 @@ pub struct AgentExitParams {
     pub code: Option<i32>,
 }
 
+// -------------------------------------------------------------- projects
+//
+// A project is a git repository the user works on. Agents run in worktrees
+// of a project; in M5 a project also gets its Xcode schemes.
+
+/// A repository in the project list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct Project {
+    /// Display name: the repository folder's name.
+    pub name: String,
+    /// Absolute path of the repository's main folder. Agents' `repo` field
+    /// holds the same path.
+    pub path: String,
+}
+
+/// `project.open`: add a repository to the project list. Opening one that is
+/// already listed returns it unchanged.
+pub struct ProjectOpen;
+
+impl Method for ProjectOpen {
+    const NAME: &'static str = "project.open";
+    type Params = ProjectPathParams;
+    type Result = Project;
+}
+
+/// Params naming a project by any folder inside its repository.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ProjectPathParams {
+    pub path: String,
+}
+
+/// `project.list`: the project list, in the order projects were opened.
+pub struct ProjectList;
+
+impl Method for ProjectList {
+    const NAME: &'static str = "project.list";
+    type Params = ();
+    type Result = Vec<Project>;
+}
+
+/// `project.close`: remove a project from the list. Its worktrees and
+/// running agents are kept.
+pub struct ProjectClose;
+
+impl Method for ProjectClose {
+    const NAME: &'static str = "project.close";
+    type Params = ProjectPathParams;
+    type Result = ();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

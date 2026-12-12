@@ -6,6 +6,7 @@ pub mod auth;
 pub mod client;
 pub mod config;
 pub mod logging;
+pub mod projects;
 pub mod worktree;
 
 pub use config::Config;

@@ -25,13 +25,20 @@ impl Drop for Server {
 }
 
 pub async fn start() -> Server {
+    start_with(|state| state).await
+}
+
+/// Like [`start`], with a chance to adjust the server state first.
+pub async fn start_with(adjust: impl FnOnce(ServerState) -> ServerState) -> Server {
     let home = tempfile::tempdir().unwrap();
     let tokens: TokenStore = auth::ensure_local_token(home.path()).unwrap();
     let token = auth::read_local_token(home.path()).unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("ws://{}/rpc", listener.local_addr().unwrap());
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    let state = Arc::new(ServerState::new(tokens, home.path().join("worktrees")));
+    let state = Arc::new(adjust(
+        ServerState::new(tokens, home.path().to_owned()).unwrap(),
+    ));
     tokio::spawn(rigd::serve(listener, state, async {
         let _ = stopped.await;
     }));
