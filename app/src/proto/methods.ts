@@ -10,9 +10,23 @@ import type { AgentResizeParams } from "./AgentResizeParams";
 import type { AgentSpawnParams } from "./AgentSpawnParams";
 import type { AuthParams } from "./AuthParams";
 import type { AuthResult } from "./AuthResult";
+import type { NodeAddParams } from "./NodeAddParams";
+import type { NodeEntry } from "./NodeEntry";
 import type { NodeInfo } from "./NodeInfo";
+import type { NodeListResult } from "./NodeListResult";
+import type { NodeNameParams } from "./NodeNameParams";
+import type { PairClaimParams } from "./PairClaimParams";
+import type { PairClaimResult } from "./PairClaimResult";
+import type { PairingCode } from "./PairingCode";
 import type { Project } from "./Project";
 import type { ProjectPathParams } from "./ProjectPathParams";
+import type { SyncBeginResult } from "./SyncBeginResult";
+import type { SyncCommitParams } from "./SyncCommitParams";
+import type { SyncCommitResult } from "./SyncCommitResult";
+import type { SyncFilesParams } from "./SyncFilesParams";
+import type { SyncManifestResult } from "./SyncManifestResult";
+import type { SyncReport } from "./SyncReport";
+import type { SyncRunParams } from "./SyncRunParams";
 
 /** Every method: its params and result. */
 export type Methods = {
@@ -21,6 +35,15 @@ export type Methods = {
   "project.open": { params: ProjectPathParams; result: Project };
   "project.list": { params: null; result: Array<Project> };
   "project.close": { params: ProjectPathParams; result: null };
+  "pair.start": { params: null; result: PairingCode };
+  "pair.claim": { params: PairClaimParams; result: PairClaimResult };
+  "node.add": { params: NodeAddParams; result: NodeEntry };
+  "node.list": { params: null; result: NodeListResult };
+  "node.remove": { params: NodeNameParams; result: null };
+  "sync.run": { params: SyncRunParams; result: SyncReport };
+  "sync.manifest": { params: SyncFilesParams; result: SyncManifestResult };
+  "sync.begin": { params: SyncFilesParams; result: SyncBeginResult };
+  "sync.commit": { params: SyncCommitParams; result: SyncCommitResult };
   "agent.spawn": { params: AgentSpawnParams; result: AgentInfo };
   "agent.list": { params: null; result: Array<AgentInfo> };
   "agent.attach": { params: AgentIdParams; result: AgentAttachResult };

@@ -158,7 +158,12 @@ pub fn read_local_token(home: &Path) -> Result<String, AuthError> {
 ///
 /// On Unix the file is created with mode 0600. On Windows it inherits the
 /// permissions of the user's profile folder, which other users cannot read.
-fn write_private(path: &Path, text: &str) -> Result<(), AuthError> {
+pub(crate) fn write_private(path: &Path, text: &str) -> Result<(), AuthError> {
+    write_private_bytes(path, text.as_bytes())
+}
+
+/// Like [`write_private`], for any bytes.
+pub fn write_private_bytes(path: &Path, bytes: &[u8]) -> Result<(), AuthError> {
     let mut options = fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
     #[cfg(unix)]
@@ -174,7 +179,7 @@ fn write_private(path: &Path, text: &str) -> Result<(), AuthError> {
         file.set_permissions(fs::Permissions::from_mode(0o600))
             .map_err(io_err(path))?;
     }
-    io::Write::write_all(&mut file, text.as_bytes()).map_err(io_err(path))
+    io::Write::write_all(&mut file, bytes).map_err(io_err(path))
 }
 
 #[cfg(test)]

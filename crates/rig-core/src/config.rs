@@ -34,7 +34,32 @@ pub enum ConfigError {
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub daemon: DaemonConfig,
+    pub node: NodeConfig,
     pub log: LogConfig,
+}
+
+/// The TLS listener other rig machines connect to. It opens only while a
+/// pairing code waits or once a peer is paired.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct NodeConfig {
+    /// Address to listen on for paired machines.
+    pub bind: String,
+    /// TCP port of the node listener.
+    pub port: u16,
+    /// Advertise this node on the LAN (mDNS) while the listener is open,
+    /// and look for other nodes.
+    pub discovery: bool,
+}
+
+impl Default for NodeConfig {
+    fn default() -> Self {
+        Self {
+            bind: "0.0.0.0".to_owned(),
+            port: rig_proto::DEFAULT_NODE_PORT,
+            discovery: true,
+        }
+    }
 }
 
 /// Settings for the `rigd` server.

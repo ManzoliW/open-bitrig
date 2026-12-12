@@ -22,3 +22,6 @@ pub const RPC_PATH: &str = "/rpc";
 
 /// Protocol revision, bumped on incompatible changes.
 pub const PROTOCOL_VERSION: u32 = 1;
+
+/// Default TCP port of a node's TLS listener (node-to-node links).
+pub const DEFAULT_NODE_PORT: u16 = 7421;

@@ -14,15 +14,20 @@ blake3.workspace = true
 dirs.workspace = true
 futures-util.workspace = true
 getrandom.workspace = true
+ignore.workspace = true
+rcgen.workspace = true
 rig-proto.workspace = true
+rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+tokio-rustls.workspace = true
 tokio-tungstenite.workspace = true
 toml.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+zstd.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

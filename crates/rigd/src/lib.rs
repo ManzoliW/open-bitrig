@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
 use axum::Router;
@@ -20,15 +20,22 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use futures_util::{SinkExt, StreamExt};
 use rig_agent::Event;
-use rig_core::auth::TokenStore;
+use rig_core::auth::{AuthError, TokenStore};
+use rig_core::config::NodeConfig;
 use rig_core::projects::{ProjectStore, ProjectsError};
+use rig_core::sync::{NodeStore, Upload};
+use rig_core::tls::Identity;
 use rig_core::worktree;
+use rig_proto::frame::{FrameKind, decode_frame};
 use rig_proto::methods::{
     AgentAttach, AgentAttachResult, AgentDetach, AgentExit, AgentExitParams, AgentIdParams,
     AgentInput, AgentInputParams, AgentKill, AgentList, AgentOutput, AgentOutputParams,
     AgentResize, AgentResizeParams, AgentSpawn, AgentSpawnParams, Auth, AuthParams, AuthResult,
-    Method, NodeInfo, NodeInfoMethod, NotificationMethod, Project, ProjectClose, ProjectList,
-    ProjectOpen, ProjectPathParams,
+    Method, NodeAdd, NodeAddParams, NodeInfo, NodeInfoMethod, NodeList, NodeListResult,
+    NodeNameParams, NodeRemove, NotificationMethod, PairClaim, PairClaimParams, PairStart, Project,
+    ProjectClose, ProjectList, ProjectOpen, ProjectPathParams, SyncBegin, SyncBeginResult,
+    SyncCommit, SyncCommitParams, SyncCommitResult, SyncFilesParams, SyncManifest,
+    SyncManifestResult, SyncRun, SyncRunParams,
 };
 use rig_proto::rpc::{Message, Notification, Request, Response, RpcError};
 use serde::Serialize;
@@ -38,10 +45,17 @@ use tokio::sync::{broadcast, mpsc};
 use tokio::task::JoinHandle;
 
 pub mod agents;
+pub mod discovery;
 pub mod env;
+pub mod node_server;
+pub mod nodes;
+pub mod sync;
 pub mod ui;
 
 use agents::Agents;
+use discovery::Discovery;
+use node_server::NodeListener;
+use nodes::Nodes;
 
 /// How long a new connection has to send `auth`.
 pub const AUTH_TIMEOUT: Duration = Duration::from_secs(10);
@@ -51,7 +65,7 @@ const CLOSE_POLICY: u16 = 1008;
 
 /// What every connection handler shares.
 pub struct ServerState {
-    tokens: TokenStore,
+    tokens: RwLock<TokenStore>,
     started: Instant,
     name: String,
     agents: Agents,
@@ -59,6 +73,24 @@ pub struct ServerState {
     projects: tokio::sync::Mutex<ProjectStore>,
     ui_dir: Option<PathBuf>,
     loopback_only: bool,
+    // Node side: the TLS listener, pairing and synced copies.
+    node_config: NodeConfig,
+    identity: OnceLock<Identity>,
+    node_listener: tokio::sync::Mutex<Option<NodeListener>>,
+    pairing: std::sync::Mutex<Option<node_server::Pairing>>,
+    sync_store: NodeStore,
+    // PC side: paired nodes and LAN discovery.
+    nodes: Arc<Nodes>,
+    discovery: Discovery,
+}
+
+/// Errors from setting up a [`ServerState`].
+#[derive(Debug, thiserror::Error)]
+pub enum StateError {
+    #[error(transparent)]
+    Projects(#[from] ProjectsError),
+    #[error("cannot load the paired nodes: {0}")]
+    Nodes(String),
 }
 
 impl ServerState {
@@ -66,17 +98,76 @@ impl ServerState {
     /// worktrees go in `home/worktrees`, the project list is
     /// `home/projects.toml`. It serves no UI and answers only on loopback
     /// host names until told otherwise.
-    pub fn new(tokens: TokenStore, home: PathBuf) -> Result<Self, ProjectsError> {
+    pub fn new(tokens: TokenStore, home: PathBuf) -> Result<Self, StateError> {
+        let host = gethostname::gethostname().to_string_lossy().into_owned();
+        let name = host.trim_end_matches(".local").to_owned();
         Ok(Self {
-            tokens,
+            tokens: RwLock::new(tokens),
             started: Instant::now(),
-            name: gethostname::gethostname().to_string_lossy().into_owned(),
             agents: Agents::new(home.join("worktrees")),
             projects: tokio::sync::Mutex::new(ProjectStore::load(&home)?),
+            node_config: NodeConfig::default(),
+            identity: OnceLock::new(),
+            node_listener: tokio::sync::Mutex::new(None),
+            pairing: std::sync::Mutex::new(None),
+            sync_store: NodeStore::new(home.join("sync")),
+            nodes: Nodes::load(&home, name.clone()).map_err(StateError::Nodes)?,
+            discovery: Discovery::off(),
+            name,
             home,
             ui_dir: None,
             loopback_only: true,
         })
+    }
+
+    /// Settings for the node listener.
+    #[must_use]
+    pub fn with_node_config(mut self, config: NodeConfig) -> Self {
+        self.node_config = config;
+        self
+    }
+
+    /// LAN discovery to use (off by default).
+    #[must_use]
+    pub fn with_discovery(mut self, discovery: Discovery) -> Self {
+        self.discovery = discovery;
+        self
+    }
+
+    /// The name this machine gives itself (its host name by default).
+    #[must_use]
+    pub fn with_name(mut self, name: &str) -> Self {
+        self.name = name.to_owned();
+        if let Some(nodes) = Arc::get_mut(&mut self.nodes) {
+            nodes.set_name(name);
+        }
+        self
+    }
+
+    /// Starts background work: links to paired nodes, and the node listener
+    /// if a machine is paired with this one.
+    pub async fn start(self: &Arc<Self>) -> Result<(), RpcError> {
+        self.nodes.start_links();
+        if node_server::has_peers(self) {
+            node_server::ensure_listening(self).await?;
+        }
+        Ok(())
+    }
+
+    fn tokens(&self) -> std::sync::RwLockReadGuard<'_, TokenStore> {
+        self.tokens.read().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Accepts `token` under `name` from now on, and saves the token store.
+    fn add_token(&self, name: &str, token: &str) -> Result<(), AuthError> {
+        let mut tokens = self.tokens.write().unwrap_or_else(|p| p.into_inner());
+        tokens.set(name, token);
+        tokens.save(&self.home)
+    }
+
+    /// This machine's name, as nodes and the LAN see it.
+    pub fn name(&self) -> &str {
+        &self.name
     }
 
     /// Serves the built UI in `dir` at `/`.
@@ -141,7 +232,42 @@ pub async fn serve(
 }
 
 async fn rpc_upgrade(ws: WebSocketUpgrade, State(state): State<Arc<ServerState>>) -> HttpResponse {
-    ws.on_upgrade(move |socket| handle_socket(socket, state))
+    ws.on_upgrade(move |socket| handle_socket(socket, state, Origin::Local))
+}
+
+pub(crate) async fn node_rpc_upgrade(
+    ws: WebSocketUpgrade,
+    State(state): State<Arc<ServerState>>,
+) -> HttpResponse {
+    ws.on_upgrade(move |socket| handle_socket(socket, state, Origin::Node))
+}
+
+/// Which listener a connection came in on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Origin {
+    /// The loopback listener: this machine's app, browser and CLI.
+    Local,
+    /// The TLS node listener: paired machines (and machines pairing).
+    Node,
+}
+
+impl Origin {
+    /// Methods each listener serves. Paired machines get only what a build
+    /// node needs; pairing and node management stay local.
+    fn allows(self, method: &str) -> bool {
+        const NODE_ONLY: [&str; 3] = [SyncManifest::NAME, SyncBegin::NAME, SyncCommit::NAME];
+        match self {
+            Origin::Local => !NODE_ONLY.contains(&method),
+            Origin::Node => NODE_ONLY.contains(&method) || method == NodeInfoMethod::NAME,
+        }
+    }
+}
+
+/// An upload on this connection.
+enum UploadSlot {
+    Open(Box<Upload>),
+    /// A chunk failed; `sync.commit` reports this.
+    Failed(String),
 }
 
 /// One authenticated client connection.
@@ -150,6 +276,11 @@ struct Connection {
     out: mpsc::UnboundedSender<String>,
     /// Tasks forwarding agent output to this client, by session id.
     attached: HashMap<String, JoinHandle<()>>,
+    origin: Origin,
+    /// Name of the token the client used: `local`, or `node:<name>`.
+    peer: String,
+    uploads: HashMap<u32, UploadSlot>,
+    next_stream: u32,
 }
 
 impl Connection {
@@ -168,16 +299,20 @@ impl Drop for Connection {
     }
 }
 
-async fn handle_socket(mut socket: WebSocket, state: Arc<ServerState>) {
-    match tokio::time::timeout(AUTH_TIMEOUT, authenticate(&mut socket, &state)).await {
-        Ok(Some(name)) => tracing::debug!(client = name, "client authenticated"),
-        Ok(None) => return,
-        Err(_) => {
-            tracing::debug!("client did not authenticate in time");
-            refuse(&mut socket, None).await;
-            return;
-        }
-    }
+async fn handle_socket(mut socket: WebSocket, state: Arc<ServerState>, origin: Origin) {
+    let peer =
+        match tokio::time::timeout(AUTH_TIMEOUT, authenticate(&mut socket, &state, origin)).await {
+            Ok(Some(name)) => {
+                tracing::debug!(client = name, ?origin, "client authenticated");
+                name
+            }
+            Ok(None) => return,
+            Err(_) => {
+                tracing::debug!("client did not authenticate in time");
+                refuse(&mut socket, None).await;
+                return;
+            }
+        };
 
     let (mut sink, mut stream) = socket.split();
     let (out, mut outbox) = mpsc::unbounded_channel::<String>();
@@ -192,14 +327,18 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<ServerState>) {
     let mut conn = Connection {
         out,
         attached: HashMap::new(),
+        origin,
+        peer,
+        uploads: HashMap::new(),
+        next_stream: 1,
     };
 
     while let Some(Ok(message)) = stream.next().await {
         let text = match message {
             WsMessage::Text(text) => text,
             WsMessage::Close(_) => break,
-            WsMessage::Binary(_) => {
-                tracing::debug!("ignoring binary frame: no stream is open");
+            WsMessage::Binary(bytes) => {
+                receive_frame(&mut conn, &bytes);
                 continue;
             }
             // axum answers pings itself.
@@ -218,8 +357,14 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<ServerState>) {
     let _ = writer.await;
 }
 
-/// Reads the first message; returns the token's name if it is a valid `auth`.
-async fn authenticate<'a>(socket: &mut WebSocket, state: &'a ServerState) -> Option<&'a str> {
+/// Reads the first message; returns the token's name if it is a valid
+/// `auth`. On the node listener a `pair.claim` is answered instead, and the
+/// socket closed.
+async fn authenticate(
+    socket: &mut WebSocket,
+    state: &ServerState,
+    origin: Origin,
+) -> Option<String> {
     let request = match socket.recv().await {
         Some(Ok(WsMessage::Text(text))) => serde_json::from_str::<Request>(&text).ok(),
         _ => None,
@@ -228,10 +373,34 @@ async fn authenticate<'a>(socket: &mut WebSocket, state: &'a ServerState) -> Opt
         refuse(socket, None).await;
         return None;
     };
+    if origin == Origin::Node && request.method == PairClaim::NAME {
+        let reply = match parse_params::<PairClaimParams>(&request) {
+            Ok(params) => match node_server::claim(state, &params) {
+                Ok((_, result)) => to_value(result).map(|v| Response::ok(request.id.clone(), v)),
+                Err(e) => Err(e),
+            },
+            Err(e) => Err(e),
+        };
+        match reply {
+            Ok(response) => {
+                let _ = send(socket, &response).await;
+                let _ = socket.send(WsMessage::Close(None)).await;
+            }
+            Err(e) if e.code == rig_proto::rpc::code::UNAUTHORIZED => {
+                refuse(socket, Some(request)).await;
+            }
+            Err(e) => {
+                let _ = send(socket, &Response::err(Some(request.id), e)).await;
+            }
+        }
+        return None;
+    }
     let name = (request.method == Auth::NAME)
         .then(|| parse_params::<AuthParams>(&request).ok())
         .flatten()
-        .and_then(|params| state.tokens.verify(&params.token));
+        .and_then(|params| state.tokens().verify(&params.token).map(str::to_owned))
+        // Over the network, only tokens given to paired machines count.
+        .filter(|name| origin == Origin::Local || name.starts_with(node_server::PEER_PREFIX));
     let Some(name) = name else {
         tracing::warn!("refused a connection with a missing or wrong token");
         refuse(socket, Some(request)).await;
@@ -256,9 +425,12 @@ async fn refuse(socket: &mut WebSocket, request: Option<Request>) {
         .await;
 }
 
-async fn dispatch(state: &ServerState, conn: &mut Connection, request: Request) -> Response {
+async fn dispatch(state: &Arc<ServerState>, conn: &mut Connection, request: Request) -> Response {
     tracing::debug!(method = request.method, "call");
     let id = request.id.clone();
+    if !conn.origin.allows(&request.method) {
+        return Response::err(Some(id), RpcError::method_not_found(&request.method));
+    }
     let result = match request.method.as_str() {
         NodeInfoMethod::NAME => to_value(state.node_info()),
         Auth::NAME => Err(RpcError::invalid_request("already authenticated")),
@@ -309,11 +481,160 @@ async fn dispatch(state: &ServerState, conn: &mut Connection, request: Request) 
             Ok(p) => close_project(state, &p.path).await.and_then(to_value),
             Err(e) => Err(e),
         },
+        PairStart::NAME => node_server::start_pairing(state).await.and_then(to_value),
+        NodeAdd::NAME => match parse_params::<NodeAddParams>(&request) {
+            Ok(p) => state
+                .nodes
+                .add(p, &state.discovery)
+                .await
+                .and_then(to_value),
+            Err(e) => Err(e),
+        },
+        NodeList::NAME => to_value(node_list(state)),
+        NodeRemove::NAME => parse_params::<NodeNameParams>(&request)
+            .and_then(|p| state.nodes.remove(&p.name))
+            .and_then(to_value),
+        SyncRun::NAME => match parse_params::<SyncRunParams>(&request) {
+            Ok(p) => sync::run(state, p).await.and_then(to_value),
+            Err(e) => Err(e),
+        },
+        SyncManifest::NAME => match parse_params::<SyncFilesParams>(&request) {
+            Ok(p) => sync_manifest(state, conn, p).await.and_then(to_value),
+            Err(e) => Err(e),
+        },
+        SyncBegin::NAME => match parse_params::<SyncFilesParams>(&request) {
+            Ok(p) => sync_begin(state, conn, p).await.and_then(to_value),
+            Err(e) => Err(e),
+        },
+        SyncCommit::NAME => match parse_params::<SyncCommitParams>(&request) {
+            Ok(p) => sync_commit(state, conn, p).await.and_then(to_value),
+            Err(e) => Err(e),
+        },
         other => Err(RpcError::method_not_found(other)),
     };
     match result {
         Ok(value) => Response::ok(id, value),
         Err(error) => Response::err(Some(id), error),
+    }
+}
+
+fn node_list(state: &ServerState) -> NodeListResult {
+    let paired = state.nodes.list();
+    let discovered = state
+        .discovery
+        .found()
+        .into_iter()
+        .map(|mut found| {
+            found.paired = !found.fingerprint_prefix.is_empty()
+                && paired
+                    .iter()
+                    .any(|p| p.entry.fingerprint.starts_with(&found.fingerprint_prefix));
+            found
+        })
+        .collect();
+    NodeListResult { paired, discovered }
+}
+
+fn sync_error(e: rig_core::sync::SyncError) -> RpcError {
+    RpcError::failed(e.to_string())
+}
+
+/// Runs blocking file work off the async threads.
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, RpcError> + Send + 'static,
+) -> Result<T, RpcError> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|e| RpcError::internal(e.to_string()))?
+}
+
+async fn sync_manifest(
+    state: &ServerState,
+    conn: &Connection,
+    p: SyncFilesParams,
+) -> Result<SyncManifestResult, RpcError> {
+    let store = state.sync_store.clone();
+    let peer = rig_core::sync::peer_folder(&conn.peer);
+    blocking(move || {
+        store
+            .missing(&peer, &p.project, &p.files)
+            .map(|missing| SyncManifestResult { missing })
+            .map_err(sync_error)
+    })
+    .await
+}
+
+async fn sync_begin(
+    state: &ServerState,
+    conn: &mut Connection,
+    p: SyncFilesParams,
+) -> Result<SyncBeginResult, RpcError> {
+    let store = state.sync_store.clone();
+    let peer = rig_core::sync::peer_folder(&conn.peer);
+    let upload =
+        blocking(move || store.begin(&peer, &p.project, p.files).map_err(sync_error)).await?;
+    let stream = conn.next_stream;
+    conn.next_stream = conn.next_stream.wrapping_add(1).max(1);
+    conn.uploads
+        .insert(stream, UploadSlot::Open(Box::new(upload)));
+    Ok(SyncBeginResult { stream })
+}
+
+async fn sync_commit(
+    state: &ServerState,
+    conn: &mut Connection,
+    p: SyncCommitParams,
+) -> Result<SyncCommitResult, RpcError> {
+    let peer = rig_core::sync::peer_folder(&conn.peer);
+    let upload = match p.stream {
+        None => None,
+        Some(stream) => match conn.uploads.remove(&stream) {
+            Some(UploadSlot::Open(upload)) if upload.is_for(&peer, &p.project) => Some(*upload),
+            Some(UploadSlot::Open(_)) => {
+                return Err(RpcError::invalid_params(
+                    "that upload is for another project",
+                ));
+            }
+            Some(UploadSlot::Failed(error)) => return Err(RpcError::failed(error)),
+            None => return Err(RpcError::not_found(format!("no upload {stream}"))),
+        },
+    };
+    let store = state.sync_store.clone();
+    blocking(move || {
+        let (written, deleted, root) = store
+            .commit(&peer, &p.project, upload, &p.files)
+            .map_err(sync_error)?;
+        Ok(SyncCommitResult {
+            written,
+            deleted,
+            root: root.to_string_lossy().into_owned(),
+        })
+    })
+    .await
+}
+
+/// A binary frame: a chunk of an upload. Decompressing and writing are
+/// quick for one chunk, so this runs inline, which also keeps frames and
+/// the `sync.commit` after them in order.
+fn receive_frame(conn: &mut Connection, bytes: &[u8]) {
+    let (header, payload) = match decode_frame(bytes) {
+        Ok(frame) => frame,
+        Err(e) => {
+            tracing::debug!("ignoring a bad frame: {e}");
+            return;
+        }
+    };
+    if header.kind != FrameKind::FileChunk {
+        return;
+    }
+    let Some(slot) = conn.uploads.get_mut(&header.stream_id) else {
+        tracing::debug!(stream = header.stream_id, "ignoring a chunk for no upload");
+        return;
+    };
+    if let UploadSlot::Open(upload) = slot
+        && let Err(e) = upload.write(payload)
+    {
+        *slot = UploadSlot::Failed(e.to_string());
     }
 }
 

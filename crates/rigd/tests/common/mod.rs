@@ -39,6 +39,7 @@ pub async fn start_with(adjust: impl FnOnce(ServerState) -> ServerState) -> Serv
     let state = Arc::new(adjust(
         ServerState::new(tokens, home.path().to_owned()).unwrap(),
     ));
+    state.start().await.unwrap();
     tokio::spawn(rigd::serve(listener, state, async {
         let _ = stopped.await;
     }));

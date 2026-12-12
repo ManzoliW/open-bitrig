@@ -62,11 +62,21 @@ async fn main() -> anyhow::Result<()> {
         Some(dir) => tracing::info!(dir = %dir.display(), "serving the web UI"),
         None => tracing::info!("web UI not built; / shows how to build it"),
     }
+    let discovery = if config.node.discovery {
+        rigd::discovery::Discovery::start()
+    } else {
+        rigd::discovery::Discovery::off()
+    };
     let state = ServerState::new(tokens, home)
-        .context("loading the project list")?
+        .context("loading rigd's state")?
         .with_ui_dir(ui_dir)
-        .with_loopback_only(bind.is_loopback());
+        .with_loopback_only(bind.is_loopback())
+        .with_node_config(config.node.clone())
+        .with_discovery(discovery);
     let state = Arc::new(state);
+    if let Err(e) = state.start().await {
+        tracing::error!("cannot open the node listener: {}", e.message);
+    }
     rigd::serve(listener, Arc::clone(&state), shutdown_signal()).await?;
     state.agents().kill_all();
     tracing::info!("rigd stopped");

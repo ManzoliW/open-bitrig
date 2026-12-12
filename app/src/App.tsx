@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import type { FormEvent } from "react";
 import type { AgentInfo } from "./proto/AgentInfo";
 import type { NodeInfo } from "./proto/NodeInfo";
+import type { NodeListResult } from "./proto/NodeListResult";
 import type { Project } from "./proto/Project";
 import { RigClient } from "./lib/rpc";
 import { findConnection, forgetToken, saveToken } from "./lib/connection";
@@ -113,6 +114,7 @@ function TokenPrompt({ error, onToken }: { error?: string; onToken: (t: string) 
 
 function Workspace({ client }: { client: RigClient }) {
   const [node, setNode] = useState<NodeInfo | null>(null);
+  const [nodes, setNodes] = useState<NodeListResult | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
   const [agents, setAgents] = useState<AgentInfo[]>([]);
   const [tabs, setTabs] = useState<string[]>([]);
@@ -121,14 +123,16 @@ function Workspace({ client }: { client: RigClient }) {
 
   const refresh = useCallback(async () => {
     try {
-      const [p, a, n] = await Promise.all([
+      const [p, a, n, l] = await Promise.all([
         client.call("project.list", null),
         client.call("agent.list", null),
         client.call("node.info", null),
+        client.call("node.list", null),
       ]);
       setProjects(p);
       setAgents(a);
       setNode(n);
+      setNodes(l);
     } catch {
       // A closed socket switches the whole app to "offline".
     }
@@ -228,7 +232,7 @@ function Workspace({ client }: { client: RigClient }) {
             </section>
           )}
         </div>
-        <NodePanel node={node} />
+        <NodePanel node={node} nodes={nodes} />
       </aside>
       <main className="main">
         {error && (
@@ -427,7 +431,8 @@ function StatusDot({ agent }: { agent?: AgentInfo }) {
   return <span className={`dot ${running ? "running" : "exited"}`} title={label} />;
 }
 
-function NodePanel({ node }: { node: NodeInfo | null }) {
+function NodePanel({ node, nodes }: { node: NodeInfo | null; nodes: NodeListResult | null }) {
+  const unpaired = nodes?.discovered.filter((d) => !d.paired) ?? [];
   return (
     <footer className="nodes">
       <div className="node">
@@ -442,13 +447,41 @@ function NodePanel({ node }: { node: NodeInfo | null }) {
           </div>
         )}
       </div>
-      <div className="node">
-        <div className="node-title">
-          <span className="dot exited" />
-          Mac build node
+      {nodes?.paired.map((paired) => {
+        const link = paired.link;
+        return (
+          <div className="node" key={paired.name} title={`fingerprint ${paired.fingerprint}`}>
+            <div className="node-title">
+              <span className={`dot ${link.state === "connected" ? "running" : "exited"}`} />
+              {paired.name}
+              <span className="muted small"> build node</span>
+            </div>
+            <div className="muted small">
+              {link.state === "connected"
+                ? `${link.info.os}/${link.info.arch} · ${paired.host}`
+                : link.state === "connecting"
+                  ? "connecting…"
+                  : `offline: ${link.error}`}
+            </div>
+          </div>
+        );
+      })}
+      {nodes && nodes.paired.length === 0 && (
+        <div className="node">
+          <div className="node-title">
+            <span className="dot exited" />
+            Mac build node
+          </div>
+          <div className="muted small">
+            None paired. Run <code>rig pair</code> on the Mac, then <code>rig node add</code> here.
+          </div>
         </div>
-        <div className="muted small">None paired yet (pairing arrives in M4).</div>
-      </div>
+      )}
+      {unpaired.map((found) => (
+        <div className="node muted small" key={found.name}>
+          Found on the network: {found.name} ({found.host})
+        </div>
+      ))}
     </footer>
   );
 }

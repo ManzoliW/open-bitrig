@@ -6,9 +6,10 @@ rig lets you write code and run coding agents on a Windows, Linux or macOS
 computer while a Mac on your network builds and runs the iOS or macOS app,
 with the simulator streamed back. See [docs/PRD.md](docs/PRD.md) for the plan.
 
-> **Status:** milestone M3. `rigd` runs coding agents in their own git
-> worktrees; drive them from the desktop app, a browser (`rig ui`) or the
-> `rig` CLI. The other commands say which milestone will implement them.
+> **Status:** milestone M4. `rigd` runs coding agents in their own git
+> worktrees (desktop app, browser via `rig ui`, or the `rig` CLI), pairs
+> with a Mac over pinned TLS, and syncs projects to it. Building on the Mac
+> arrives in M5; unfinished commands say which milestone implements them.
 
 ## Build
 
@@ -64,6 +65,30 @@ rig project open path/to/repo
 rig project list
 rig project close path/to/repo
 ```
+
+## Pairing a Mac and syncing
+
+Run `rigd` on both machines. On the Mac:
+
+```sh
+rig pair          # prints a one-time code, valid for 10 minutes
+```
+
+On the PC (or any other machine):
+
+```sh
+rig node add mac.local ABCD-EFGH-IJKL-MNOP   # host or IP, and the code
+rig node list                                # link state, and Macs found on the LAN
+rig sync                                     # push this repo; only changed files go
+```
+
+The Mac only opens its node port (TCP 7421, TLS) while a code waits or once a
+machine is paired; allow it through the Mac's firewall if it is on. The code
+carries part of the Mac's certificate fingerprint, so `rig node add` refuses
+to talk to anything else; after pairing, the PC pins the full fingerprint.
+Synced copies live on the Mac in `~/.rig/sync/<pc>/<project>/tree`. Files
+ignored by `.gitignore` or `.rigignore` stay on the PC. Through Tailscale,
+use the Mac's Tailscale name or IP as the host.
 
 ## Agents
 
@@ -133,6 +158,11 @@ bind = "127.0.0.1"   # stays on localhost until a node is paired
 port = 7420
 # ui_dir = "..."     # built web UI; default: ui/ next to rigd, then app/dist
 
+[node]
+bind = "0.0.0.0"     # the node listener, for paired machines (TLS)
+port = 7421
+discovery = true     # mDNS: advertise this node, find others
+
 [log]
 level = "info"       # RUST_LOG overrides this
 ```
@@ -142,7 +172,7 @@ level = "info"       # RUST_LOG overrides this
 | Path | What it holds |
 | --- | --- |
 | `crates/rig-proto` | Protocol types and constants shared by every client |
-| `crates/rig-core` | Config, logging, tokens, protocol client, git worktrees; later projects, sync, jobs |
+| `crates/rig-core` | Config, logging, tokens, protocol client, git worktrees, projects, TLS identity, pairing codes, sync |
 | `crates/rig-apple` | `xcodebuild`, `simctl`, `xcresulttool` wrappers (macOS only) |
 | `crates/rig-agent` | Agent sessions in pseudo-terminals (ConPTY on Windows) |
 | `crates/rig-mcp` | MCP stdio server for coding agents |

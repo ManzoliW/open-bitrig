@@ -12,9 +12,12 @@ use std::sync::{Arc, Mutex};
 use futures_util::{SinkExt, StreamExt};
 use rig_proto::methods::{Auth, AuthParams, Method};
 use rig_proto::rpc::{Id, Message, Notification, Request, Response, RpcError};
-use tokio::sync::{mpsc, oneshot};
-use tokio_tungstenite::connect_async;
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio_tungstenite::tungstenite::Message as WsMessage;
+use tokio_tungstenite::{WebSocketStream, client_async, connect_async};
+
+use crate::tls::{self, Pin};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ClientError {
@@ -23,6 +26,13 @@ pub enum ClientError {
         url: String,
         source: Box<tokio_tungstenite::tungstenite::Error>,
     },
+    #[error("cannot reach {addr}")]
+    Network {
+        addr: String,
+        source: std::io::Error,
+    },
+    #[error("TLS setup failed: {0}")]
+    Tls(String),
     #[error("rigd closed the connection")]
     Closed,
     #[error("unexpected message from rigd: {0}")]
@@ -40,6 +50,9 @@ impl ClientError {
                 source.as_ref(),
                 Error::Io(e) if e.kind() == std::io::ErrorKind::ConnectionRefused
             ),
+            ClientError::Network { source, .. } => {
+                source.kind() == std::io::ErrorKind::ConnectionRefused
+            }
             _ => false,
         }
     }
@@ -54,6 +67,8 @@ pub struct Client {
     notifications: Mutex<Option<mpsc::UnboundedReceiver<Notification>>>,
     next_id: AtomicI64,
     protocol_version: u32,
+    /// Turns `true` when the reader sees the connection end.
+    closed: watch::Receiver<bool>,
 }
 
 /// The local `rigd`'s URL for a configured port.
@@ -65,6 +80,16 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
+/// A node's address: `wss://<host>:<port>/rpc`.
+pub fn node_url(host: &str, port: u16) -> String {
+    let host = if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]") // An IPv6 address.
+    } else {
+        host.to_owned()
+    };
+    format!("wss://{host}:{port}{}", rig_proto::RPC_PATH)
+}
+
 impl Client {
     /// Connects to `url` and authenticates with `token`.
     pub async fn connect(url: &str, token: &str) -> Result<Self, ClientError> {
@@ -74,6 +99,57 @@ impl Client {
                 url: url.to_owned(),
                 source: Box::new(source),
             })?;
+        let mut client = Self::start(socket);
+        client.authenticate(token).await?;
+        Ok(client)
+    }
+
+    /// Connects to a node's TLS listener, accepting only the certificate
+    /// `pin` allows, without authenticating yet: follow with
+    /// [`Client::authenticate`], or a `pair.claim` call when pairing.
+    pub async fn connect_node(host: &str, port: u16, pin: Arc<Pin>) -> Result<Self, ClientError> {
+        let addr = format!("{host}:{port}");
+        let tcp = tokio::net::TcpStream::connect((host, port))
+            .await
+            .map_err(|source| ClientError::Network {
+                addr: addr.clone(),
+                source,
+            })?;
+        let _ = tcp.set_nodelay(true);
+        let config = tls::client_config(pin).map_err(|e| ClientError::Tls(e.to_string()))?;
+        let stream = tokio_rustls::TlsConnector::from(config)
+            .connect(tls::server_name(), tcp)
+            .await
+            .map_err(|source| ClientError::Network {
+                addr: addr.clone(),
+                source,
+            })?;
+        let url = node_url(host, port);
+        let (socket, _) =
+            client_async(url.as_str(), stream)
+                .await
+                .map_err(|source| ClientError::Connect {
+                    url,
+                    source: Box::new(source),
+                })?;
+        Ok(Self::start(socket))
+    }
+
+    /// Sends `auth` with `token`; must be the first call.
+    pub async fn authenticate(&mut self, token: &str) -> Result<(), ClientError> {
+        let auth = self
+            .call::<Auth>(AuthParams {
+                token: token.to_owned(),
+            })
+            .await?;
+        self.protocol_version = auth.protocol_version;
+        Ok(())
+    }
+
+    fn start<S>(socket: WebSocketStream<S>) -> Self
+    where
+        S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    {
         let (mut sink, mut stream) = socket.split();
 
         let (out, mut outbox) = mpsc::unbounded_channel::<WsMessage>();
@@ -89,6 +165,7 @@ impl Client {
         let pending: Pending = Arc::default();
         let (notify_tx, notify_rx) = mpsc::unbounded_channel();
         let reader_pending = Arc::clone(&pending);
+        let (closed_tx, closed) = watch::channel(false);
         tokio::spawn(async move {
             while let Some(Ok(message)) = stream.next().await {
                 let text = match message {
@@ -109,22 +186,36 @@ impl Client {
             }
             // Dropping the senders wakes every waiting call with `Closed`.
             lock(&reader_pending).clear();
+            let _ = closed_tx.send(true);
         });
 
-        let mut client = Self {
+        Self {
             out,
             pending,
             notifications: Mutex::new(Some(notify_rx)),
             next_id: AtomicI64::new(1),
             protocol_version: 0,
-        };
-        let auth = client
-            .call::<Auth>(AuthParams {
-                token: token.to_owned(),
-            })
-            .await?;
-        client.protocol_version = auth.protocol_version;
-        Ok(client)
+            closed,
+        }
+    }
+
+    /// Sends a binary frame (header and payload, see `rig_proto::frame`).
+    /// Frames and calls go out in the order they are made.
+    pub fn send_frame(&self, frame: Vec<u8>) -> Result<(), ClientError> {
+        self.out
+            .send(WsMessage::binary(frame))
+            .map_err(|_| ClientError::Closed)
+    }
+
+    /// True once the connection has dropped.
+    pub fn is_closed(&self) -> bool {
+        *self.closed.borrow()
+    }
+
+    /// Waits until the connection drops.
+    pub async fn closed(&self) {
+        let mut closed = self.closed.clone();
+        let _ = closed.wait_for(|c| *c).await;
     }
 
     /// The server's protocol version, from the `auth` reply.

@@ -12,6 +12,7 @@ use rig_core::{Config, auth, config};
 use rig_proto::methods::NodeInfoMethod;
 
 mod agent;
+mod node;
 mod project;
 
 /// Code on any OS, build Apple apps on a paired Mac.
@@ -66,16 +67,28 @@ enum Command {
     Agent(AgentCommand),
     /// Run the MCP server on stdio, for coding agents.
     Mcp,
+    /// Push a project's files to a paired node (only what changed).
+    Sync {
+        /// Any folder inside the project's git repository.
+        #[arg(default_value = ".")]
+        path: PathBuf,
+        /// Node to sync to [default: the only paired node].
+        #[arg(long)]
+        node: Option<String>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
 enum NodeCommand {
     /// Pair with a Mac using the code printed by `rig pair`.
     Add {
-        /// Host name or IP address of the Mac.
+        /// Host name, IP address, or a name from `rig node list`.
         host: String,
         /// One-time pairing code.
         code: String,
+        /// Port of the Mac's node listener [default: 7421].
+        #[arg(long)]
+        port: Option<u16>,
     },
     /// List paired and discovered nodes.
     List,
@@ -162,7 +175,7 @@ impl Command {
             Command::Status => "M1",
             Command::Agent(_) => "M2",
             Command::Project(_) | Command::Ui { .. } => "M3",
-            Command::Pair | Command::Node(_) => "M4",
+            Command::Pair | Command::Node(_) | Command::Sync { .. } => "M4",
             Command::Build(_) => "M5",
             Command::Run(_) | Command::Shot { .. } | Command::Logs { .. } => "M6",
             Command::Mcp => "M7",
@@ -222,6 +235,21 @@ async fn main() -> anyhow::Result<()> {
             result
         }
         Command::Ui { print } => ui(&config, print).await,
+        Command::Pair | Command::Node(_) | Command::Sync { .. } => {
+            let client = connect_local(&config).await?;
+            let result = match cli.command {
+                Command::Pair => node::pair(&client).await,
+                Command::Node(NodeCommand::Add { host, code, port }) => {
+                    node::add(&client, host, code, port).await
+                }
+                Command::Node(NodeCommand::List) => node::list(&client).await,
+                Command::Node(NodeCommand::Remove { node }) => node::remove(&client, node).await,
+                Command::Sync { path, node } => node::sync(&client, &path, node).await,
+                _ => unreachable!("matched above"),
+            };
+            client.close().await;
+            result
+        }
         other => bail!(
             "this command is not implemented yet (milestone {})",
             other.milestone()
@@ -291,6 +319,7 @@ fn open_browser(url: &str) -> std::io::Result<()> {
 async fn status(config: &Config) -> anyhow::Result<()> {
     let client = connect_local(config).await?;
     let info = client.call::<NodeInfoMethod>(()).await?;
+    let nodes = client.call::<rig_proto::methods::NodeList>(()).await?;
     client.close().await;
 
     println!("rigd {} is running on {}", info.version, info.name);
@@ -298,7 +327,16 @@ async fn status(config: &Config) -> anyhow::Result<()> {
     println!("  system    {} {}", info.os, info.arch);
     println!("  protocol  {}", info.protocol_version);
     println!("  uptime    {}", format_uptime(info.uptime_ms));
-    println!("  nodes     none paired (pairing arrives in M4)");
+    if nodes.paired.is_empty() {
+        println!("  nodes     none paired (`rig pair` on the Mac, then `rig node add`)");
+    }
+    for node in &nodes.paired {
+        println!(
+            "  node      {} {}",
+            node.entry.name,
+            node::link_text(&node.link)
+        );
+    }
     Ok(())
 }
 
@@ -352,6 +390,17 @@ mod tests {
             &["rig", "agent", "attach", "1"],
             &["rig", "agent", "stop", "1"],
             &["rig", "mcp"],
+            &[
+                "rig",
+                "node",
+                "add",
+                "mac.local",
+                "ABCD-EFGH-IJKL-MNOP",
+                "--port",
+                "7421",
+            ],
+            &["rig", "sync"],
+            &["rig", "sync", "path/to/repo", "--node", "mac"],
         ] {
             Cli::try_parse_from(args).unwrap_or_else(|e| panic!("{args:?}: {e}"));
         }

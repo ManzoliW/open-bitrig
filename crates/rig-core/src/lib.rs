@@ -6,7 +6,10 @@ pub mod auth;
 pub mod client;
 pub mod config;
 pub mod logging;
+pub mod pairing;
 pub mod projects;
+pub mod sync;
+pub mod tls;
 pub mod worktree;
 
 pub use config::Config;

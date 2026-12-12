@@ -317,6 +317,288 @@ impl Method for ProjectClose {
     type Result = ();
 }
 
+// --------------------------------------------------------------- pairing
+//
+// See docs/decisions/004-pairing-and-sync.md.
+
+/// `pair.start` (on the Mac, local): open the node listener and make a
+/// one-time pairing code.
+pub struct PairStart;
+
+impl Method for PairStart {
+    const NAME: &'static str = "pair.start";
+    type Params = ();
+    type Result = PairingCode;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct PairingCode {
+    /// `XXXX-XXXX-XXXX-XXXX`: a secret, then the start of the fingerprint.
+    pub code: String,
+    /// This node's full certificate fingerprint.
+    pub fingerprint: String,
+    /// Host name the PC can use, such as `mac.local`.
+    pub host: String,
+    /// Port of the node listener.
+    pub port: u16,
+    /// Seconds until the code expires.
+    pub expires_in_s: u32,
+}
+
+/// `pair.claim` (PC to node, first message on the node listener instead of
+/// `auth`): trade the code's secret for a token.
+pub struct PairClaim;
+
+impl Method for PairClaim {
+    const NAME: &'static str = "pair.claim";
+    type Params = PairClaimParams;
+    type Result = PairClaimResult;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct PairClaimParams {
+    /// The code's first half, without the dash.
+    pub secret: String,
+    /// Name of the machine pairing, such as the PC's host name.
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct PairClaimResult {
+    /// Token for `auth` on later connections.
+    pub token: String,
+    /// The node's name.
+    pub name: String,
+}
+
+// ----------------------------------------------------------------- nodes
+
+/// `node.add` (on the PC, local): pair with a node using its code.
+pub struct NodeAdd;
+
+impl Method for NodeAdd {
+    const NAME: &'static str = "node.add";
+    type Params = NodeAddParams;
+    type Result = NodeEntry;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct NodeAddParams {
+    /// Host name, IP address, or the name of a node found on the LAN.
+    pub host: String,
+    /// The code `rig pair` printed.
+    pub code: String,
+    /// Port of the node listener; defaults to 7421.
+    #[serde(default)]
+    #[ts(optional)]
+    pub port: Option<u16>,
+}
+
+/// A paired node.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct NodeEntry {
+    pub name: String,
+    pub host: String,
+    pub port: u16,
+    pub fingerprint: String,
+}
+
+/// State of the link to a paired node.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "state", rename_all = "snake_case")]
+#[ts(export)]
+pub enum NodeLink {
+    Connecting,
+    Connected { info: NodeInfo },
+    Offline { error: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct PairedNode {
+    #[serde(flatten)]
+    pub entry: NodeEntry,
+    pub link: NodeLink,
+}
+
+/// A node advertising itself on the LAN.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct DiscoveredNode {
+    pub name: String,
+    pub host: String,
+    pub port: u16,
+    /// First characters of its fingerprint, from its mDNS record.
+    pub fingerprint_prefix: String,
+    /// Whether a paired node has this fingerprint.
+    pub paired: bool,
+}
+
+/// `node.list` (local): paired nodes and nodes seen on the LAN.
+pub struct NodeList;
+
+impl Method for NodeList {
+    const NAME: &'static str = "node.list";
+    type Params = ();
+    type Result = NodeListResult;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct NodeListResult {
+    pub paired: Vec<PairedNode>,
+    pub discovered: Vec<DiscoveredNode>,
+}
+
+/// `node.remove` (local): forget a paired node.
+pub struct NodeRemove;
+
+impl Method for NodeRemove {
+    const NAME: &'static str = "node.remove";
+    type Params = NodeNameParams;
+    type Result = ();
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct NodeNameParams {
+    pub name: String,
+}
+
+// ------------------------------------------------------------------ sync
+
+/// One file in a sync manifest.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct FileEntry {
+    /// Relative path with `/` separators.
+    pub path: String,
+    #[ts(type = "number")]
+    pub size: u64,
+    /// BLAKE3 hash of the content, hex.
+    pub hash: String,
+    /// Whether the file is executable.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(optional, as = "Option<bool>")]
+    pub exec: bool,
+}
+
+/// `sync.run` (on the PC, local): push a project to a node.
+pub struct SyncRun;
+
+impl Method for SyncRun {
+    const NAME: &'static str = "sync.run";
+    type Params = SyncRunParams;
+    type Result = SyncReport;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SyncRunParams {
+    /// Any folder inside the project's repository.
+    pub path: String,
+    /// Node name; may be left out when exactly one node is paired.
+    #[serde(default)]
+    #[ts(optional)]
+    pub node: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SyncReport {
+    pub node: String,
+    /// The project's id on the node.
+    pub project: String,
+    /// Files in the project.
+    pub files: u32,
+    /// Files sent because the node lacked them.
+    pub sent: Vec<String>,
+    /// Bytes on the wire for those files, compressed.
+    #[ts(type = "number")]
+    pub sent_bytes: u64,
+    /// Files removed on the node.
+    pub deleted: u32,
+    #[ts(type = "number")]
+    pub duration_ms: u64,
+}
+
+/// `sync.manifest` (PC to node): which of these files does the node lack?
+pub struct SyncManifest;
+
+impl Method for SyncManifest {
+    const NAME: &'static str = "sync.manifest";
+    type Params = SyncFilesParams;
+    type Result = SyncManifestResult;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SyncFilesParams {
+    /// Project id: `<folder name>-<8 hex>`.
+    pub project: String,
+    pub files: Vec<FileEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SyncManifestResult {
+    /// Paths whose content the node does not have.
+    pub missing: Vec<String>,
+}
+
+/// `sync.begin` (PC to node): open an upload of `files`, in this order.
+/// Their bytes follow as `FileChunk` frames on the returned stream: one zstd
+/// stream of the files back to back.
+pub struct SyncBegin;
+
+impl Method for SyncBegin {
+    const NAME: &'static str = "sync.begin";
+    type Params = SyncFilesParams;
+    type Result = SyncBeginResult;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SyncBeginResult {
+    pub stream: u32,
+}
+
+/// `sync.commit` (PC to node): finish the upload and make the node's copy
+/// match `files` exactly (files it made itself are left alone).
+pub struct SyncCommit;
+
+impl Method for SyncCommit {
+    const NAME: &'static str = "sync.commit";
+    type Params = SyncCommitParams;
+    type Result = SyncCommitResult;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SyncCommitParams {
+    pub project: String,
+    /// The upload from `sync.begin`, if anything was sent.
+    #[serde(default)]
+    #[ts(optional)]
+    pub stream: Option<u32>,
+    /// The full manifest.
+    pub files: Vec<FileEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SyncCommitResult {
+    pub written: u32,
+    pub deleted: u32,
+    /// Absolute path of the project's copy on the node.
+    pub root: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
