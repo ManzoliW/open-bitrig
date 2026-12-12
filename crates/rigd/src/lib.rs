@@ -4,7 +4,9 @@
 //! request with a token `rigd` accepts. Anything else gets an `unauthorized`
 //! error and the socket is closed. See docs/PRD.md » Protocol and API.
 
+use std::collections::HashMap;
 use std::future::Future;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -13,12 +15,27 @@ use axum::extract::State;
 use axum::extract::ws::{CloseFrame, Message as WsMessage, Utf8Bytes, WebSocket, WebSocketUpgrade};
 use axum::response::Response as HttpResponse;
 use axum::routing::get;
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use futures_util::{SinkExt, StreamExt};
+use rig_agent::Event;
 use rig_core::auth::TokenStore;
-use rig_proto::methods::{Auth, AuthParams, AuthResult, Method, NodeInfo, NodeInfoMethod};
-use rig_proto::rpc::{Message, Request, Response, RpcError};
+use rig_proto::methods::{
+    AgentAttach, AgentAttachResult, AgentDetach, AgentExit, AgentExitParams, AgentIdParams,
+    AgentInput, AgentInputParams, AgentKill, AgentList, AgentOutput, AgentOutputParams,
+    AgentResize, AgentResizeParams, AgentSpawn, AgentSpawnParams, Auth, AuthParams, AuthResult,
+    Method, NodeInfo, NodeInfoMethod, NotificationMethod,
+};
+use rig_proto::rpc::{Message, Notification, Request, Response, RpcError};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use tokio::net::TcpListener;
+use tokio::sync::{broadcast, mpsc};
+use tokio::task::JoinHandle;
+
+pub mod agents;
+
+use agents::Agents;
 
 /// How long a new connection has to send `auth`.
 pub const AUTH_TIMEOUT: Duration = Duration::from_secs(10);
@@ -31,15 +48,22 @@ pub struct ServerState {
     tokens: TokenStore,
     started: Instant,
     name: String,
+    agents: Agents,
 }
 
 impl ServerState {
-    pub fn new(tokens: TokenStore) -> Self {
+    /// `worktrees_root` is where agent worktrees are made.
+    pub fn new(tokens: TokenStore, worktrees_root: PathBuf) -> Self {
         Self {
             tokens,
             started: Instant::now(),
             name: gethostname::gethostname().to_string_lossy().into_owned(),
+            agents: Agents::new(worktrees_root),
         }
+    }
+
+    pub fn agents(&self) -> &Agents {
+        &self.agents
     }
 
     fn node_info(&self) -> NodeInfo {
@@ -76,6 +100,30 @@ async fn rpc_upgrade(ws: WebSocketUpgrade, State(state): State<Arc<ServerState>>
     ws.on_upgrade(move |socket| handle_socket(socket, state))
 }
 
+/// One authenticated client connection.
+struct Connection {
+    /// Text messages to send; a writer task drains it into the socket.
+    out: mpsc::UnboundedSender<String>,
+    /// Tasks forwarding agent output to this client, by session id.
+    attached: HashMap<String, JoinHandle<()>>,
+}
+
+impl Connection {
+    fn send(&self, message: &impl Serialize) {
+        let text = serde_json::to_string(message).expect("protocol types always serialize");
+        // A closed channel means the client left; the read loop ends soon.
+        let _ = self.out.send(text);
+    }
+}
+
+impl Drop for Connection {
+    fn drop(&mut self) {
+        for (_, task) in self.attached.drain() {
+            task.abort();
+        }
+    }
+}
+
 async fn handle_socket(mut socket: WebSocket, state: Arc<ServerState>) {
     match tokio::time::timeout(AUTH_TIMEOUT, authenticate(&mut socket, &state)).await {
         Ok(Some(name)) => tracing::debug!(client = name, "client authenticated"),
@@ -87,7 +135,22 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<ServerState>) {
         }
     }
 
-    while let Some(Ok(message)) = socket.recv().await {
+    let (mut sink, mut stream) = socket.split();
+    let (out, mut outbox) = mpsc::unbounded_channel::<String>();
+    let writer = tokio::spawn(async move {
+        while let Some(text) = outbox.recv().await {
+            if sink.send(WsMessage::Text(text.into())).await.is_err() {
+                break;
+            }
+        }
+        let _ = sink.close().await;
+    });
+    let mut conn = Connection {
+        out,
+        attached: HashMap::new(),
+    };
+
+    while let Some(Ok(message)) = stream.next().await {
         let text = match message {
             WsMessage::Text(text) => text,
             WsMessage::Close(_) => break,
@@ -98,18 +161,17 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<ServerState>) {
             // axum answers pings itself.
             WsMessage::Ping(_) | WsMessage::Pong(_) => continue,
         };
-        let reply = match serde_json::from_str::<Message>(&text) {
-            Ok(Message::Request(request)) => Some(dispatch(&state, request)),
-            Ok(Message::Notification(_)) => None,
-            Ok(Message::Response(_)) => None,
-            Err(e) => Some(Response::err(None, RpcError::parse(e.to_string()))),
-        };
-        if let Some(reply) = reply
-            && send(&mut socket, &reply).await.is_err()
-        {
-            break;
+        match serde_json::from_str::<Message>(&text) {
+            Ok(Message::Request(request)) => {
+                let reply = dispatch(&state, &mut conn, request).await;
+                conn.send(&reply);
+            }
+            Ok(Message::Notification(_) | Message::Response(_)) => {}
+            Err(e) => conn.send(&Response::err(None, RpcError::parse(e.to_string()))),
         }
     }
+    drop(conn);
+    let _ = writer.await;
 }
 
 /// Reads the first message; returns the token's name if it is a valid `auth`.
@@ -150,16 +212,119 @@ async fn refuse(socket: &mut WebSocket, request: Option<Request>) {
         .await;
 }
 
-fn dispatch(state: &ServerState, request: Request) -> Response {
+async fn dispatch(state: &ServerState, conn: &mut Connection, request: Request) -> Response {
     tracing::debug!(method = request.method, "call");
-    match request.method.as_str() {
-        NodeInfoMethod::NAME => Response::ok(request.id, state.node_info()),
-        Auth::NAME => Response::err(
-            Some(request.id),
-            RpcError::invalid_request("already authenticated"),
-        ),
-        other => Response::err(Some(request.id), RpcError::method_not_found(other)),
+    let id = request.id.clone();
+    let result = match request.method.as_str() {
+        NodeInfoMethod::NAME => to_value(state.node_info()),
+        Auth::NAME => Err(RpcError::invalid_request("already authenticated")),
+        AgentSpawn::NAME => match parse_params::<AgentSpawnParams>(&request) {
+            Ok(params) => state.agents.spawn(params).await.and_then(to_value),
+            Err(e) => Err(e),
+        },
+        AgentList::NAME => to_value(state.agents.list()),
+        AgentAttach::NAME => {
+            parse_params::<AgentIdParams>(&request).and_then(|p| attach(state, conn, &p.id))
+        }
+        AgentDetach::NAME => parse_params::<AgentIdParams>(&request).and_then(|p| {
+            if let Some(task) = conn.attached.remove(&p.id) {
+                task.abort();
+            }
+            to_value(())
+        }),
+        AgentInput::NAME => parse_params::<AgentInputParams>(&request).and_then(|p| {
+            let data = BASE64
+                .decode(&p.data)
+                .map_err(|e| RpcError::invalid_params(format!("data is not base64: {e}")))?;
+            let (_, session) = state.agents.get(&p.id)?;
+            session
+                .write(&data)
+                .map_err(|e| RpcError::failed(e.to_string()))?;
+            to_value(())
+        }),
+        AgentResize::NAME => parse_params::<AgentResizeParams>(&request).and_then(|p| {
+            let (_, session) = state.agents.get(&p.id)?;
+            session
+                .resize(p.cols, p.rows)
+                .map_err(|e| RpcError::failed(e.to_string()))?;
+            to_value(())
+        }),
+        AgentKill::NAME => parse_params::<AgentIdParams>(&request).and_then(|p| {
+            let (_, session) = state.agents.get(&p.id)?;
+            session
+                .kill()
+                .map_err(|e| RpcError::failed(e.to_string()))?;
+            to_value(())
+        }),
+        other => Err(RpcError::method_not_found(other)),
+    };
+    match result {
+        Ok(value) => Response::ok(id, value),
+        Err(error) => Response::err(Some(id), error),
     }
+}
+
+fn to_value(value: impl Serialize) -> Result<serde_json::Value, RpcError> {
+    serde_json::to_value(value).map_err(|e| RpcError::internal(e.to_string()))
+}
+
+/// Subscribes this connection to a session's output; returns the scrollback.
+fn attach(
+    state: &ServerState,
+    conn: &mut Connection,
+    id: &str,
+) -> Result<serde_json::Value, RpcError> {
+    let (info, session) = state.agents.get(id)?;
+    let (scrollback, status, mut events) = session.attach();
+    let info = rig_proto::methods::AgentInfo {
+        status: agents::to_proto_status(status),
+        ..info
+    };
+
+    if let Some(old) = conn.attached.remove(id) {
+        old.abort();
+    }
+    if status == rig_agent::Status::Running {
+        let out = conn.out.clone();
+        let id = id.to_owned();
+        let task_id = id.clone();
+        let task = tokio::spawn(async move {
+            loop {
+                let note = match events.recv().await {
+                    Ok(Event::Output(chunk)) => notification::<AgentOutput>(AgentOutputParams {
+                        id: id.clone(),
+                        data: BASE64.encode(&chunk),
+                    }),
+                    Ok(Event::Exit(code)) => {
+                        let note = notification::<AgentExit>(AgentExitParams {
+                            id: id.clone(),
+                            code,
+                        });
+                        let _ = out.send(note);
+                        break;
+                    }
+                    Err(broadcast::error::RecvError::Lagged(n)) => {
+                        tracing::warn!(id, "client fell behind; dropped {n} output chunks");
+                        continue;
+                    }
+                    Err(broadcast::error::RecvError::Closed) => break,
+                };
+                if out.send(note).is_err() {
+                    break;
+                }
+            }
+        });
+        conn.attached.insert(task_id, task);
+    }
+    to_value(AgentAttachResult {
+        info,
+        scrollback: BASE64.encode(&scrollback),
+    })
+}
+
+fn notification<N: NotificationMethod>(params: N::Params) -> String {
+    serde_json::to_string(&Notification::new(N::NAME, params))
+        .expect("protocol types always serialize")
 }
 
 fn parse_params<P: DeserializeOwned>(request: &Request) -> Result<P, RpcError> {

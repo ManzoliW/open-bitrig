@@ -50,12 +50,9 @@ async fn main() -> anyhow::Result<()> {
         addr = %listener.local_addr()?,
         "rigd listening"
     );
-    rigd::serve(
-        listener,
-        Arc::new(ServerState::new(tokens)),
-        shutdown_signal(),
-    )
-    .await?;
+    let state = Arc::new(ServerState::new(tokens, home.join("worktrees")));
+    rigd::serve(listener, Arc::clone(&state), shutdown_signal()).await?;
+    state.agents().kill_all();
     tracing::info!("rigd stopped");
     Ok(())
 }

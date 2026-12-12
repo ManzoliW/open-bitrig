@@ -149,6 +149,10 @@ pub mod code {
     pub const INTERNAL_ERROR: i32 = -32603;
     /// The connection has not authenticated, or the token is wrong.
     pub const UNAUTHORIZED: i32 = -32001;
+    /// The named thing (such as an agent session) does not exist.
+    pub const NOT_FOUND: i32 = -32002;
+    /// The request was valid but doing it failed; the message says why.
+    pub const FAILED: i32 = -32003;
 }
 
 impl RpcError {
@@ -173,6 +177,12 @@ impl RpcError {
     }
     pub fn internal(message: impl Into<String>) -> Self {
         Self::new(code::INTERNAL_ERROR, message)
+    }
+    pub fn not_found(message: impl Into<String>) -> Self {
+        Self::new(code::NOT_FOUND, message)
+    }
+    pub fn failed(message: impl Into<String>) -> Self {
+        Self::new(code::FAILED, message)
     }
     pub fn unauthorized() -> Self {
         Self::new(code::UNAUTHORIZED, "unauthorized")

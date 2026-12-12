@@ -10,4 +10,10 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
+portable-pty.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
 
+[dev-dependencies]
+tempfile.workspace = true

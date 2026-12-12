@@ -1,51 +1,15 @@
 //! M1 "Done" check: a client connects, authenticates and calls `node.info`,
 //! and every way of getting auth wrong is refused.
 
-use std::sync::Arc;
+mod common;
 
+use common::start;
 use futures_util::{SinkExt, StreamExt};
-use rig_core::auth::{self, TokenStore};
 use rig_core::client::{Client, ClientError};
 use rig_proto::methods::{Method, NodeInfoMethod};
 use rig_proto::rpc::code;
-use rigd::ServerState;
 use serde_json::{Value, json};
-use tokio::net::TcpListener;
 use tokio_tungstenite::tungstenite::Message;
-
-struct Server {
-    url: String,
-    token: String,
-    _home: tempfile::TempDir,
-    stop: Option<tokio::sync::oneshot::Sender<()>>,
-}
-
-impl Drop for Server {
-    fn drop(&mut self) {
-        if let Some(stop) = self.stop.take() {
-            let _ = stop.send(());
-        }
-    }
-}
-
-async fn start() -> Server {
-    let home = tempfile::tempdir().unwrap();
-    let tokens: TokenStore = auth::ensure_local_token(home.path()).unwrap();
-    let token = auth::read_local_token(home.path()).unwrap();
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("ws://{}/rpc", listener.local_addr().unwrap());
-    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    let state = Arc::new(ServerState::new(tokens));
-    tokio::spawn(rigd::serve(listener, state, async {
-        let _ = stopped.await;
-    }));
-    Server {
-        url,
-        token,
-        _home: home,
-        stop: Some(stop),
-    }
-}
 
 /// Sends raw text messages and collects the JSON replies until the socket closes.
 async fn raw_exchange(url: &str, messages: &[&str]) -> Vec<Value> {
@@ -70,7 +34,7 @@ async fn raw_exchange(url: &str, messages: &[&str]) -> Vec<Value> {
 #[tokio::test]
 async fn authenticated_client_gets_node_info() {
     let server = start().await;
-    let mut client = Client::connect(&server.url, &server.token).await.unwrap();
+    let client = Client::connect(&server.url, &server.token).await.unwrap();
     assert_eq!(client.protocol_version(), rig_proto::PROTOCOL_VERSION);
 
     let info = client.call::<NodeInfoMethod>(()).await.unwrap();

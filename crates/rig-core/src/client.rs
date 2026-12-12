@@ -1,15 +1,20 @@
-//! WebSocket client for talking to a `rigd`: connect, authenticate, call.
+//! WebSocket client for talking to a `rigd`: connect, authenticate, call,
+//! and receive pushed notifications.
 //!
-//! Calls are made one at a time; notifications that arrive while waiting for
-//! a response are skipped. Streaming clients arrive with jobs in later
-//! milestones.
+//! A reader task routes each response to the call waiting for it and every
+//! notification to [`Client::take_notifications`], so calls can be made from
+//! several tasks while output streams in.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use futures_util::{SinkExt, StreamExt};
 use rig_proto::methods::{Auth, AuthParams, Method};
-use rig_proto::rpc::{Id, Message, Request, RpcError};
-use tokio::net::TcpStream;
+use rig_proto::rpc::{Id, Message, Notification, Request, Response, RpcError};
+use tokio::sync::{mpsc, oneshot};
+use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ClientError {
@@ -18,8 +23,6 @@ pub enum ClientError {
         url: String,
         source: Box<tokio_tungstenite::tungstenite::Error>,
     },
-    #[error("connection error: {0}")]
-    Socket(#[from] Box<tokio_tungstenite::tungstenite::Error>),
     #[error("rigd closed the connection")]
     Closed,
     #[error("unexpected message from rigd: {0}")]
@@ -42,16 +45,24 @@ impl ClientError {
     }
 }
 
+type Pending = Arc<Mutex<HashMap<Id, oneshot::Sender<Response>>>>;
+
 /// An authenticated connection to a `rigd`.
 pub struct Client {
-    socket: WebSocketStream<MaybeTlsStream<TcpStream>>,
-    next_id: i64,
+    out: mpsc::UnboundedSender<WsMessage>,
+    pending: Pending,
+    notifications: Mutex<Option<mpsc::UnboundedReceiver<Notification>>>,
+    next_id: AtomicI64,
     protocol_version: u32,
 }
 
 /// The local `rigd`'s URL for a configured port.
 pub fn local_url(port: u16) -> String {
     format!("ws://127.0.0.1:{port}{}", rig_proto::RPC_PATH)
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
 impl Client {
@@ -63,9 +74,48 @@ impl Client {
                 url: url.to_owned(),
                 source: Box::new(source),
             })?;
+        let (mut sink, mut stream) = socket.split();
+
+        let (out, mut outbox) = mpsc::unbounded_channel::<WsMessage>();
+        tokio::spawn(async move {
+            while let Some(message) = outbox.recv().await {
+                let closing = matches!(message, WsMessage::Close(_));
+                if sink.send(message).await.is_err() || closing {
+                    break;
+                }
+            }
+        });
+
+        let pending: Pending = Arc::default();
+        let (notify_tx, notify_rx) = mpsc::unbounded_channel();
+        let reader_pending = Arc::clone(&pending);
+        tokio::spawn(async move {
+            while let Some(Ok(message)) = stream.next().await {
+                let text = match message {
+                    WsMessage::Text(text) => text,
+                    WsMessage::Close(_) => break,
+                    _ => continue,
+                };
+                match serde_json::from_str::<Message>(&text) {
+                    Ok(Message::Response(response)) => route(&reader_pending, response),
+                    Ok(Message::Notification(note)) => {
+                        let _ = notify_tx.send(note);
+                    }
+                    Ok(Message::Request(r)) => {
+                        tracing::debug!(method = r.method, "ignoring request from rigd");
+                    }
+                    Err(e) => tracing::warn!("unreadable message from rigd: {e}"),
+                }
+            }
+            // Dropping the senders wakes every waiting call with `Closed`.
+            lock(&reader_pending).clear();
+        });
+
         let mut client = Self {
-            socket,
-            next_id: 1,
+            out,
+            pending,
+            notifications: Mutex::new(Some(notify_rx)),
+            next_id: AtomicI64::new(1),
             protocol_version: 0,
         };
         let auth = client
@@ -82,48 +132,51 @@ impl Client {
         self.protocol_version
     }
 
+    /// The stream of notifications `rigd` pushes. Returns `None` after the
+    /// first call: there is one receiver per connection.
+    pub fn take_notifications(&self) -> Option<mpsc::UnboundedReceiver<Notification>> {
+        lock(&self.notifications).take()
+    }
+
     /// Calls method `M` and waits for its result.
-    pub async fn call<M: Method>(&mut self, params: M::Params) -> Result<M::Result, ClientError> {
-        let id = Id::Number(self.next_id);
-        self.next_id += 1;
+    pub async fn call<M: Method>(&self, params: M::Params) -> Result<M::Result, ClientError> {
+        let id = Id::Number(self.next_id.fetch_add(1, Ordering::Relaxed));
         let request = Request::new(id.clone(), M::NAME, params);
         let text =
             serde_json::to_string(&request).map_err(|e| ClientError::Protocol(e.to_string()))?;
-        self.socket
-            .send(WsMessage::text(text))
-            .await
-            .map_err(Box::new)?;
 
-        loop {
-            let message = match self.socket.next().await {
-                Some(message) => message.map_err(Box::new)?,
-                None => return Err(ClientError::Closed),
-            };
-            let text = match message {
-                WsMessage::Text(text) => text,
-                WsMessage::Close(_) => return Err(ClientError::Closed),
-                // Binary frames and pings are not answers to calls.
-                _ => continue,
-            };
-            match serde_json::from_str::<Message>(&text) {
-                Ok(Message::Response(response)) if response.id.as_ref() == Some(&id) => {
-                    return Ok(response.into_result::<M::Result>()?);
-                }
-                Ok(Message::Response(response)) if response.id.is_none() => {
-                    return Err(response.into_result::<()>().err().map_or_else(
-                        || ClientError::Protocol("response without id".into()),
-                        ClientError::Rpc,
-                    ));
-                }
-                Ok(Message::Notification(_)) => continue,
-                Ok(other) => return Err(ClientError::Protocol(format!("{other:?}"))),
-                Err(e) => return Err(ClientError::Protocol(e.to_string())),
-            }
+        let (tx, rx) = oneshot::channel();
+        lock(&self.pending).insert(id.clone(), tx);
+        if self.out.send(WsMessage::text(text)).is_err() {
+            lock(&self.pending).remove(&id);
+            return Err(ClientError::Closed);
         }
+        let response = rx.await.map_err(|_| ClientError::Closed)?;
+        Ok(response.into_result::<M::Result>()?)
     }
 
     /// Closes the connection politely.
-    pub async fn close(mut self) {
-        let _ = self.socket.close(None).await;
+    pub async fn close(self) {
+        let _ = self.out.send(WsMessage::Close(None));
+        // Give the writer a moment to send the close frame.
+        tokio::task::yield_now().await;
+    }
+}
+
+/// Hands a response to the call waiting for it. A response without an id
+/// (the server could not read the request) fails every waiting call.
+fn route(pending: &Pending, response: Response) {
+    let mut pending = lock(pending);
+    match &response.id {
+        Some(id) => {
+            if let Some(tx) = pending.remove(id) {
+                let _ = tx.send(response);
+            }
+        }
+        None => {
+            for (_, tx) in pending.drain() {
+                let _ = tx.send(response.clone());
+            }
+        }
     }
 }

@@ -6,8 +6,9 @@ rig lets you write code and run coding agents on a Windows, Linux or macOS
 computer while a Mac on your network builds and runs the iOS or macOS app,
 with the simulator streamed back. See [docs/PRD.md](docs/PRD.md) for the plan.
 
-> **Status:** milestone M1. `rigd` serves the protocol and `rig status` talks
-> to it; the other commands say which milestone will implement them.
+> **Status:** milestone M2. `rigd` runs coding agents in their own git
+> worktrees, driven by `rig status` and `rig agent`; the other commands say
+> which milestone will implement them.
 
 ## Build
 
@@ -27,6 +28,28 @@ Release binaries end up in `target/release/` after `cargo build --release`.
 cargo run -p rigd           # start the daemon (Ctrl-C stops it)
 cargo run -p rig-cli -- status
 ```
+
+## Agents
+
+Each agent runs in a real terminal inside its own git worktree, so several
+agents can work on one repository without touching each other's files.
+
+```sh
+cd path/to/your/repo
+rig agent new --cmd claude                         # branch rig/claude-1
+rig agent new --cmd codex --branch fix/login -a    # pick a branch, attach now
+rig agent new --cmd claude -- --model opus         # arguments after --
+rig agent list
+rig agent attach 1                                 # Ctrl-] detaches
+rig agent stop 1                                   # the worktree is kept
+```
+
+Worktrees go in `~/.rig/worktrees/<repo>-<hash>/<branch>`. A new branch starts
+from `HEAD` (or `--base <commit>`); an existing branch is checked out. When an
+agent's work is done, merge its branch as usual and remove the worktree with
+`git worktree remove <path>`. Stopping `rigd` stops every agent.
+
+## Tokens
 
 The first start of `rigd` creates `~/.rig/local-token`, the token local
 clients use to log in, and `~/.rig/tokens.toml`, which holds only hashes of
@@ -73,9 +96,9 @@ level = "info"       # RUST_LOG overrides this
 | Path | What it holds |
 | --- | --- |
 | `crates/rig-proto` | Protocol types and constants shared by every client |
-| `crates/rig-core` | Config, logging, tokens, protocol client; later projects, sync, jobs, worktrees |
+| `crates/rig-core` | Config, logging, tokens, protocol client, git worktrees; later projects, sync, jobs |
 | `crates/rig-apple` | `xcodebuild`, `simctl`, `xcresulttool` wrappers (macOS only) |
-| `crates/rig-agent` | Agent sessions in pseudo-terminals |
+| `crates/rig-agent` | Agent sessions in pseudo-terminals (ConPTY on Windows) |
 | `crates/rig-mcp` | MCP stdio server for coding agents |
 | `crates/rigd` | The daemon binary |
 | `crates/rig-cli` | The `rig` binary |

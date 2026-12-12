@@ -11,6 +11,8 @@ use rig_core::client::{Client, ClientError, local_url};
 use rig_core::{Config, auth, config};
 use rig_proto::methods::NodeInfoMethod;
 
+mod agent;
+
 /// Code on any OS, build Apple apps on a paired Mac.
 #[derive(Debug, Parser)]
 #[command(name = "rig", version, propagate_version = true)]
@@ -108,9 +110,21 @@ enum AgentCommand {
         /// Command to run, such as `claude` or `codex`.
         #[arg(long)]
         cmd: String,
-        /// Branch for the new worktree.
+        /// Branch for the worktree: created if missing [default: rig/<cmd>-<id>].
         #[arg(long)]
         branch: Option<String>,
+        /// Commit a new branch starts from [default: HEAD].
+        #[arg(long)]
+        base: Option<String>,
+        /// Any folder in the git repository to work on.
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        /// Attach this terminal right away.
+        #[arg(short, long)]
+        attach: bool,
+        /// Arguments for the command, after `--`.
+        #[arg(last = true)]
+        args: Vec<String>,
     },
     /// List agent sessions.
     List,
@@ -153,6 +167,34 @@ async fn main() -> anyhow::Result<()> {
 
     match cli.command {
         Command::Status => status(&config).await,
+        Command::Agent(command) => {
+            let client = connect_local(&config).await?;
+            let result = match command {
+                AgentCommand::New {
+                    cmd,
+                    branch,
+                    base,
+                    repo,
+                    attach,
+                    args,
+                } => {
+                    let options = agent::NewOptions {
+                        cmd,
+                        args,
+                        repo: &repo,
+                        branch,
+                        base,
+                        attach,
+                    };
+                    agent::new(&client, options).await
+                }
+                AgentCommand::List => agent::list(&client).await,
+                AgentCommand::Attach { id } => agent::attach(&client, &id).await,
+                AgentCommand::Stop { id } => agent::stop(&client, &id).await,
+            };
+            client.close().await;
+            result
+        }
         other => bail!(
             "this command is not implemented yet (milestone {})",
             other.milestone()
@@ -182,7 +224,7 @@ async fn connect_local(config: &Config) -> anyhow::Result<Client> {
 }
 
 async fn status(config: &Config) -> anyhow::Result<()> {
-    let mut client = connect_local(config).await?;
+    let client = connect_local(config).await?;
     let info = client.call::<NodeInfoMethod>(()).await?;
     client.close().await;
 
@@ -236,6 +278,9 @@ mod tests {
             &["rig", "shot", "-o", "out.png"],
             &["rig", "logs", "--follow"],
             &["rig", "agent", "new", "--cmd", "claude"],
+            &[
+                "rig", "agent", "new", "--cmd", "codex", "-a", "--branch", "x", "--", "--yolo",
+            ],
             &["rig", "agent", "list"],
             &["rig", "agent", "attach", "1"],
             &["rig", "agent", "stop", "1"],
