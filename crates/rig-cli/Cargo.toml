@@ -18,4 +18,5 @@ anyhow.workspace = true
 clap.workspace = true
 rig-core.workspace = true
 rig-proto.workspace = true
+tokio.workspace = true
 tracing.workspace = true

@@ -6,8 +6,8 @@ rig lets you write code and run coding agents on a Windows, Linux or macOS
 computer while a Mac on your network builds and runs the iOS or macOS app,
 with the simulator streamed back. See [docs/PRD.md](docs/PRD.md) for the plan.
 
-> **Status:** milestone M0 (skeleton). The `rig` commands exist but do not do
-> anything yet; each one says which milestone will implement it.
+> **Status:** milestone M1. `rigd` serves the protocol and `rig status` talks
+> to it; the other commands say which milestone will implement them.
 
 ## Build
 
@@ -21,9 +21,31 @@ cargo run -p rigd -- --version     # the daemon
 
 Release binaries end up in `target/release/` after `cargo build --release`.
 
+## Run
+
+```sh
+cargo run -p rigd           # start the daemon (Ctrl-C stops it)
+cargo run -p rig-cli -- status
+```
+
+The first start of `rigd` creates `~/.rig/local-token`, the token local
+clients use to log in, and `~/.rig/tokens.toml`, which holds only hashes of
+accepted tokens. Both are readable only by you. Delete them to issue a new
+token.
+
+## Protocol
+
+Clients talk to `rigd` over one WebSocket at `ws://127.0.0.1:7420/rpc` using
+JSON-RPC 2.0. The first message must be
+`{"jsonrpc":"2.0","id":1,"method":"auth","params":{"token":"…"}}`; anything
+else closes the socket. Binary messages carry a 16-byte header (see
+`crates/rig-proto/src/frame.rs`). The Rust types in `crates/rig-proto` are the
+source of truth; `cargo test` writes their TypeScript copies to `app/src/proto/`.
+
 ## Checks
 
-The same checks run in CI on Windows, Linux and macOS:
+The same checks run in CI on Windows, Linux and macOS, which also fails if
+`app/src/proto/` differs from what `cargo test` generates:
 
 ```sh
 cargo fmt --all --check
@@ -51,9 +73,10 @@ level = "info"       # RUST_LOG overrides this
 | Path | What it holds |
 | --- | --- |
 | `crates/rig-proto` | Protocol types and constants shared by every client |
-| `crates/rig-core` | Config, logging; later projects, sync, jobs, worktrees |
+| `crates/rig-core` | Config, logging, tokens, protocol client; later projects, sync, jobs, worktrees |
 | `crates/rig-apple` | `xcodebuild`, `simctl`, `xcresulttool` wrappers (macOS only) |
 | `crates/rig-agent` | Agent sessions in pseudo-terminals |
 | `crates/rig-mcp` | MCP stdio server for coding agents |
 | `crates/rigd` | The daemon binary |
 | `crates/rig-cli` | The `rig` binary |
+| `app/src/proto` | Generated TypeScript protocol types (do not edit) |

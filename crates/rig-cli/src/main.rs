@@ -1,13 +1,15 @@
 //! `rig`: command-line client for the local `rigd`.
 //!
-//! Every action in the desktop app is also available here (PRD FR11). In M0
-//! the commands are stubs that say which milestone implements them.
+//! Every action in the desktop app is also available here (PRD FR11).
+//! Commands that are not built yet say which milestone implements them.
 
 use std::path::PathBuf;
 
 use anyhow::{Context, bail};
 use clap::{Parser, Subcommand};
-use rig_core::Config;
+use rig_core::client::{Client, ClientError, local_url};
+use rig_core::{Config, auth, config};
+use rig_proto::methods::NodeInfoMethod;
 
 /// Code on any OS, build Apple apps on a paired Mac.
 #[derive(Debug, Parser)]
@@ -138,7 +140,8 @@ impl Command {
     }
 }
 
-fn main() -> anyhow::Result<()> {
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     let config = match &cli.config {
         Some(path) => Config::load_from(path),
@@ -148,10 +151,57 @@ fn main() -> anyhow::Result<()> {
     rig_core::logging::init(&config.log.level);
     tracing::debug!(?cli.command, "parsed command");
 
-    bail!(
-        "this command is not implemented yet (milestone {})",
-        cli.command.milestone()
-    )
+    match cli.command {
+        Command::Status => status(&config).await,
+        other => bail!(
+            "this command is not implemented yet (milestone {})",
+            other.milestone()
+        ),
+    }
+}
+
+/// Connects to the local rigd with the local token.
+async fn connect_local(config: &Config) -> anyhow::Result<Client> {
+    let home = config::rig_home()?;
+    let token = auth::read_local_token(&home).with_context(|| {
+        format!(
+            "no local token in {}; start `rigd` once to create it",
+            home.display()
+        )
+    })?;
+    let url = local_url(config.daemon.port);
+    match Client::connect(&url, &token).await {
+        Ok(client) => Ok(client),
+        Err(e) if e.is_connection_refused() => bail!(
+            "rigd is not running on port {}; start it with `rigd`",
+            config.daemon.port
+        ),
+        Err(ClientError::Rpc(e)) => bail!("rigd refused the local token: {e}"),
+        Err(e) => Err(e.into()),
+    }
+}
+
+async fn status(config: &Config) -> anyhow::Result<()> {
+    let mut client = connect_local(config).await?;
+    let info = client.call::<NodeInfoMethod>(()).await?;
+    client.close().await;
+
+    println!("rigd {} is running on {}", info.version, info.name);
+    println!("  address   {}", local_url(config.daemon.port));
+    println!("  system    {} {}", info.os, info.arch);
+    println!("  protocol  {}", info.protocol_version);
+    println!("  uptime    {}", format_uptime(info.uptime_ms));
+    println!("  nodes     none paired (pairing arrives in M4)");
+    Ok(())
+}
+
+fn format_uptime(ms: u64) -> String {
+    let secs = ms / 1000;
+    match secs {
+        0..60 => format!("{secs}s"),
+        60..3600 => format!("{}m {}s", secs / 60, secs % 60),
+        _ => format!("{}h {}m", secs / 3600, secs % 3600 / 60),
+    }
 }
 
 #[cfg(test)]
@@ -162,6 +212,13 @@ mod tests {
     #[test]
     fn cli_definition_is_valid() {
         Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn uptime_is_human_readable() {
+        assert_eq!(format_uptime(5_400), "5s");
+        assert_eq!(format_uptime(125_000), "2m 5s");
+        assert_eq!(format_uptime(7_380_000), "2h 3m");
     }
 
     #[test]

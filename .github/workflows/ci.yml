@@ -22,7 +22,7 @@ jobs:
         os: [windows-latest, ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -33,6 +33,14 @@ jobs:
         run: cargo clippy --all-targets -- -D warnings
       - name: Test
         run: cargo test
+      - name: TypeScript protocol types are up to date
+        shell: bash
+        run: |
+          if [ -n "$(git status --porcelain -- app/src/proto)" ]; then
+            git status --short -- app/src/proto
+            echo "::error::app/src/proto is stale: run cargo test and commit the result"
+            exit 1
+          fi
       - name: Smoke test binaries
         run: |
           cargo run -q -p rig-cli -- --help

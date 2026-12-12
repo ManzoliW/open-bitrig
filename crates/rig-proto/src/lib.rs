@@ -1,7 +1,16 @@
-//! Protocol types shared by `rigd`, the `rig` CLI and the desktop app.
+//! Protocol shared by `rigd`, the `rig` CLI, `rig mcp` and the desktop app.
 //!
-//! M0 only holds the constants every client agrees on. JSON-RPC messages and
-//! the binary frame format arrive in M1 (see docs/PRD.md » Protocol and API).
+//! Every connection is one WebSocket carrying JSON-RPC 2.0 in text messages
+//! ([`rpc`]) and binary frames for file chunks and simulator images
+//! ([`frame`]). The method names and their parameter and result types are in
+//! [`methods`]. See docs/PRD.md » Protocol and API.
+//!
+//! The TypeScript copies of these types are written to `app/src/proto/` by
+//! `cargo test`; CI fails if they are out of date.
+
+pub mod frame;
+pub mod methods;
+pub mod rpc;
 
 /// Default TCP port for the `rigd` WebSocket endpoint.
 pub const DEFAULT_PORT: u16 = 7420;
@@ -10,4 +19,4 @@ pub const DEFAULT_PORT: u16 = 7420;
 pub const RPC_PATH: &str = "/rpc";
 
 /// Protocol revision, bumped on incompatible changes.
-pub const PROTOCOL_VERSION: u32 = 0;
+pub const PROTOCOL_VERSION: u32 = 1;

@@ -20,9 +20,9 @@ pub const CONFIG_FILE: &str = "config.toml";
 pub enum ConfigError {
     #[error("cannot find the home folder; set {RIG_HOME_ENV}")]
     NoHome,
-    #[error("cannot read {path}: {source}")]
+    #[error("cannot read {path}")]
     Read { path: PathBuf, source: io::Error },
-    #[error("invalid config in {path}: {source}")]
+    #[error("invalid config in {path}")]
     Parse {
         path: PathBuf,
         source: Box<toml::de::Error>,

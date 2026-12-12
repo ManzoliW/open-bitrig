@@ -1,11 +1,15 @@
 //! `rigd`: the rig daemon. The same binary runs on the workstation and on a
 //! Mac build node (see docs/PRD.md » Architecture).
 
+use std::net::IpAddr;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use anyhow::Context;
 use clap::Parser;
-use rig_core::Config;
+use rig_core::{Config, auth, config};
+use rigd::ServerState;
+use tokio::net::TcpListener;
 
 /// rig daemon: serves clients and drives Mac build nodes.
 #[derive(Debug, Parser)]
@@ -16,24 +20,52 @@ struct Args {
     config: Option<PathBuf>,
 }
 
-fn main() -> anyhow::Result<()> {
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
     let args = Args::parse();
     let config = match &args.config {
         Some(path) => Config::load_from(path),
         None => Config::load(),
     }
     .context("loading config")?;
-
     rig_core::logging::init(&config.log.level);
+
+    let home = config::rig_home()?;
+    let tokens = auth::ensure_local_token(&home).context("preparing tokens")?;
+
+    let bind: IpAddr =
+        config.daemon.bind.parse().with_context(|| {
+            format!("daemon.bind `{}` is not an IP address", config.daemon.bind)
+        })?;
+    if !bind.is_loopback() {
+        tracing::warn!(%bind, "listening beyond this machine without TLS; TLS arrives in M4");
+    }
+    let listener = TcpListener::bind((bind, config.daemon.port))
+        .await
+        .with_context(|| format!("cannot listen on {bind}:{}", config.daemon.port))?;
+
     tracing::info!(
         version = env!("CARGO_PKG_VERSION"),
         protocol = rig_proto::PROTOCOL_VERSION,
-        bind = %config.daemon.bind,
-        port = config.daemon.port,
-        "rigd starting"
+        addr = %listener.local_addr()?,
+        "rigd listening"
     );
-    tracing::warn!("the WebSocket server arrives in milestone M1; exiting");
+    rigd::serve(
+        listener,
+        Arc::new(ServerState::new(tokens)),
+        shutdown_signal(),
+    )
+    .await?;
+    tracing::info!("rigd stopped");
     Ok(())
+}
+
+async fn shutdown_signal() {
+    if let Err(e) = tokio::signal::ctrl_c().await {
+        tracing::error!("cannot listen for Ctrl-C: {e}");
+        std::future::pending::<()>().await;
+    }
+    tracing::info!("shutting down");
 }
 
 #[cfg(test)]
