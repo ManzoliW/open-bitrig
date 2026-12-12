@@ -1,0 +1,3 @@
+# Keep LF line endings on every OS, so generated files (app/src/proto)
+# match what is committed on Windows too.
+* text=auto eol=lf
