@@ -1,0 +1,170 @@
+//! Loading `~/.rig/config.toml`.
+//!
+//! Every field has a default, so a missing file, an empty file or a file that
+//! sets only a few keys all give a complete [`Config`].
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+/// Environment variable that replaces `~/.rig` as rig's home folder.
+pub const RIG_HOME_ENV: &str = "RIG_HOME";
+
+/// File name of the config file inside rig's home folder.
+pub const CONFIG_FILE: &str = "config.toml";
+
+/// Errors from finding or reading the config file.
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    #[error("cannot find the home folder; set {RIG_HOME_ENV}")]
+    NoHome,
+    #[error("cannot read {path}: {source}")]
+    Read { path: PathBuf, source: io::Error },
+    #[error("invalid config in {path}: {source}")]
+    Parse {
+        path: PathBuf,
+        source: Box<toml::de::Error>,
+    },
+}
+
+/// Full rig configuration.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Config {
+    pub daemon: DaemonConfig,
+    pub log: LogConfig,
+}
+
+/// Settings for the `rigd` server.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DaemonConfig {
+    /// Address to listen on. Stays on localhost until a node is paired.
+    pub bind: String,
+    /// TCP port of the WebSocket endpoint.
+    pub port: u16,
+}
+
+impl Default for DaemonConfig {
+    fn default() -> Self {
+        Self {
+            bind: "127.0.0.1".to_owned(),
+            port: rig_proto::DEFAULT_PORT,
+        }
+    }
+}
+
+/// Logging settings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LogConfig {
+    /// Default level when `RUST_LOG` is not set: error, warn, info, debug or trace.
+    pub level: String,
+}
+
+impl Default for LogConfig {
+    fn default() -> Self {
+        Self {
+            level: "info".to_owned(),
+        }
+    }
+}
+
+/// rig's home folder: `$RIG_HOME` if set, otherwise `~/.rig`.
+pub fn rig_home() -> Result<PathBuf, ConfigError> {
+    if let Some(dir) = std::env::var_os(RIG_HOME_ENV).filter(|v| !v.is_empty()) {
+        return Ok(PathBuf::from(dir));
+    }
+    dirs::home_dir()
+        .map(|home| home.join(".rig"))
+        .ok_or(ConfigError::NoHome)
+}
+
+/// Default config file path: `<rig home>/config.toml`.
+pub fn default_path() -> Result<PathBuf, ConfigError> {
+    Ok(rig_home()?.join(CONFIG_FILE))
+}
+
+impl Config {
+    /// Loads the config from the default path.
+    pub fn load() -> Result<Self, ConfigError> {
+        Self::load_from(&default_path()?)
+    }
+
+    /// Loads the config from `path`; a missing file gives the defaults.
+    pub fn load_from(path: &Path) -> Result<Self, ConfigError> {
+        match fs::read_to_string(path) {
+            Ok(text) => Self::parse(&text).map_err(|source| ConfigError::Parse {
+                path: path.to_owned(),
+                source: Box::new(source),
+            }),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                tracing::debug!(path = %path.display(), "no config file, using defaults");
+                Ok(Self::default())
+            }
+            Err(source) => Err(ConfigError::Read {
+                path: path.to_owned(),
+                source,
+            }),
+        }
+    }
+
+    /// Parses config text.
+    pub fn parse(text: &str) -> Result<Self, toml::de::Error> {
+        toml::from_str(text)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_bind_localhost_on_7420() {
+        let config = Config::default();
+        assert_eq!(config.daemon.bind, "127.0.0.1");
+        assert_eq!(config.daemon.port, 7420);
+        assert_eq!(config.log.level, "info");
+    }
+
+    #[test]
+    fn empty_text_gives_defaults() {
+        assert_eq!(Config::parse("").unwrap(), Config::default());
+    }
+
+    #[test]
+    fn partial_file_keeps_other_defaults() {
+        let config = Config::parse("[daemon]\nport = 9000\n").unwrap();
+        assert_eq!(config.daemon.port, 9000);
+        assert_eq!(config.daemon.bind, "127.0.0.1");
+        assert_eq!(config.log, LogConfig::default());
+    }
+
+    #[test]
+    fn unknown_keys_are_rejected() {
+        assert!(Config::parse("[daemon]\nprot = 9000\n").is_err());
+    }
+
+    #[test]
+    fn missing_file_gives_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = Config::load_from(&dir.path().join(CONFIG_FILE)).unwrap();
+        assert_eq!(config, Config::default());
+    }
+
+    #[test]
+    fn file_is_read_and_bad_file_names_its_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(CONFIG_FILE);
+
+        fs::write(&path, "[log]\nlevel = \"debug\"\n").unwrap();
+        assert_eq!(Config::load_from(&path).unwrap().log.level, "debug");
+
+        fs::write(&path, "[daemon]\nport = \"not a number\"\n").unwrap();
+        let err = Config::load_from(&path).unwrap_err();
+        assert!(matches!(err, ConfigError::Parse { .. }));
+        assert!(err.to_string().contains(CONFIG_FILE));
+    }
+}

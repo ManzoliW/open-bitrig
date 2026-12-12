@@ -1,0 +1,13 @@
+[package]
+name = "rig-agent"
+description = "rig agent sessions in pseudo-terminals"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+

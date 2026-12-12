@@ -1,0 +1,17 @@
+[package]
+name = "rigd"
+description = "rig daemon"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+rig-core.workspace = true
+rig-proto.workspace = true
+tracing.workspace = true

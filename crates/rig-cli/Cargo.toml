@@ -1,0 +1,21 @@
+[package]
+name = "rig-cli"
+description = "rig command-line client"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "rig"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+rig-core.workspace = true
+rig-proto.workspace = true
+tracing.workspace = true

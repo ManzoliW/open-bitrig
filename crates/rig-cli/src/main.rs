@@ -1,0 +1,190 @@
+//! `rig`: command-line client for the local `rigd`.
+//!
+//! Every action in the desktop app is also available here (PRD FR11). In M0
+//! the commands are stubs that say which milestone implements them.
+
+use std::path::PathBuf;
+
+use anyhow::{Context, bail};
+use clap::{Parser, Subcommand};
+use rig_core::Config;
+
+/// Code on any OS, build Apple apps on a paired Mac.
+#[derive(Debug, Parser)]
+#[command(name = "rig", version, propagate_version = true)]
+struct Cli {
+    /// Config file to use instead of ~/.rig/config.toml.
+    #[arg(long, global = true, value_name = "PATH")]
+    config: Option<PathBuf>,
+
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Show whether the local rigd is running and which nodes it knows.
+    Status,
+    /// On a Mac build node: print a one-time pairing code.
+    Pair,
+    /// Manage Mac build nodes.
+    #[command(subcommand)]
+    Node(NodeCommand),
+    /// Open and inspect projects.
+    #[command(subcommand)]
+    Project(ProjectCommand),
+    /// Build a scheme on a build node.
+    Build(BuildArgs),
+    /// Build, install and launch the app on a simulator.
+    Run(BuildArgs),
+    /// Save a PNG screenshot of the running simulator.
+    Shot {
+        /// Output file.
+        #[arg(short, long, default_value = "shot.png")]
+        output: PathBuf,
+    },
+    /// Show build or app logs.
+    Logs {
+        /// Keep streaming new lines.
+        #[arg(short, long)]
+        follow: bool,
+    },
+    /// Run coding agents in their own git worktrees.
+    #[command(subcommand)]
+    Agent(AgentCommand),
+    /// Run the MCP server on stdio, for coding agents.
+    Mcp,
+}
+
+#[derive(Debug, Subcommand)]
+enum NodeCommand {
+    /// Pair with a Mac using the code printed by `rig pair`.
+    Add {
+        /// Host name or IP address of the Mac.
+        host: String,
+        /// One-time pairing code.
+        code: String,
+    },
+    /// List paired and discovered nodes.
+    List,
+    /// Forget a paired node.
+    Remove {
+        /// Node name or host.
+        node: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum ProjectCommand {
+    /// Open a project and list its schemes.
+    Open {
+        /// Folder with an .xcworkspace, .xcodeproj or Package.swift.
+        #[arg(default_value = ".")]
+        path: PathBuf,
+    },
+    /// List open projects.
+    List,
+}
+
+#[derive(Debug, clap::Args)]
+struct BuildArgs {
+    /// Scheme to build.
+    #[arg(short, long)]
+    scheme: Option<String>,
+    /// Destination, such as a simulator name or UDID.
+    #[arg(short, long)]
+    destination: Option<String>,
+    /// Build configuration.
+    #[arg(short = 'c', long, default_value = "Debug")]
+    configuration: String,
+}
+
+#[derive(Debug, Subcommand)]
+enum AgentCommand {
+    /// Start an agent in a new git worktree.
+    New {
+        /// Command to run, such as `claude` or `codex`.
+        #[arg(long)]
+        cmd: String,
+        /// Branch for the new worktree.
+        #[arg(long)]
+        branch: Option<String>,
+    },
+    /// List agent sessions.
+    List,
+    /// Attach this terminal to an agent session.
+    Attach {
+        /// Session id.
+        id: String,
+    },
+    /// Stop an agent session.
+    Stop {
+        /// Session id.
+        id: String,
+    },
+}
+
+impl Command {
+    /// The build-plan milestone that implements this command.
+    fn milestone(&self) -> &'static str {
+        match self {
+            Command::Status => "M1",
+            Command::Agent(_) => "M2",
+            Command::Pair | Command::Node(_) => "M4",
+            Command::Project(_) | Command::Build(_) => "M5",
+            Command::Run(_) | Command::Shot { .. } | Command::Logs { .. } => "M6",
+            Command::Mcp => "M7",
+        }
+    }
+}
+
+fn main() -> anyhow::Result<()> {
+    let cli = Cli::parse();
+    let config = match &cli.config {
+        Some(path) => Config::load_from(path),
+        None => Config::load(),
+    }
+    .context("loading config")?;
+    rig_core::logging::init(&config.log.level);
+    tracing::debug!(?cli.command, "parsed command");
+
+    bail!(
+        "this command is not implemented yet (milestone {})",
+        cli.command.milestone()
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    #[test]
+    fn cli_definition_is_valid() {
+        Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn parses_every_fr11_command() {
+        for args in [
+            &["rig", "status"][..],
+            &["rig", "pair"],
+            &["rig", "node", "add", "mac.local", "123456"],
+            &["rig", "node", "list"],
+            &["rig", "node", "remove", "mac"],
+            &["rig", "project", "open", "examples/HelloRig"],
+            &["rig", "project", "list"],
+            &["rig", "build", "--scheme", "HelloRig"],
+            &["rig", "run", "-s", "HelloRig", "-d", "iPhone 17"],
+            &["rig", "shot", "-o", "out.png"],
+            &["rig", "logs", "--follow"],
+            &["rig", "agent", "new", "--cmd", "claude"],
+            &["rig", "agent", "list"],
+            &["rig", "agent", "attach", "1"],
+            &["rig", "agent", "stop", "1"],
+            &["rig", "mcp"],
+        ] {
+            Cli::try_parse_from(args).unwrap_or_else(|e| panic!("{args:?}: {e}"));
+        }
+    }
+}
