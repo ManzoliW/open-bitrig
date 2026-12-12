@@ -65,7 +65,7 @@ pub struct SpawnOptions {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {
     Running,
-    /// `None` when the process was ended by a signal.
+    /// `None` when the process was killed (by [`Session::kill`] or a signal).
     Exited(Option<i32>),
 }
 
@@ -88,6 +88,9 @@ struct Inner {
     master: Mutex<Option<Box<dyn MasterPty + Send>>>,
     writer: Mutex<Option<Box<dyn Write + Send>>>,
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
+    /// Set by [`Session::kill`], so a killed process reports no exit code on
+    /// every OS (Windows would otherwise report 1).
+    killed: std::sync::atomic::AtomicBool,
 }
 
 struct State {
@@ -153,6 +156,7 @@ impl Session {
             master: Mutex::new(Some(pair.master)),
             writer: Mutex::new(Some(writer)),
             killer: Mutex::new(killer),
+            killed: std::sync::atomic::AtomicBool::new(false),
         });
 
         let (drained_tx, drained_rx) = mpsc::channel::<()>();
@@ -178,6 +182,10 @@ impl Session {
                 lock(&waiter_inner.master).take();
                 let _ = drained_rx.recv_timeout(DRAIN_TIMEOUT);
 
+                let killed = waiter_inner
+                    .killed
+                    .load(std::sync::atomic::Ordering::SeqCst);
+                let code = if killed { None } else { code };
                 let mut state = lock(&waiter_inner.state);
                 state.status = Status::Exited(code);
                 let _ = state.events.send(Event::Exit(code));
@@ -225,6 +233,9 @@ impl Session {
         if self.status() != Status::Running {
             return Ok(());
         }
+        self.inner
+            .killed
+            .store(true, std::sync::atomic::Ordering::SeqCst);
         match lock(&self.inner.killer).kill() {
             Ok(()) => Ok(()),
             // It may have ended between the check and the kill.
@@ -409,6 +420,7 @@ mod tests {
             master: Mutex::new(None),
             writer: Mutex::new(Some(Box::new(Shared(Arc::clone(&reply))))),
             killer: Mutex::new(Box::new(NoKill)),
+            killed: std::sync::atomic::AtomicBool::new(false),
         };
         let output = b"\x1b[?25l\x1b[6nhello \x1b[6n".to_vec();
         let (tx, _rx) = mpsc::channel();
@@ -461,7 +473,7 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(10), session.wait())
             .await
             .expect("process did not end");
-        assert!(matches!(session.status(), Status::Exited(_)));
+        assert_eq!(session.status(), Status::Exited(None));
         session.kill().unwrap();
     }
 }

@@ -80,7 +80,7 @@ pub trait NotificationMethod {
 #[ts(export)]
 pub enum AgentStatus {
     Running,
-    /// `code` is `null` when the process was killed by a signal.
+    /// `code` is `null` when the process was killed (`agent.kill` or a signal).
     Exited {
         code: Option<i32>,
     },

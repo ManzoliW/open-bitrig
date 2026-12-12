@@ -189,7 +189,9 @@ async fn kill_stops_an_agent_and_bad_requests_fail_cleanly() {
         })
         .await
         .unwrap();
-    wait_exited(&client, &agent.id).await;
+    let stopped = wait_exited(&client, &agent.id).await;
+    // Killed reads the same on every OS: no exit code.
+    assert_eq!(stopped.status, AgentStatus::Exited { code: None });
 
     let missing = client
         .call::<AgentKill>(AgentIdParams { id: "999".into() })
