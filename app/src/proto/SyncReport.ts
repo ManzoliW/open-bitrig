@@ -20,4 +20,4 @@ sent_bytes: number,
 /**
  * Files removed on the node.
  */
-deleted: number, duration_ms: number, };
+deleted: Array<string>, duration_ms: number, };

@@ -141,7 +141,8 @@ async fn pair_then_sync_only_what_changed() {
 
     std::fs::remove_file(repo.path().join("Sources/App.swift")).unwrap();
     let removed = sync(&pc, repo.path()).await;
-    assert_eq!((removed.sent.len(), removed.deleted), (0, 1));
+    assert!(removed.sent.is_empty());
+    assert_eq!(removed.deleted, ["Sources/App.swift"]);
     assert!(!tree.join("Sources/App.swift").exists());
 }
 

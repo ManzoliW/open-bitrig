@@ -508,7 +508,7 @@ impl NodeStore {
         project: &str,
         upload: Option<Upload>,
         files: &[FileEntry],
-    ) -> Result<(u32, u32, PathBuf), SyncError> {
+    ) -> Result<(u32, Vec<String>, PathBuf), SyncError> {
         validate_manifest(files)?;
         let dirs = self.dirs(peer, project)?;
         let staged = match upload {
@@ -531,12 +531,12 @@ impl NodeStore {
 
         let old = Self::load(&dirs);
         let keep: HashSet<&str> = files.iter().map(|f| f.path.as_str()).collect();
-        let mut deleted = 0;
+        let mut deleted = Vec::new();
         for path in old.files.keys().filter(|p| !keep.contains(p.as_str())) {
             let target = dirs.tree.join(path);
             match fs::remove_file(&target) {
                 Ok(()) => {
-                    deleted += 1;
+                    deleted.push(path.clone());
                     remove_empty_parents(&dirs.tree, &target);
                 }
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {}
@@ -896,7 +896,7 @@ mod tests {
 
         let files = [entry("keep.txt", "k")];
         let (written, deleted, _) = store.commit("pc", "proj-1", None, &files).unwrap();
-        assert_eq!((written, deleted), (0, 1));
+        assert_eq!((written, deleted), (0, vec!["gone/old.txt".to_owned()]));
         assert!(!tree.join("gone").exists(), "empty folder removed");
         assert!(tree.join(".build/cache").exists());
     }

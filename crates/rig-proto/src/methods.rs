@@ -522,7 +522,7 @@ pub struct SyncReport {
     #[ts(type = "number")]
     pub sent_bytes: u64,
     /// Files removed on the node.
-    pub deleted: u32,
+    pub deleted: Vec<String>,
     #[ts(type = "number")]
     pub duration_ms: u64,
 }
@@ -594,7 +594,8 @@ pub struct SyncCommitParams {
 #[ts(export)]
 pub struct SyncCommitResult {
     pub written: u32,
-    pub deleted: u32,
+    /// Files removed because the PC no longer has them.
+    pub deleted: Vec<String>,
     /// Absolute path of the project's copy on the node.
     pub root: String,
 }

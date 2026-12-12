@@ -107,7 +107,7 @@ pub async fn run(state: &Arc<ServerState>, params: SyncRunParams) -> Result<Sync
         files = report.files,
         sent = report.sent.len(),
         sent_bytes,
-        deleted = report.deleted,
+        deleted = report.deleted.len(),
         hashed = scan.hashed,
         ms = report.duration_ms,
         "synced"

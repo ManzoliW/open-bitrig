@@ -99,23 +99,36 @@ pub async fn sync(client: &Client, path: &Path, node: Option<String>) -> anyhow:
         })
         .await?;
     println!(
-        "Synced {} to {}: {} files, {} sent ({}), {} deleted, {} ms",
+        "Synced {} to {}: {}, {} sent ({}), {} deleted, {} ms",
         report.project,
         report.node,
-        report.files,
+        count(report.files as usize, "file"),
         report.sent.len(),
         human_bytes(report.sent_bytes),
-        report.deleted,
+        report.deleted.len(),
         report.duration_ms
     );
-    const SHOWN: usize = 20;
-    for path in report.sent.iter().take(SHOWN) {
-        println!("  {path}");
-    }
-    if report.sent.len() > SHOWN {
-        println!("  ... and {} more", report.sent.len() - SHOWN);
-    }
+    print_paths("sent", &report.sent);
+    print_paths("deleted", &report.deleted);
     Ok(())
+}
+
+fn print_paths(what: &str, paths: &[String]) {
+    const SHOWN: usize = 20;
+    for path in paths.iter().take(SHOWN) {
+        println!("  {what:<7} {path}");
+    }
+    if paths.len() > SHOWN {
+        println!("  ... and {} more {what}", paths.len() - SHOWN);
+    }
+}
+
+fn count(n: usize, noun: &str) -> String {
+    if n == 1 {
+        format!("1 {noun}")
+    } else {
+        format!("{n} {noun}s")
+    }
 }
 
 fn human_bytes(n: u64) -> String {
@@ -166,6 +179,13 @@ mod tests {
             format_list(&nodes),
             "Paired:\n  mac  10.0.0.2:7421  offline: timed out\nOn this network:\n  studio  10.0.0.3:7421\n"
         );
+    }
+
+    #[test]
+    fn counts_agree() {
+        assert_eq!(count(1, "file"), "1 file");
+        assert_eq!(count(0, "file"), "0 files");
+        assert_eq!(count(3, "file"), "3 files");
     }
 
     #[test]
