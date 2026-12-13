@@ -481,7 +481,11 @@ async fn run(
         }
     };
 
-    jobs.log(id, format!("{LAUNCH_MARK}{}\n", app.package));
+    let apk_name = apk.file_name().map_or_else(
+        || apk.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    );
+    jobs.log(id, format!("rig: installing {apk_name}\n"));
     let launched = tokio::select! {
         launched = android.install_and_launch(&serial, &apk) => launched.map_err(|e| e.to_string())?,
         _ = &mut cancel => {
@@ -489,6 +493,11 @@ async fn run(
             return Ok(JobStatus::Cancelled);
         }
     };
+    // After the install and `am start`, as iOS logs it just before
+    // `simctl launch`: clients (`rig run --detach`, MCP `run`) give the app
+    // a few seconds from this line to print, and installing can take that
+    // long by itself. Output already read waits in the channel, after it.
+    jobs.log(id, format!("{LAUNCH_MARK}{}\n", app.package));
     let mut output = launched.output;
     loop {
         tokio::select! {
