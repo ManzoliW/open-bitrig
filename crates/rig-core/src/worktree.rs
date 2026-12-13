@@ -70,7 +70,9 @@ pub async fn repo_root(dir: &Path) -> Result<PathBuf, WorktreeError> {
         OsStr::new("--git-common-dir"),
     ])
     .await?;
-    let common = PathBuf::from(common);
+    // Git prints `C:/x/y` on Windows; rebuilding from the components gives
+    // the native `C:\x\y`, so paths built from the root are not mixed.
+    let common: PathBuf = PathBuf::from(common).components().collect();
     // `<root>/.git` for normal repos; a bare repo has no checkout to use.
     match common.file_name() {
         Some(name) if name == ".git" => Ok(common.parent().unwrap_or(&common).to_owned()),
@@ -324,6 +326,17 @@ mod tests {
                 .unwrap(),
             "rig/x-3"
         );
+    }
+
+    #[tokio::test]
+    async fn root_uses_native_separators() {
+        let repo = test_repo().await;
+        let root = repo_root(repo.path()).await.unwrap();
+        let text = root.to_string_lossy();
+        if cfg!(windows) {
+            assert!(!text.contains('/'), "{text}");
+        }
+        assert!(root.join("README.md").exists(), "{text}");
     }
 
     #[tokio::test]

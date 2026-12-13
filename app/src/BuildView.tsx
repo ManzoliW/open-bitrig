@@ -24,7 +24,8 @@ export function BuildView({ job, visible, onCancel, onLoad }: Props) {
   useEffect(() => {
     const el = logRef.current;
     if (el && follow && visible) el.scrollTop = el.scrollHeight;
-  }, [job.log, follow, visible]);
+    // Diagnostics appearing above the log shrink it: stay at the tail.
+  }, [job.log, job.diagnostics.length, follow, visible]);
 
   const onScroll = () => {
     const el = logRef.current;
