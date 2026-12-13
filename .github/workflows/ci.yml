@@ -53,7 +53,7 @@ jobs:
           RIG_TEST_SHOTS: ${{ runner.temp }}/shots
       - name: Keep the simulator screenshot
         if: runner.os == 'macOS' && always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: simulator-screen
           path: ${{ runner.temp }}/shots
