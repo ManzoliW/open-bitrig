@@ -737,14 +737,25 @@ fn node_list(state: &ServerState) -> NodeListResult {
         .found()
         .into_iter()
         .map(|mut found| {
-            found.paired = !found.fingerprint_prefix.is_empty()
-                && paired
-                    .iter()
-                    .any(|p| p.entry.fingerprint.starts_with(&found.fingerprint_prefix));
+            found.paired = is_paired(&found, &paired);
             found
         })
         .collect();
     NodeListResult { paired, discovered }
+}
+
+/// Whether a Mac found on the network is one already paired: the same
+/// identity, or the same address (a stale announcement of an earlier rigd
+/// there, under an older host name, is still that Mac).
+fn is_paired(
+    found: &rig_proto::methods::DiscoveredNode,
+    paired: &[rig_proto::methods::PairedNode],
+) -> bool {
+    paired.iter().any(|p| {
+        (!found.fingerprint_prefix.is_empty()
+            && p.entry.fingerprint.starts_with(&found.fingerprint_prefix))
+            || (p.entry.host == found.host && p.entry.port == found.port)
+    })
 }
 
 fn sync_error(e: rig_core::sync::SyncError) -> RpcError {
@@ -981,4 +992,39 @@ fn parse_params<P: DeserializeOwned>(request: &Request) -> Result<P, RpcError> {
 async fn send(socket: &mut WebSocket, message: &impl Serialize) -> Result<(), axum::Error> {
     let text = serde_json::to_string(message).expect("protocol types always serialize");
     socket.send(WsMessage::Text(text.into())).await
+}
+
+#[cfg(test)]
+mod tests {
+    use rig_proto::methods::{DiscoveredNode, NodeEntry, NodeLink, PairedNode};
+
+    use super::is_paired;
+
+    fn found(host: &str, fingerprint_prefix: &str) -> DiscoveredNode {
+        DiscoveredNode {
+            name: "Williams-MacBook-Pro-5".to_owned(),
+            host: host.to_owned(),
+            port: 7421,
+            fingerprint_prefix: fingerprint_prefix.to_owned(),
+            paired: false,
+        }
+    }
+
+    #[test]
+    fn a_mac_at_a_paired_address_is_paired_whatever_it_announces() {
+        let paired = [PairedNode {
+            entry: NodeEntry {
+                name: "Williams-MacBook-Pro-6".to_owned(),
+                host: "192.168.100.103".to_owned(),
+                port: 7421,
+                fingerprint: "3ae4bfb44dc8fae5".to_owned(),
+            },
+            link: NodeLink::Connecting,
+        }];
+        assert!(is_paired(&found("192.168.100.9", "3ae4bfb4"), &paired));
+        // An older rigd's announcement, still cached, at the same address.
+        assert!(is_paired(&found("192.168.100.103", "fbbd901f"), &paired));
+        assert!(!is_paired(&found("192.168.100.9", "fbbd901f"), &paired));
+        assert!(!is_paired(&found("192.168.100.9", ""), &paired));
+    }
 }

@@ -40,7 +40,8 @@ irm https://github.com/ManzoliW/open-bitrig/releases/download/v0.1.0-rc.1/rig-cl
 ```
 
 Open a new terminal and check with `rig --version` and `rigd --version`
-(both say `0.1.0-rc.1`).
+(both say `0.1.0-rc.1`). Terminals and editors that were already open do
+not see `rig` until you restart them.
 
 <details>
 <summary>Without the installers: the archives by hand</summary>
@@ -78,7 +79,8 @@ Get-ChildItem "$env:TEMP\rig-unpack" -Recurse -Include rig.exe, rigd.exe | Copy-
 [Environment]::SetEnvironmentVariable("Path", [Environment]::GetEnvironmentVariable("Path", "User") + ";$bin", "User")
 ```
 
-Open a new terminal, then check with `rig --version` and `rigd --version`.
+Open a new terminal (already-open ones do not see `rig` until restarted),
+then check with `rig --version` and `rigd --version`.
 
 </details>
 
@@ -90,7 +92,9 @@ Open a new terminal, then check with `rig --version` and `rigd --version`.
 - macOS: right-click the app › **Open**, then **Open** again (or run
   `xattr -dr com.apple.quarantine /Applications/rig.app`).
 
-Without the app, `rig ui` opens the same interface in your browser.
+The app talks to `rigd`, so start `rigd` first (step 2); opened before,
+it says `rigd is not reachable`. Without the app, `rig ui` opens the same
+interface in your browser.
 
 ## 2. Start and pair
 
@@ -100,9 +104,11 @@ Without the app, `rig ui` opens the same interface in your browser.
    **Allow**.
 2. On the **Mac**: `rig pair`. It prints a code, valid for 10 minutes, and
    the command to use.
-3. On **your computer**: `rig node add <Mac name or IP> <code>`, for example
-   `rig node add my-mac.local ABCD-EFGH-IJKL-MNOP`. Then `rig node list`
-   should say `connected`.
+3. On **your computer**: `rig node list` shows the Macs it finds on the
+   network, with their addresses. Pair with the Mac's IP address:
+   `rig node add 192.168.1.20 ABCD-EFGH-IJKL-MNOP` (or its Tailscale
+   address). An IP is safer than the name: macOS sometimes renames itself
+   (`my-mac-2.local`). Then `rig node list` should say `connected`.
 
 ## 3. Build and run HelloRig
 
@@ -117,9 +123,12 @@ rig run examples/HelloRig         # builds for a simulator, launches, shows its 
 ```
 
 `rig run` prints `HelloRig started` once the app is up. In another
-terminal: `rig shot -o screen.png` saves its screen, and `rig ui` (or the
-desktop app) shows it live: **Build › Run on a simulator**. Ctrl-C, or
-`rig stop`, stops it.
+terminal: `rig shot -o ~/screen.png` (PowerShell: `-o $HOME\screen.png`)
+saves its screen outside the clone. Ctrl-C, or `rig stop`, stops it.
+
+To see it live: in `rig ui` (or the desktop app), add the `open-bitrig`
+folder as a project (its full path), click **Build** next to it, type
+`examples/HelloRig` as the **Folder**, then **Run on a simulator**.
 
 Then try a mistake: change `Text("Hello, rig!")` to `Txt("Hello, rig!")` in
 `examples/HelloRig/HelloRig/ContentView.swift` and run `rig build
@@ -168,8 +177,9 @@ per issue, with:
 - what you did and what you expected, and what happened instead;
 - `rig --version`, your OS on both machines, the Mac model and Xcode version;
 - the output of `rig node list`, and of the failing command;
-- the `rigd` terminal's last lines on both machines (set `RUST_LOG=debug`
-  before starting `rigd` for more detail);
+- the `rigd` terminal's last lines on both machines (for more detail, start
+  it as `RUST_LOG=debug rigd`, or in PowerShell `$env:RUST_LOG="debug"`
+  then `rigd`);
 - for build or run problems, `rig logs` (the newest job's log).
 
 Screenshots help. Remove anything private (paths, project names) you do
