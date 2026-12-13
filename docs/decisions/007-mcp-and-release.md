@@ -61,6 +61,12 @@ then `run` again. It took 152 s in all. Changes from what it showed:
 - The 2012 Mac's simulator screen is black, and the agent took three
   identical screenshots: the caption now says when a screen is all black.
 - It left the app running: the instructions and `run` now ask for `stop`.
+  A second run confirmed the first two fixes (82 s, $0.42; `run` returned
+  with "HelloRig started", the caption named the black screen), but the
+  agent still kept the app up "in case you want to look at it". So `rig
+  mcp` now stops the runs its session started, and left going, when the
+  session ends (`rig_mcp::serve`); during the session the agent's choice
+  stands.
 
 ## Reference review
 

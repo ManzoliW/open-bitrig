@@ -13,7 +13,9 @@ use rig_apple::Xcode;
 use rig_core::client::Client;
 use rig_core::config::NodeConfig;
 use rig_mcp::RigMcp;
-use rig_proto::methods::{NodeAdd, NodeAddParams, NodeLink, NodeList, PairStart};
+use rig_proto::methods::{
+    JobList, JobStatus, NodeAdd, NodeAddParams, NodeLink, NodeList, PairStart,
+};
 use rmcp::ServiceExt;
 use rmcp::model::{CallToolRequestParams, CallToolResult};
 use rmcp::service::{RoleClient, RunningService};
@@ -70,10 +72,7 @@ async fn paired(fixture: PathBuf) -> (Server, Server) {
 async fn agent(pc: &Server, cwd: &Path) -> RunningService<RoleClient, ()> {
     let (server_io, client_io) = tokio::io::duplex(1 << 20);
     let server = RigMcp::new(pc.url.clone(), pc.token.clone(), cwd.to_path_buf());
-    tokio::spawn(async move {
-        let service = server.serve(server_io).await.unwrap();
-        let _ = service.waiting().await;
-    });
+    tokio::spawn(rig_mcp::serve(server, server_io));
     ().serve(client_io).await.unwrap()
 }
 
@@ -242,4 +241,27 @@ async fn tools_say_when_rigd_is_down() {
         text(&result)
     );
     agent.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_run_left_going_stops_when_the_session_ends() {
+    let (_mac, pc) = paired(fixture("replay-run")).await;
+    let repo = app_repo();
+    let agent = agent(&pc, &repo.path().join("ios")).await;
+    let run = call(&agent, "run", serde_json::json!({})).await;
+    assert!(text(&run).contains("is running"), "{}", text(&run));
+    // The agent's session ends without `stop`.
+    agent.cancel().await.unwrap();
+
+    let client = Client::connect(&pc.url, &pc.token).await.unwrap();
+    for _ in 0..100 {
+        let jobs = client.call::<JobList>(()).await.unwrap();
+        let job = jobs.first().expect("the run");
+        if job.status == JobStatus::Cancelled {
+            return;
+        }
+        assert_eq!(job.status, JobStatus::Running);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the run kept going after the session ended");
 }

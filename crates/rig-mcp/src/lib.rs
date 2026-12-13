@@ -5,6 +5,7 @@
 //! the local `rigd`, which does the work.
 
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use base64::Engine;
@@ -47,7 +48,7 @@ After editing Swift code, call `build` to compile it there: errors come back as 
 path:line:col, relative to the working folder. Call `run` to build, install and launch the \
 app on an iOS simulator, then `screenshot` to see its screen and `logs` for its output \
 (`print`). Running again replaces the earlier run; call `stop` when you are done with the \
-app. Builds on the Mac can take minutes.";
+app (it also stops when this session ends). Builds on the Mac can take minutes.";
 
 /// The MCP server. Each tool call connects to `rigd` at `url` with `token`.
 #[derive(Clone)]
@@ -56,13 +57,29 @@ pub struct RigMcp {
     token: String,
     /// Relative paths in arguments and diagnostics are against this folder.
     cwd: PathBuf,
+    /// Runs this session started, stopped when it ends.
+    runs: Arc<Mutex<Vec<String>>>,
     tool_router: ToolRouter<Self>,
 }
 
 /// Serves `server` on stdin and stdout until the client leaves.
 pub async fn serve_stdio(server: RigMcp) -> anyhow::Result<()> {
-    let service = server.serve(rmcp::transport::stdio()).await?;
-    service.waiting().await?;
+    serve(server, rmcp::transport::stdio()).await
+}
+
+/// Serves `server` on `transport` until the client leaves, then stops the
+/// apps its `run` calls left running: an agent's session is over, and
+/// agents often leave the app up "for the user" (see decision 007).
+pub async fn serve<T, E, A>(server: RigMcp, transport: T) -> anyhow::Result<()>
+where
+    T: rmcp::transport::IntoTransport<rmcp::RoleServer, E, A>,
+    E: std::error::Error + Send + Sync + 'static,
+{
+    let leftover = server.clone();
+    let service = server.serve(transport).await?;
+    let waited = service.waiting().await;
+    leftover.stop_runs().await;
+    waited?;
     Ok(())
 }
 
@@ -158,6 +175,7 @@ impl RigMcp {
             url: url.into(),
             token: token.into(),
             cwd,
+            runs: Arc::default(),
             tool_router: Self::tool_router(),
         }
     }
@@ -291,6 +309,30 @@ impl ServerHandler for RigMcp {
 }
 
 impl RigMcp {
+    /// Stops this session's runs that are still going (a replaced or
+    /// finished one is simply refused).
+    async fn stop_runs(&self) {
+        let runs = std::mem::take(&mut *self.runs.lock().unwrap_or_else(|e| e.into_inner()));
+        if runs.is_empty() {
+            return;
+        }
+        let Ok(client) = self.connect().await else {
+            return;
+        };
+        for job_id in runs {
+            if client
+                .call::<RunStop>(JobIdParams {
+                    job_id: job_id.clone(),
+                })
+                .await
+                .is_ok()
+            {
+                tracing::info!(job = %job_id, "stopped the run this MCP session left");
+            }
+        }
+        client.close().await;
+    }
+
     async fn connect(&self) -> Result<Client, String> {
         match Client::connect(&self.url, &self.token).await {
             Ok(client) => Ok(client),
@@ -372,6 +414,10 @@ impl RigMcp {
             Ok(job) => job,
             Err(e) => return failed(e.to_string()),
         };
+        self.runs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(job.id.clone());
         let seen = match watch(&mut notes, &job.id, true).await {
             Ok(seen) => seen,
             Err(e) => return failed(format!("{e} (job {})", job.id)),
@@ -414,7 +460,7 @@ nothing; its screen may still be appearing).",
             if seen.done.is_none() {
                 out.push_str(&format!(
                     "\n`screenshot` shows its screen, `logs` (job {}) its later output. Call \
-`stop` when you are done with it.",
+`stop` when you are done with it (it also stops when this session ends).",
                     job.id
                 ));
             }
