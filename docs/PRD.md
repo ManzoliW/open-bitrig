@@ -186,7 +186,7 @@ v0.1 ships when this demo works end to end on the PC and the 2012 MacBook on the
 
 &#91;embedded content: roadmap · 4 versions + later\]
 
-Each version is usable on its own. v0.2 adds signing and uploads through the App Store Connect API; v0.4 replaces screenshot polling with a real video stream and adds simulator input. The no-Mac paths (xtool for SwiftPM apps, xcross for Flutter) stay optional.
+Each version is usable on its own. v0.2 adds signing and uploads through the App Store Connect API; v0.4 replaces screenshot polling with a real video stream and adds simulator input. For v0.4, agents get the simulator's accessibility tree and act on its elements (`snapshot`, `tap`, `fill`, `wait`), which also works when an old Mac draws the screen black; the Mac node uses the user's own `agent-phone` for this when installed (decision 009). The no-Mac paths (xtool for SwiftPM apps, xcross for Flutter) stay optional.
 
 ### Run targets on any node (after v0.1)
 
@@ -229,6 +229,9 @@ These projects inspired rig. Each one should be reviewed against this PRD before
 | [RyanCodrai/turbovec](https://github.com/RyanCodrai/turbovec) | Vector index | Semantic code search, later |
 | [dutradotdev/quokka](https://github.com/dutradotdev/quokka) | Rust CLI to inspect iPhones and Android phones over USB | v0.4 devices |
 | [victorlucss/dict](https://github.com/victorlucss/dict) | Speech-to-text companion | Voice input for agents, later |
+| [govijr/agent-phone](https://github.com/govijr/agent-phone) | iOS simulator and iPhone automation CLI for agents (accessibility snapshots, input, fast frames, MCP); Apple silicon only | v0.4 simulator input and video, devices (decision 009) |
+| [govijr/Vibe](https://github.com/govijr/Vibe) | Native Rust development environment with agents and local simulators | ACP agents, phone remote (decision 009) |
+| [govijr/gpu-browser](https://github.com/govijr/gpu-browser) | Servo with zero-copy IOSurface frames | v0.4 video stream (decision 009) |
 
 **Review prompt for Claude Code** (run once before M0, then again before each milestone it lists):
 
