@@ -60,6 +60,7 @@ async fn main() -> anyhow::Result<()> {
     let ui_dir = config.daemon.ui_dir.clone().or_else(rigd::ui::default_dir);
     match &ui_dir {
         Some(dir) => tracing::info!(dir = %dir.display(), "serving the web UI"),
+        None if rigd::ui::built_in() => tracing::info!("serving the built-in web UI"),
         None => tracing::info!("web UI not built; / shows how to build it"),
     }
     let discovery = if config.node.discovery {

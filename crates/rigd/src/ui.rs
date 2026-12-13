@@ -21,6 +21,11 @@ mod embedded {
     include!(concat!(env!("OUT_DIR"), "/embedded_ui.rs"));
 }
 
+/// Whether this rigd carries the UI inside (release builds).
+pub fn built_in() -> bool {
+    !embedded::FILES.is_empty()
+}
+
 /// Where rigd finds the UI when the config does not say: `ui/` next to the
 /// executable (installed layout), then the source tree's `app/dist`.
 pub fn default_dir() -> Option<PathBuf> {
