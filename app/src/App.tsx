@@ -7,6 +7,11 @@ import type { Project } from "./proto/Project";
 import { RigClient } from "./lib/rpc";
 import { findConnection, forgetToken, saveToken } from "./lib/connection";
 import { AgentTerminal } from "./AgentTerminal";
+import { BuildView, statusText } from "./BuildView";
+import { sortedJobs, useJobs, type JobState } from "./lib/jobs";
+
+/** Tabs show agents by id and builds as `build:<job id>`. */
+const BUILD_TAB = "build:";
 
 /** The agent list has no change notifications yet; poll it. */
 const REFRESH_MS = 2000;
@@ -120,6 +125,7 @@ function Workspace({ client }: { client: RigClient }) {
   const [tabs, setTabs] = useState<string[]>([]);
   const [active, setActive] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const { jobs, load } = useJobs(client);
 
   const refresh = useCallback(async () => {
     try {
@@ -190,6 +196,29 @@ function Workspace({ client }: { client: RigClient }) {
       return false;
     }
   };
+  const build = async (path: string, options: BuildChoice) => {
+    try {
+      const job = await client.call("build.start", {
+        path,
+        scheme: options.scheme.trim() || undefined,
+        destination: options.destination || undefined,
+        configuration: options.configuration,
+      });
+      setError(null);
+      openTab(BUILD_TAB + job.id);
+      return true;
+    } catch (e) {
+      report(e);
+      return false;
+    }
+  };
+  const cancelBuild = async (id: string) => {
+    try {
+      await client.call("build.cancel", { job_id: id });
+    } catch (e) {
+      report(e);
+    }
+  };
   const stop = async (id: string) => {
     try {
       await client.call("agent.kill", { id });
@@ -220,6 +249,7 @@ function Workspace({ client }: { client: RigClient }) {
               active={active}
               onSelect={openTab}
               onSpawn={(cmd, branch, args) => spawn(project.path, cmd, branch, args)}
+              onBuild={(folder, options) => build(joinPath(project.path, folder), options)}
               onClose={() => void closeProject(project.path)}
             />
           ))}
@@ -231,6 +261,11 @@ function Workspace({ client }: { client: RigClient }) {
               <AgentList agents={others} active={active} onSelect={openTab} />
             </section>
           )}
+          <BuildList
+            jobs={sortedJobs(jobs).slice(0, 8)}
+            active={active}
+            onSelect={(id) => openTab(BUILD_TAB + id)}
+          />
         </div>
         <NodePanel node={node} nodes={nodes} />
       </aside>
@@ -246,6 +281,20 @@ function Workspace({ client }: { client: RigClient }) {
         {tabs.length > 0 && (
           <nav className="tabs">
             {tabs.map((id) => {
+              if (id.startsWith(BUILD_TAB)) {
+                const job = jobs[id.slice(BUILD_TAB.length)];
+                return (
+                  <div key={id} className={`tab ${id === active ? "active" : ""}`}>
+                    <button className="tab-label" onClick={() => setActive(id)}>
+                      <JobDot job={job} />
+                      {job ? `build · ${job.info.title}` : "build"}
+                    </button>
+                    <button className="tab-action" title="Close this tab" onClick={() => closeTab(id)}>
+                      ×
+                    </button>
+                  </div>
+                );
+              }
               const agent = byId.get(id);
               return (
                 <div key={id} className={`tab ${id === active ? "active" : ""}`}>
@@ -275,7 +324,20 @@ function Workspace({ client }: { client: RigClient }) {
           </nav>
         )}
         <div className="terminals">
-          {tabs.map((id) => (
+          {tabs.map((id) => {
+            if (!id.startsWith(BUILD_TAB)) return null;
+            const job = jobs[id.slice(BUILD_TAB.length)];
+            return job ? (
+              <BuildView
+                key={id}
+                job={job}
+                visible={id === active}
+                onCancel={() => void cancelBuild(job.info.id)}
+                onLoad={() => void load(job.info.id).catch(report)}
+              />
+            ) : null;
+          })}
+          {tabs.filter((id) => !id.startsWith(BUILD_TAB)).map((id) => (
             <AgentTerminal
               key={id}
               client={client}
@@ -286,7 +348,7 @@ function Workspace({ client }: { client: RigClient }) {
           ))}
           {tabs.length === 0 && (
             <div className="empty muted">
-              Pick an agent on the left, or start a new one in a project.
+              Pick an agent or a build on the left, or start one in a project.
             </div>
           )}
         </div>
@@ -321,11 +383,31 @@ type SectionProps = {
   active: string | null;
   onSelect: (id: string) => void;
   onSpawn: (cmd: string, branch: string, args: string) => Promise<boolean>;
+  onBuild: (folder: string, options: BuildChoice) => Promise<boolean>;
   onClose: () => void;
 };
 
-function ProjectSection({ project, agents, active, onSelect, onSpawn, onClose }: SectionProps) {
+type BuildChoice = { scheme: string; destination: string; configuration: string };
+
+/** `folder` (relative, `/` separators) inside `root`, in the root's style. */
+function joinPath(root: string, folder: string): string {
+  const parts = folder.split(/[\\/]+/).filter(Boolean);
+  if (parts.length === 0) return root;
+  const sep = root.includes("\\") && !root.includes("/") ? "\\" : "/";
+  return [root.replace(/[\\/]+$/, ""), ...parts].join(sep);
+}
+
+function ProjectSection({
+  project,
+  agents,
+  active,
+  onSelect,
+  onSpawn,
+  onBuild,
+  onClose,
+}: SectionProps) {
   const [form, setForm] = useState(false);
+  const [buildForm, setBuildForm] = useState(false);
   const [cmd, setCmd] = useState("claude");
   const [branch, setBranch] = useState("");
   const [args, setArgs] = useState("");
@@ -350,6 +432,9 @@ function ProjectSection({ project, agents, active, onSelect, onSpawn, onClose }:
         <span className="project-name">{project.name}</span>
         <button className="link" onClick={() => setForm((f) => !f)}>
           {form ? "Cancel" : "+ Agent"}
+        </button>
+        <button className="link" onClick={() => setBuildForm((f) => !f)}>
+          {buildForm ? "Cancel" : "Build"}
         </button>
         <button className="link quiet" title="Remove from the list" onClick={onClose}>
           ×
@@ -384,9 +469,113 @@ function ProjectSection({ project, agents, active, onSelect, onSpawn, onClose }:
           </button>
         </form>
       )}
+      {buildForm && <BuildForm onBuild={onBuild} onDone={() => setBuildForm(false)} />}
       <AgentList agents={agents} active={active} onSelect={onSelect} />
     </section>
   );
+}
+
+function BuildForm({
+  onBuild,
+  onDone,
+}: {
+  onBuild: (folder: string, options: BuildChoice) => Promise<boolean>;
+  onDone: () => void;
+}) {
+  const [folder, setFolder] = useState("");
+  const [scheme, setScheme] = useState("");
+  const [destination, setDestination] = useState("");
+  const [configuration, setConfiguration] = useState("Debug");
+  const [busy, setBusy] = useState(false);
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    const ok = await onBuild(folder, { scheme, destination, configuration });
+    setBusy(false);
+    if (ok) onDone();
+  };
+  return (
+    <form className="spawn" onSubmit={(e) => void submit(e)}>
+      <label>
+        Folder
+        <input
+          value={folder}
+          placeholder="with the .xcodeproj, e.g. examples/HelloRig"
+          onChange={(e) => setFolder(e.target.value)}
+          spellCheck={false}
+        />
+      </label>
+      <label>
+        Scheme
+        <input
+          value={scheme}
+          placeholder="automatic"
+          onChange={(e) => setScheme(e.target.value)}
+          spellCheck={false}
+        />
+      </label>
+      <label>
+        Destination
+        <select value={destination} onChange={(e) => setDestination(e.target.value)}>
+          <option value="">Automatic</option>
+          <option value="ios">iOS Simulator</option>
+          <option value="macos">macOS</option>
+        </select>
+      </label>
+      <label>
+        Configuration
+        <select value={configuration} onChange={(e) => setConfiguration(e.target.value)}>
+          <option>Debug</option>
+          <option>Release</option>
+        </select>
+      </label>
+      <button type="submit" disabled={busy}>
+        {busy ? "Starting…" : "Build on the Mac"}
+      </button>
+    </form>
+  );
+}
+
+function BuildList({
+  jobs,
+  active,
+  onSelect,
+}: {
+  jobs: JobState[];
+  active: string | null;
+  onSelect: (id: string) => void;
+}) {
+  if (jobs.length === 0) return null;
+  return (
+    <section className="project">
+      <div className="project-head">
+        <span className="project-name">Builds</span>
+      </div>
+      <ul className="agents">
+        {jobs.map((job) => (
+          <li key={job.info.id}>
+            <button
+              className={`agent ${active === BUILD_TAB + job.info.id ? "active" : ""}`}
+              onClick={() => onSelect(job.info.id)}
+              title={job.info.project}
+            >
+              <JobDot job={job} />
+              <span className="agent-branch">{job.info.title}</span>
+              <span className="muted small">
+                {statusText(job.info.status)}
+                {job.info.errors > 0 && ` · ${job.info.errors} ✕`}
+              </span>
+            </button>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+function JobDot({ job }: { job?: JobState }) {
+  const status = job?.info.status ?? "cancelled";
+  return <span className={`dot job-${status}`} title={statusText(status)} />;
 }
 
 function AgentList({

@@ -1,0 +1,26 @@
+{
+  "actionTitle" : "Build \"App\"",
+  "analyzerWarningCount" : 0,
+  "analyzerWarnings" : [
+
+  ],
+  "errorCount" : 1,
+  "errors" : [
+    {
+      "className" : "DVTTextDocumentLocation",
+      "issueType" : "Swift Compiler Error",
+      "message" : "Cannot find 'titel' in scope",
+      "sourceURL" : "file://@ROOT@/ios/Sources/App/View.swift#EndingColumnNumber=9&EndingLineNumber=11&StartingColumnNumber=4&StartingLineNumber=11&Timestamp=818815515.686288"
+    }
+  ],
+  "status" : "failed",
+  "warningCount" : 1,
+  "warnings" : [
+    {
+      "className" : "DVTTextDocumentLocation",
+      "issueType" : "Swift Compiler Warning",
+      "message" : "Variable 'count' was never mutated; consider changing to 'let' constant",
+      "sourceURL" : "file://@ROOT@/ios/Sources/App/Model.swift#EndingColumnNumber=8&EndingLineNumber=2&StartingColumnNumber=8&StartingLineNumber=2&Timestamp=818815515.686288"
+    }
+  ]
+}

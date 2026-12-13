@@ -10,6 +10,13 @@ import type { AgentResizeParams } from "./AgentResizeParams";
 import type { AgentSpawnParams } from "./AgentSpawnParams";
 import type { AuthParams } from "./AuthParams";
 import type { AuthResult } from "./AuthResult";
+import type { BuildStartParams } from "./BuildStartParams";
+import type { JobDetail } from "./JobDetail";
+import type { JobDiagnosticParams } from "./JobDiagnosticParams";
+import type { JobDoneParams } from "./JobDoneParams";
+import type { JobIdParams } from "./JobIdParams";
+import type { JobInfo } from "./JobInfo";
+import type { JobLogParams } from "./JobLogParams";
 import type { NodeAddParams } from "./NodeAddParams";
 import type { NodeEntry } from "./NodeEntry";
 import type { NodeInfo } from "./NodeInfo";
@@ -20,6 +27,7 @@ import type { PairClaimResult } from "./PairClaimResult";
 import type { PairingCode } from "./PairingCode";
 import type { Project } from "./Project";
 import type { ProjectPathParams } from "./ProjectPathParams";
+import type { ProjectSchemesParams } from "./ProjectSchemesParams";
 import type { SyncBeginResult } from "./SyncBeginResult";
 import type { SyncCommitParams } from "./SyncCommitParams";
 import type { SyncCommitResult } from "./SyncCommitResult";
@@ -27,6 +35,9 @@ import type { SyncFilesParams } from "./SyncFilesParams";
 import type { SyncManifestResult } from "./SyncManifestResult";
 import type { SyncReport } from "./SyncReport";
 import type { SyncRunParams } from "./SyncRunParams";
+import type { XcodeBuildParams } from "./XcodeBuildParams";
+import type { XcodeList } from "./XcodeList";
+import type { XcodeListParams } from "./XcodeListParams";
 
 /** Every method: its params and result. */
 export type Methods = {
@@ -44,6 +55,14 @@ export type Methods = {
   "sync.manifest": { params: SyncFilesParams; result: SyncManifestResult };
   "sync.begin": { params: SyncFilesParams; result: SyncBeginResult };
   "sync.commit": { params: SyncCommitParams; result: SyncCommitResult };
+  "project.schemes": { params: ProjectSchemesParams; result: XcodeList };
+  "build.start": { params: BuildStartParams; result: JobInfo };
+  "build.cancel": { params: JobIdParams; result: null };
+  "job.list": { params: null; result: Array<JobInfo> };
+  "job.get": { params: JobIdParams; result: JobDetail };
+  "xcode.list": { params: XcodeListParams; result: XcodeList };
+  "xcode.build": { params: XcodeBuildParams; result: null };
+  "xcode.cancel": { params: JobIdParams; result: null };
   "agent.spawn": { params: AgentSpawnParams; result: AgentInfo };
   "agent.list": { params: null; result: Array<AgentInfo> };
   "agent.attach": { params: AgentIdParams; result: AgentAttachResult };
@@ -57,4 +76,8 @@ export type Methods = {
 export type Notifications = {
   "agent.output": AgentOutputParams;
   "agent.exit": AgentExitParams;
+  "job.started": JobInfo;
+  "job.log": JobLogParams;
+  "job.diagnostic": JobDiagnosticParams;
+  "job.done": JobDoneParams;
 };

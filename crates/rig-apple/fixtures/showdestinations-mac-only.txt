@@ -1,0 +1,11 @@
+Command line invocation:
+    /Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild -showdestinations -scheme HelloRig
+
+
+
+	Available destinations for the "HelloRig" scheme:
+		{ platform:macOS, arch:x86_64, id:F57CB65F-42D0-523E-A136-8407AB37742C, name:My Mac }
+		{ platform:macOS, name:Any Mac }
+
+	Ineligible destinations for the "HelloRig" scheme:
+		{ platform:iOS, id:dvtdevice-DVTiPhonePlaceholder-iphoneos:placeholder, name:Any iOS Device, error:iOS 26.2 is not installed. Please download and install the platform from Xcode > Settings > Components. }

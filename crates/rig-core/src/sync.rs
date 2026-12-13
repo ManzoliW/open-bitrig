@@ -389,6 +389,8 @@ struct SavedFile {
 #[derive(Debug, Clone)]
 pub struct ProjectDirs {
     pub tree: PathBuf,
+    /// The node's own files for the project: derived data, result bundles.
+    pub work: PathBuf,
     staging: PathBuf,
     manifest: PathBuf,
 }
@@ -437,6 +439,7 @@ impl NodeStore {
         let base = self.root.join(safe_name(peer)?).join(safe_name(project)?);
         Ok(ProjectDirs {
             tree: base.join("tree"),
+            work: base.join("build"),
             staging: base.join("staging"),
             manifest: base.join("manifest.json"),
         })

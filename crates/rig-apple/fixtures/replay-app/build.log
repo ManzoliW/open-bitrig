@@ -1,0 +1,28 @@
+Command line invocation:
+    /Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild -project App.xcodeproj -scheme App -configuration Debug build
+
+Build settings from command line:
+    CONFIGURATION = Debug
+
+ComputePackagePrebuildTargetDependencyGraph
+
+Prepare packages
+
+CreateBuildRequest
+
+SendProjectDescription
+
+CreateBuildOperation
+
+SwiftCompile normal arm64 Compiling\ View.swift @ROOT@/ios/Sources/App/View.swift (in target 'App' from project 'App')
+@ROOT@/ios/Sources/App/View.swift:12:5: error: cannot find 'titel' in scope
+        titel
+        ^~~~~
+@ROOT@/ios/Sources/App/Model.swift:3:9: warning: variable 'count' was never mutated; consider changing to 'let' constant
+
+** BUILD FAILED **
+
+
+The following build commands failed:
+	SwiftCompile normal arm64 Compiling\ View.swift @ROOT@/ios/Sources/App/View.swift (in target 'App' from project 'App')
+(1 failure)

@@ -90,6 +90,30 @@ Synced copies live on the Mac in `~/.rig/sync/<pc>/<project>/tree`. Files
 ignored by `.gitignore` or `.rigignore` stay on the PC. Through Tailscale,
 use the Mac's Tailscale name or IP as the host.
 
+## Building on the Mac
+
+With a Mac paired, build from the PC (the folder holds the `.xcodeproj`,
+`.xcworkspace` or `Package.swift`, inside a git repository):
+
+```sh
+rig project schemes examples/HelloRig    # xcodebuild -list, on the Mac
+rig build examples/HelloRig              # sync, build, stream the log here
+rig build . -s MyApp -d ios -c Release   # scheme, destination, configuration
+```
+
+`rig build` syncs what changed, runs the Mac's own `xcodebuild`, and prints
+its log as it comes. Errors and warnings are read from the result bundle and
+printed at the end as `path:line:col: error: message`, with paths on this
+machine. Ctrl-C cancels the build on the Mac. The exit code is 0 only when
+the build succeeded. Left out, the scheme is the only one (or the one named
+like the project), the configuration is Debug, and the destination is any iOS
+simulator if the iOS platform is installed in Xcode, else the Mac (`-d ios`
+and `-d macos` are short for those).
+
+In the app, **Build** under a project starts the same thing; each build opens
+in a tab with its diagnostics (click one to copy `path:line:col`) above the
+log. Builds started from the CLI or by agents show up in the list too.
+
 ## Agents
 
 Each agent runs in a real terminal inside its own git worktree, so several

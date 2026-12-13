@@ -1,0 +1,32 @@
+{
+  "actionTitle" : "Build \"HelloRig\"",
+  "analyzerWarningCount" : 0,
+  "analyzerWarnings" : [
+
+  ],
+  "destination" : {
+    "architecture" : "x86_64",
+    "deviceId" : "F57CB65F-42D0-523E-A136-8407AB37742C",
+    "deviceName" : "My Mac",
+    "modelName" : "MacBook Pro",
+    "osBuildNumber" : "24H241",
+    "osVersion" : "15.8.3",
+    "platform" : "macOS"
+  },
+  "endTime" : 1797122759.243,
+  "errorCount" : 0,
+  "errors" : [
+
+  ],
+  "startTime" : 1797122753.646,
+  "status" : "succeeded",
+  "warningCount" : 1,
+  "warnings" : [
+    {
+      "className" : "DVTTextDocumentLocation",
+      "issueType" : "No-usage",
+      "message" : "Initialization of immutable value 'unused' was never used; consider replacing with assignment to '_' or removing it",
+      "sourceURL" : "file:///Users/dev/.rig/sync/PC/HelloRig-1a2b3c4d/tree/HelloRig/ContentView.swift#EndingColumnNumber=16&EndingLineNumber=7&StartingColumnNumber=16&StartingLineNumber=7&Timestamp=818815553.65786"
+    }
+  ]
+}

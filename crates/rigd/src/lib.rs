@@ -31,11 +31,13 @@ use rig_proto::methods::{
     AgentAttach, AgentAttachResult, AgentDetach, AgentExit, AgentExitParams, AgentIdParams,
     AgentInput, AgentInputParams, AgentKill, AgentList, AgentOutput, AgentOutputParams,
     AgentResize, AgentResizeParams, AgentSpawn, AgentSpawnParams, Auth, AuthParams, AuthResult,
-    Method, NodeAdd, NodeAddParams, NodeInfo, NodeInfoMethod, NodeList, NodeListResult,
-    NodeNameParams, NodeRemove, NotificationMethod, PairClaim, PairClaimParams, PairStart, Project,
-    ProjectClose, ProjectList, ProjectOpen, ProjectPathParams, SyncBegin, SyncBeginResult,
-    SyncCommit, SyncCommitParams, SyncCommitResult, SyncFilesParams, SyncManifest,
-    SyncManifestResult, SyncRun, SyncRunParams,
+    BuildCancel, BuildStart, BuildStartParams, JobGet, JobIdParams, JobList, Method, NodeAdd,
+    NodeAddParams, NodeInfo, NodeInfoMethod, NodeList, NodeListResult, NodeNameParams, NodeRemove,
+    NotificationMethod, PairClaim, PairClaimParams, PairStart, Project, ProjectClose, ProjectList,
+    ProjectOpen, ProjectPathParams, ProjectSchemes, ProjectSchemesParams, SyncBegin,
+    SyncBeginResult, SyncCommit, SyncCommitParams, SyncCommitResult, SyncFilesParams, SyncManifest,
+    SyncManifestResult, SyncRun, SyncRunParams, XcodeBuild, XcodeBuildParams, XcodeCancel,
+    XcodeListMethod, XcodeListParams,
 };
 use rig_proto::rpc::{Message, Notification, Request, Response, RpcError};
 use serde::Serialize;
@@ -45,8 +47,10 @@ use tokio::sync::{broadcast, mpsc};
 use tokio::task::JoinHandle;
 
 pub mod agents;
+pub mod build;
 pub mod discovery;
 pub mod env;
+pub mod jobs;
 pub mod node_server;
 pub mod nodes;
 pub mod sync;
@@ -54,6 +58,7 @@ pub mod ui;
 
 use agents::Agents;
 use discovery::Discovery;
+use jobs::Jobs;
 use node_server::NodeListener;
 use nodes::Nodes;
 
@@ -82,6 +87,10 @@ pub struct ServerState {
     // PC side: paired nodes and LAN discovery.
     nodes: Arc<Nodes>,
     discovery: Discovery,
+    jobs: Jobs,
+    // Node side: who builds, and which synced copies are being built.
+    xcode: Option<rig_apple::Xcode>,
+    node_builds: build::Busy,
 }
 
 /// Errors from setting up a [`ServerState`].
@@ -113,6 +122,9 @@ impl ServerState {
             sync_store: NodeStore::new(home.join("sync")),
             nodes: Nodes::load(&home, name.clone()).map_err(StateError::Nodes)?,
             discovery: Discovery::off(),
+            jobs: Jobs::default(),
+            xcode: rig_apple::Xcode::system(),
+            node_builds: build::Busy::default(),
             name,
             home,
             ui_dir: None,
@@ -131,6 +143,14 @@ impl ServerState {
     #[must_use]
     pub fn with_discovery(mut self, discovery: Discovery) -> Self {
         self.discovery = discovery;
+        self
+    }
+
+    /// Who builds Apple apps here: the Mac's Xcode by default, nothing
+    /// elsewhere; tests pass a replaying stand-in.
+    #[must_use]
+    pub fn with_xcode(mut self, xcode: Option<rig_apple::Xcode>) -> Self {
+        self.xcode = xcode;
         self
     }
 
@@ -255,7 +275,14 @@ impl Origin {
     /// Methods each listener serves. Paired machines get only what a build
     /// node needs; pairing and node management stay local.
     fn allows(self, method: &str) -> bool {
-        const NODE_ONLY: [&str; 3] = [SyncManifest::NAME, SyncBegin::NAME, SyncCommit::NAME];
+        const NODE_ONLY: [&str; 6] = [
+            SyncManifest::NAME,
+            SyncBegin::NAME,
+            SyncCommit::NAME,
+            XcodeListMethod::NAME,
+            XcodeBuild::NAME,
+            XcodeCancel::NAME,
+        ];
         match self {
             Origin::Local => !NODE_ONLY.contains(&method),
             Origin::Node => NODE_ONLY.contains(&method) || method == NodeInfoMethod::NAME,
@@ -281,6 +308,10 @@ struct Connection {
     peer: String,
     uploads: HashMap<u32, UploadSlot>,
     next_stream: u32,
+    /// Builds this peer started here, by job id; dropping one cancels it.
+    builds: HashMap<String, tokio::sync::oneshot::Sender<()>>,
+    /// Forwards `job.*` notifications to a local client.
+    job_events: Option<JoinHandle<()>>,
 }
 
 impl Connection {
@@ -294,6 +325,9 @@ impl Connection {
 impl Drop for Connection {
     fn drop(&mut self) {
         for (_, task) in self.attached.drain() {
+            task.abort();
+        }
+        if let Some(task) = self.job_events.take() {
             task.abort();
         }
     }
@@ -331,7 +365,12 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<ServerState>, origin: O
         peer,
         uploads: HashMap::new(),
         next_stream: 1,
+        builds: HashMap::new(),
+        job_events: None,
     };
+    if origin == Origin::Local {
+        conn.job_events = Some(forward_job_events(&state, conn.out.clone()));
+    }
 
     while let Some(Ok(message)) = stream.next().await {
         let text = match message {
@@ -510,6 +549,46 @@ async fn dispatch(state: &Arc<ServerState>, conn: &mut Connection, request: Requ
             Ok(p) => sync_commit(state, conn, p).await.and_then(to_value),
             Err(e) => Err(e),
         },
+        ProjectSchemes::NAME => match parse_params::<ProjectSchemesParams>(&request) {
+            Ok(p) => build::schemes(state, p).await.and_then(to_value),
+            Err(e) => Err(e),
+        },
+        BuildStart::NAME => match parse_params::<BuildStartParams>(&request) {
+            Ok(p) => build::start(state, p).await.and_then(to_value),
+            Err(e) => Err(e),
+        },
+        BuildCancel::NAME => parse_params::<JobIdParams>(&request)
+            .and_then(|p| state.jobs.cancel(&p.job_id))
+            .and_then(to_value),
+        JobList::NAME => to_value(state.jobs.list()),
+        JobGet::NAME => parse_params::<JobIdParams>(&request)
+            .and_then(|p| state.jobs.get(&p.job_id))
+            .and_then(to_value),
+        XcodeListMethod::NAME => match parse_params::<XcodeListParams>(&request) {
+            Ok(p) => build::node_list(state, &conn.peer, p)
+                .await
+                .and_then(to_value),
+            Err(e) => Err(e),
+        },
+        XcodeBuild::NAME => parse_params::<XcodeBuildParams>(&request).and_then(|p| {
+            conn.builds.retain(|_, cancel| !cancel.is_closed());
+            if conn.builds.contains_key(&p.job_id) {
+                return Err(RpcError::invalid_params(format!(
+                    "job {} is already running",
+                    p.job_id
+                )));
+            }
+            let id = p.job_id.clone();
+            let cancel = build::node_build(state, conn.out.clone(), &conn.peer, p)?;
+            conn.builds.insert(id, cancel);
+            to_value(())
+        }),
+        XcodeCancel::NAME => parse_params::<JobIdParams>(&request).and_then(|p| {
+            if let Some(cancel) = conn.builds.remove(&p.job_id) {
+                let _ = cancel.send(());
+            }
+            to_value(())
+        }),
         other => Err(RpcError::method_not_found(other)),
     };
     match result {
@@ -737,7 +816,27 @@ fn attach(
     })
 }
 
-fn notification<N: NotificationMethod>(params: N::Params) -> String {
+/// Sends every `job.*` notification to a local client.
+fn forward_job_events(state: &ServerState, out: mpsc::UnboundedSender<String>) -> JoinHandle<()> {
+    let mut events = state.jobs.subscribe();
+    tokio::spawn(async move {
+        loop {
+            match events.recv().await {
+                Ok(text) => {
+                    if out.send(text.to_string()).is_err() {
+                        return;
+                    }
+                }
+                Err(broadcast::error::RecvError::Lagged(n)) => {
+                    tracing::warn!("a client fell behind; dropped {n} job notifications");
+                }
+                Err(broadcast::error::RecvError::Closed) => return,
+            }
+        }
+    })
+}
+
+pub(crate) fn notification<N: NotificationMethod>(params: N::Params) -> String {
     serde_json::to_string(&Notification::new(N::NAME, params))
         .expect("protocol types always serialize")
 }

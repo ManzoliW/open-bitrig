@@ -1,6 +1,6 @@
 [package]
 name = "rig-apple"
-description = "rig Apple tooling: xcodebuild, simctl and xcresult (macOS only)"
+description = "rig Apple tooling: xcodebuild, simctl and xcresult"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -10,4 +10,11 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
+rig-proto.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
 
+[dev-dependencies]
+tempfile.workspace = true

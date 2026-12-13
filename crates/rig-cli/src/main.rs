@@ -12,6 +12,7 @@ use rig_core::{Config, auth, config};
 use rig_proto::methods::NodeInfoMethod;
 
 mod agent;
+mod build;
 mod node;
 mod project;
 
@@ -101,12 +102,21 @@ enum NodeCommand {
 
 #[derive(Debug, Subcommand)]
 enum ProjectCommand {
-    /// Add a git repository to the project list (its Xcode schemes are
-    /// listed from M5).
+    /// Add a git repository to the project list and, when a node is
+    /// paired, list the folder's Xcode schemes.
     Open {
         /// Any folder inside the repository.
         #[arg(default_value = ".")]
         path: PathBuf,
+    },
+    /// List the Xcode schemes of the project in a folder (on the node).
+    Schemes {
+        /// Folder holding the .xcodeproj, .xcworkspace or Package.swift.
+        #[arg(default_value = ".")]
+        path: PathBuf,
+        /// Node to ask [default: the only paired node].
+        #[arg(long)]
+        node: Option<String>,
     },
     /// List open projects.
     List,
@@ -120,15 +130,33 @@ enum ProjectCommand {
 
 #[derive(Debug, clap::Args)]
 struct BuildArgs {
-    /// Scheme to build.
+    /// Folder holding the .xcodeproj, .xcworkspace or Package.swift.
+    #[arg(default_value = ".")]
+    path: PathBuf,
+    /// Scheme to build [default: the only one, or the one named like the
+    /// project].
     #[arg(short, long)]
     scheme: Option<String>,
-    /// Destination, such as a simulator name or UDID.
+    /// `ios` (any iOS simulator), `macos`, or an xcodebuild -destination
+    /// value [default: an iOS simulator if installed, else the Mac].
     #[arg(short, long)]
     destination: Option<String>,
-    /// Build configuration.
-    #[arg(short = 'c', long, default_value = "Debug")]
-    configuration: String,
+    /// Build configuration [default: Debug].
+    #[arg(short = 'c', long)]
+    configuration: Option<String>,
+    /// Node to build on [default: the only paired node].
+    #[arg(long)]
+    node: Option<String>,
+}
+
+impl BuildArgs {
+    fn options(&self) -> rig_proto::methods::BuildOptions {
+        rig_proto::methods::BuildOptions {
+            scheme: self.scheme.clone(),
+            destination: self.destination.clone(),
+            configuration: self.configuration.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Subcommand)]
@@ -228,6 +256,9 @@ async fn main() -> anyhow::Result<()> {
             let client = connect_local(&config).await?;
             let result = match command {
                 ProjectCommand::Open { path } => project::open(&client, &path).await,
+                ProjectCommand::Schemes { path, node } => {
+                    project::schemes(&client, &path, node).await
+                }
                 ProjectCommand::List => project::list(&client).await,
                 ProjectCommand::Close { path } => project::close(&client, &path).await,
             };
@@ -235,6 +266,12 @@ async fn main() -> anyhow::Result<()> {
             result
         }
         Command::Ui { print } => ui(&config, print).await,
+        Command::Build(args) => {
+            let client = connect_local(&config).await?;
+            let result = build::build(&client, &args.path, args.node.clone(), args.options()).await;
+            client.close().await;
+            result
+        }
         Command::Pair | Command::Node(_) | Command::Sync { .. } => {
             let client = connect_local(&config).await?;
             let result = match cli.command {
@@ -379,6 +416,18 @@ mod tests {
             &["rig", "project", "close", "."],
             &["rig", "ui", "--print"],
             &["rig", "build", "--scheme", "HelloRig"],
+            &[
+                "rig",
+                "build",
+                "examples/HelloRig",
+                "-d",
+                "macos",
+                "-c",
+                "Release",
+                "--node",
+                "mac",
+            ],
+            &["rig", "project", "schemes", "examples/HelloRig"],
             &["rig", "run", "-s", "HelloRig", "-d", "iPhone 17"],
             &["rig", "shot", "-o", "out.png"],
             &["rig", "logs", "--follow"],

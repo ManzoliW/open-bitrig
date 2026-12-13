@@ -600,6 +600,324 @@ pub struct SyncCommitResult {
     pub root: String,
 }
 
+// ----------------------------------------------------------- jobs, build
+//
+// Long work returns a job at once, then pushes `job.log`, `job.diagnostic`
+// and finally `job.done`, all carrying the job's id. On the PC every local
+// client hears about every job (`job.started` first), so the app shows
+// builds an agent or the CLI started.
+
+/// Where a job is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum JobStatus {
+    Running,
+    Succeeded,
+    Failed,
+    Cancelled,
+}
+
+impl JobStatus {
+    pub fn is_finished(self) -> bool {
+        self != JobStatus::Running
+    }
+}
+
+/// A job as listed by `job.list`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct JobInfo {
+    /// Short id, unique while `rigd` runs, such as `3`.
+    pub id: String,
+    /// What the job does: `build`.
+    pub kind: String,
+    /// The project's folder on this machine.
+    pub project: String,
+    /// The node doing the work.
+    pub node: String,
+    /// One line for people, such as `HelloRig (Debug)`.
+    pub title: String,
+    pub status: JobStatus,
+    /// Unix time in milliseconds.
+    #[ts(type = "number")]
+    pub started_ms: u64,
+    /// Set once the job is finished.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub duration_ms: Option<u64>,
+    pub errors: u32,
+    pub warnings: u32,
+}
+
+/// How bad a diagnostic is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum Severity {
+    Error,
+    Warning,
+}
+
+/// An error or warning from a build, read from the result bundle.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct Diagnostic {
+    pub severity: Severity,
+    pub message: String,
+    /// Where: relative to the project's root with `/` separators when the
+    /// file is in the project, else the node's absolute path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub file: Option<String>,
+    /// The file's absolute path on this machine, when it is in the project.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub path: Option<String>,
+    /// 1-based.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub line: Option<u32>,
+    /// 1-based.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub column: Option<u32>,
+    /// The tool's category, such as `Swift Compiler Error`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub category: Option<String>,
+}
+
+/// `job.list`: recent jobs, newest first.
+pub struct JobList;
+
+impl Method for JobList {
+    const NAME: &'static str = "job.list";
+    type Params = ();
+    type Result = Vec<JobInfo>;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct JobIdParams {
+    pub job_id: String,
+}
+
+/// `job.get`: one job with its log (the tail, if long) and diagnostics.
+pub struct JobGet;
+
+impl Method for JobGet {
+    const NAME: &'static str = "job.get";
+    type Params = JobIdParams;
+    type Result = JobDetail;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct JobDetail {
+    pub info: JobInfo,
+    pub log: String,
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+/// `job.started`: a job began.
+pub struct JobStarted;
+
+impl NotificationMethod for JobStarted {
+    const NAME: &'static str = "job.started";
+    type Params = JobInfo;
+}
+
+/// `job.log`: more of a job's log, whole lines.
+pub struct JobLog;
+
+impl NotificationMethod for JobLog {
+    const NAME: &'static str = "job.log";
+    type Params = JobLogParams;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct JobLogParams {
+    pub job_id: String,
+    /// One or more lines, each ending in `\n`.
+    pub text: String,
+}
+
+/// `job.diagnostic`: an error or warning a job found.
+pub struct JobDiagnostic;
+
+impl NotificationMethod for JobDiagnostic {
+    const NAME: &'static str = "job.diagnostic";
+    type Params = JobDiagnosticParams;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct JobDiagnosticParams {
+    pub job_id: String,
+    pub diagnostic: Diagnostic,
+}
+
+/// `job.done`: the job finished; nothing more is sent for it.
+pub struct JobDone;
+
+impl NotificationMethod for JobDone {
+    const NAME: &'static str = "job.done";
+    type Params = JobDoneParams;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct JobDoneParams {
+    pub job_id: String,
+    pub status: JobStatus,
+    #[ts(type = "number")]
+    pub duration_ms: u64,
+    pub errors: u32,
+    pub warnings: u32,
+    /// Why the job failed when no diagnostic says so, such as a lost link.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub error: Option<String>,
+}
+
+/// `build.start` (on the PC, local): sync a project to a node and build it
+/// there. Returns the job at once; follow it with the `job.*` notifications.
+pub struct BuildStart;
+
+impl Method for BuildStart {
+    const NAME: &'static str = "build.start";
+    type Params = BuildStartParams;
+    type Result = JobInfo;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct BuildStartParams {
+    /// The folder holding the Xcode project or `Package.swift`, inside a
+    /// git repository.
+    pub path: String,
+    /// Node name; may be left out when exactly one node is paired.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub node: Option<String>,
+    #[serde(flatten)]
+    pub build: BuildOptions,
+}
+
+/// What to build; the node picks what is left out.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct BuildOptions {
+    /// Default: the only scheme, or the one named like the project.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub scheme: Option<String>,
+    /// An `xcodebuild -destination` value, or `ios` (any iOS simulator) or
+    /// `macos`. Default: an iOS simulator if one is installed, else the Mac.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub destination: Option<String>,
+    /// Default: `Debug`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub configuration: Option<String>,
+}
+
+/// `build.cancel` (local): stop a running build.
+pub struct BuildCancel;
+
+impl Method for BuildCancel {
+    const NAME: &'static str = "build.cancel";
+    type Params = JobIdParams;
+    type Result = ();
+}
+
+/// `project.schemes` (local): sync a project to a node and list its schemes
+/// there with `xcodebuild -list`.
+pub struct ProjectSchemes;
+
+impl Method for ProjectSchemes {
+    const NAME: &'static str = "project.schemes";
+    type Params = ProjectSchemesParams;
+    type Result = XcodeList;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ProjectSchemesParams {
+    /// The folder holding the Xcode project or `Package.swift`.
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub node: Option<String>,
+}
+
+/// What `xcodebuild -list` found.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct XcodeList {
+    /// The workspace, project or `Package.swift` used, relative to the
+    /// folder asked about.
+    pub container: String,
+    pub schemes: Vec<String>,
+    /// Empty for Swift packages.
+    pub configurations: Vec<String>,
+}
+
+/// `xcode.list` (PC to node): `xcodebuild -list` in a synced project.
+pub struct XcodeListMethod;
+
+impl Method for XcodeListMethod {
+    const NAME: &'static str = "xcode.list";
+    type Params = XcodeListParams;
+    type Result = XcodeList;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct XcodeListParams {
+    /// Project id, as in `sync.*`.
+    pub project: String,
+    /// Folder inside the project, `/` separators; empty for its root.
+    #[serde(default)]
+    pub dir: String,
+}
+
+/// `xcode.build` (PC to node): build in a synced project. The node answers
+/// once the build has started, then pushes `job.log`, `job.diagnostic` and
+/// `job.done` with the PC's `job_id`, and diagnostic paths relative to the
+/// project.
+pub struct XcodeBuild;
+
+impl Method for XcodeBuild {
+    const NAME: &'static str = "xcode.build";
+    type Params = XcodeBuildParams;
+    type Result = ();
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct XcodeBuildParams {
+    /// Chosen by the PC; the node tags its notifications with it.
+    pub job_id: String,
+    pub project: String,
+    #[serde(default)]
+    pub dir: String,
+    #[serde(flatten)]
+    pub build: BuildOptions,
+}
+
+/// `xcode.cancel` (PC to node): stop a build this connection started.
+pub struct XcodeCancel;
+
+impl Method for XcodeCancel {
+    const NAME: &'static str = "xcode.cancel";
+    type Params = JobIdParams;
+    type Result = ();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -614,6 +932,18 @@ mod tests {
         assert_eq!(
             serde_json::to_value(AgentStatus::Exited { code: Some(1) }).unwrap(),
             json!({"state": "exited", "code": 1})
+        );
+    }
+
+    #[test]
+    fn build_options_are_flat() {
+        let params: BuildStartParams =
+            serde_json::from_value(json!({"path": "/src/app", "scheme": "App"})).unwrap();
+        assert_eq!(params.build.scheme.as_deref(), Some("App"));
+        assert_eq!(params.build.destination, None);
+        assert_eq!(
+            serde_json::to_value(&params).unwrap(),
+            json!({"path": "/src/app", "scheme": "App"})
         );
     }
 

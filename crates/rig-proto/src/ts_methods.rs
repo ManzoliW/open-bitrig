@@ -74,6 +74,14 @@ pub(crate) fn render(cfg: &Config) -> String {
         method::<SyncManifest>(cfg, &mut imports),
         method::<SyncBegin>(cfg, &mut imports),
         method::<SyncCommit>(cfg, &mut imports),
+        method::<ProjectSchemes>(cfg, &mut imports),
+        method::<BuildStart>(cfg, &mut imports),
+        method::<BuildCancel>(cfg, &mut imports),
+        method::<JobList>(cfg, &mut imports),
+        method::<JobGet>(cfg, &mut imports),
+        method::<XcodeListMethod>(cfg, &mut imports),
+        method::<XcodeBuild>(cfg, &mut imports),
+        method::<XcodeCancel>(cfg, &mut imports),
         method::<AgentSpawn>(cfg, &mut imports),
         method::<AgentList>(cfg, &mut imports),
         method::<AgentAttach>(cfg, &mut imports),
@@ -86,6 +94,10 @@ pub(crate) fn render(cfg: &Config) -> String {
     let notifications = [
         notification::<AgentOutput>(cfg, &mut imports),
         notification::<AgentExit>(cfg, &mut imports),
+        notification::<JobStarted>(cfg, &mut imports),
+        notification::<JobLog>(cfg, &mut imports),
+        notification::<JobDiagnostic>(cfg, &mut imports),
+        notification::<JobDone>(cfg, &mut imports),
     ]
     .concat();
 

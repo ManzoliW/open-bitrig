@@ -1,0 +1,15 @@
+{
+  "project" : {
+    "configurations" : [
+      "Debug",
+      "Release"
+    ],
+    "name" : "HelloRig",
+    "schemes" : [
+      "HelloRig"
+    ],
+    "targets" : [
+      "HelloRig"
+    ]
+  }
+}

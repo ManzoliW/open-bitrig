@@ -1,0 +1,32 @@
+{
+  "actionTitle" : "Build \"HelloRig\"",
+  "analyzerWarningCount" : 0,
+  "analyzerWarnings" : [
+
+  ],
+  "destination" : {
+    "architecture" : "x86_64",
+    "deviceId" : "F57CB65F-42D0-523E-A136-8407AB37742C",
+    "deviceName" : "My Mac",
+    "modelName" : "MacBook Pro",
+    "osBuildNumber" : "24H241",
+    "osVersion" : "15.8.3",
+    "platform" : "macOS"
+  },
+  "endTime" : 1797122744.034,
+  "errorCount" : 1,
+  "errors" : [
+    {
+      "className" : "DVTTextDocumentLocation",
+      "issueType" : "Swift Compiler Error",
+      "message" : "Cannot find 'missingName' in scope",
+      "sourceURL" : "file:///Users/dev/.rig/sync/PC/HelloRig-1a2b3c4d/tree/HelloRig/ContentView.swift#EndingColumnNumber=33&EndingLineNumber=8&StartingColumnNumber=33&StartingLineNumber=8&Timestamp=818815515.686288"
+    }
+  ],
+  "startTime" : 1797122715.675,
+  "status" : "failed",
+  "warningCount" : 0,
+  "warnings" : [
+
+  ]
+}

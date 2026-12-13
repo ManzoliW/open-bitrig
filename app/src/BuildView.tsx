@@ -1,0 +1,108 @@
+// One build: status, diagnostics as clickable `file:line:col`, live log.
+
+import { useEffect, useRef, useState } from "react";
+import type { Diagnostic } from "./proto/Diagnostic";
+import { diagnosticLocation, type JobState } from "./lib/jobs";
+
+type Props = {
+  job: JobState;
+  visible: boolean;
+  onCancel: () => void;
+  onLoad: () => void;
+};
+
+export function BuildView({ job, visible, onCancel, onLoad }: Props) {
+  const logRef = useRef<HTMLPreElement>(null);
+  const [follow, setFollow] = useState(true);
+  const { info } = job;
+
+  useEffect(() => {
+    if (!job.complete) onLoad();
+    // Once per job: later changes arrive as notifications.
+  }, [info.id]);
+
+  useEffect(() => {
+    const el = logRef.current;
+    if (el && follow && visible) el.scrollTop = el.scrollHeight;
+  }, [job.log, follow, visible]);
+
+  const onScroll = () => {
+    const el = logRef.current;
+    if (el) setFollow(el.scrollHeight - el.scrollTop - el.clientHeight < 40);
+  };
+
+  return (
+    <div className="build-view" style={{ display: visible ? "flex" : "none" }}>
+      <header className="build-head">
+        <span className={`badge ${info.status}`}>{statusText(info.status)}</span>
+        <span className="build-title">{info.title}</span>
+        <span className="muted small">
+          on {info.node}
+          {info.duration_ms !== undefined && ` · ${(info.duration_ms / 1000).toFixed(1)} s`}
+          {` · ${plural(info.errors, "error")}, ${plural(info.warnings, "warning")}`}
+        </span>
+        {info.status === "running" && <button onClick={onCancel}>Cancel</button>}
+      </header>
+      {job.diagnostics.length > 0 && (
+        <ul className="diagnostics">
+          {job.diagnostics.map((d, i) => (
+            <DiagnosticRow key={i} d={d} />
+          ))}
+        </ul>
+      )}
+      <pre className="build-log" ref={logRef} onScroll={onScroll}>
+        {job.log || (job.complete ? "" : "Loading the log…")}
+      </pre>
+    </div>
+  );
+}
+
+function DiagnosticRow({ d }: { d: Diagnostic }) {
+  const [copied, setCopied] = useState(false);
+  const location = diagnosticLocation(d);
+  const shown = d.file
+    ? [d.file, d.line, d.column].filter((x) => x !== undefined).join(":")
+    : null;
+  const copy = async () => {
+    if (!location) return;
+    try {
+      await navigator.clipboard.writeText(location);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1200);
+    } catch {
+      // No clipboard (an insecure page): the title still shows the path.
+    }
+  };
+  return (
+    <li className={`diagnostic ${d.severity}`}>
+      <button
+        className="diagnostic-row"
+        onClick={() => void copy()}
+        title={location ? `Copy ${location}` : undefined}
+        disabled={!location}
+      >
+        <span className="severity">{d.severity}</span>
+        {shown && <span className="location">{shown}</span>}
+        <span className="message">{d.message}</span>
+        {copied && <span className="muted small">copied</span>}
+      </button>
+    </li>
+  );
+}
+
+export function statusText(status: JobState["info"]["status"]): string {
+  switch (status) {
+    case "running":
+      return "Building";
+    case "succeeded":
+      return "Succeeded";
+    case "failed":
+      return "Failed";
+    case "cancelled":
+      return "Cancelled";
+  }
+}
+
+function plural(n: number, noun: string) {
+  return `${n} ${noun}${n === 1 ? "" : "s"}`;
+}

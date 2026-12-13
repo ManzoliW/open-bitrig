@@ -1,5 +1,236 @@
-//! Wrappers around the user's own Xcode tools: `xcodebuild`, `xcrun simctl`
-//! and `xcresulttool`. Only built on macOS; on other systems this crate is empty.
-//! Implemented from M5 on (see docs/PRD.md » Build plan).
+//! The Apple side of rig: finding the Xcode project in a folder, listing its
+//! schemes, building it with the user's own `xcodebuild`, and turning the
+//! result bundle (`xcrun xcresulttool`) into diagnostics.
+//!
+//! The parsers build on every OS so their tests run everywhere; only
+//! [`Xcode::Real`] calls Apple's tools, and it exists only on macOS.
+//! [`Xcode::Replay`] stands in for Xcode in tests on Linux and Windows: it
+//! plays back a recorded log and result bundle.
 
-#![cfg(target_os = "macos")]
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use rig_proto::methods::{BuildOptions, Diagnostic, JobStatus, XcodeList};
+use tokio::sync::{mpsc, oneshot};
+
+pub mod container;
+pub mod destinations;
+pub mod list;
+mod replay;
+pub mod results;
+#[cfg(target_os = "macos")]
+mod xcode;
+
+pub use container::{Container, ContainerKind, find_container};
+
+#[derive(Debug, thiserror::Error)]
+pub enum AppleError {
+    #[error("no .xcworkspace, .xcodeproj or Package.swift in {0}")]
+    NoContainer(PathBuf),
+    #[error("cannot run {tool}: {source}")]
+    Spawn {
+        tool: &'static str,
+        source: std::io::Error,
+    },
+    #[error("{tool} failed: {message}")]
+    Tool { tool: &'static str, message: String },
+    #[error("unexpected output from {tool}: {message}")]
+    Parse { tool: &'static str, message: String },
+    #[error("{0}")]
+    Choice(String),
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+}
+
+/// What to build, on the node.
+#[derive(Debug, Clone)]
+pub struct BuildRequest {
+    /// The synced project's root; diagnostic paths are made relative to it.
+    pub root: PathBuf,
+    /// The folder holding the Xcode project, inside `root`.
+    pub dir: PathBuf,
+    /// A folder of the node's own for derived data and the result bundle.
+    pub work: PathBuf,
+    pub options: BuildOptions,
+}
+
+/// How a build ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuildOutcome {
+    pub status: JobStatus,
+    pub diagnostics: Vec<Diagnostic>,
+    /// Why it failed when no diagnostic says so.
+    pub error: Option<String>,
+}
+
+impl BuildOutcome {
+    fn failed(error: impl ToString) -> Self {
+        Self {
+            status: JobStatus::Failed,
+            diagnostics: Vec::new(),
+            error: Some(error.to_string()),
+        }
+    }
+}
+
+/// Lines of build log, as they come.
+pub type LogSender = mpsc::UnboundedSender<String>;
+
+/// Who builds.
+#[derive(Debug, Clone)]
+pub enum Xcode {
+    /// The user's Xcode, found by `xcrun`.
+    #[cfg(target_os = "macos")]
+    Real,
+    /// Plays back a recording; see [`Xcode::replay`].
+    Replay {
+        fixture: PathBuf,
+        line_delay: Duration,
+    },
+}
+
+impl Xcode {
+    /// The real Xcode on a Mac; `None` elsewhere.
+    pub fn system() -> Option<Self> {
+        #[cfg(target_os = "macos")]
+        return Some(Xcode::Real);
+        #[cfg(not(target_os = "macos"))]
+        None
+    }
+
+    /// A stand-in that replays `fixture`: a folder with `list.json`
+    /// (`xcodebuild -list -json` output), `build.log` and
+    /// `build-results.json` (`xcresulttool get build-results`). `@ROOT@` in
+    /// them becomes the project's root. It waits `line_delay` between lines.
+    pub fn replay(fixture: impl Into<PathBuf>, line_delay: Duration) -> Self {
+        Xcode::Replay {
+            fixture: fixture.into(),
+            line_delay,
+        }
+    }
+
+    /// `xcodebuild -list` for the project in `dir`.
+    pub async fn list(&self, dir: &Path) -> Result<XcodeList, AppleError> {
+        let container = find_container(dir)?;
+        match self {
+            #[cfg(target_os = "macos")]
+            Xcode::Real => xcode::list(dir, &container).await,
+            Xcode::Replay { fixture, .. } => replay::list(fixture, &container),
+        }
+    }
+
+    /// Builds, sending log lines to `log` as they come. Dropping or firing
+    /// `cancel` stops the build.
+    pub async fn build(
+        &self,
+        request: BuildRequest,
+        log: LogSender,
+        cancel: oneshot::Receiver<()>,
+    ) -> BuildOutcome {
+        match self {
+            #[cfg(target_os = "macos")]
+            Xcode::Real => xcode::build(request, log, cancel).await,
+            Xcode::Replay {
+                fixture,
+                line_delay,
+            } => replay::build(fixture, *line_delay, request, log, cancel).await,
+        }
+    }
+}
+
+/// Picks the scheme to build: the one asked for, the only one, or the one
+/// named like the container.
+pub fn choose_scheme(
+    asked: Option<&str>,
+    list: &XcodeList,
+    container: &Container,
+) -> Result<String, AppleError> {
+    if let Some(asked) = asked {
+        return if list.schemes.iter().any(|s| s == asked) {
+            Ok(asked.to_owned())
+        } else {
+            Err(AppleError::Choice(format!(
+                "no scheme {asked:?} in {}; it has: {}",
+                list.container,
+                list.schemes.join(", ")
+            )))
+        };
+    }
+    match list.schemes.as_slice() {
+        [] => Err(AppleError::Choice(format!(
+            "{} has no schemes; share one in Xcode (Product › Scheme › Manage Schemes)",
+            list.container
+        ))),
+        [only] => Ok(only.clone()),
+        several => several
+            .iter()
+            .find(|s| **s == container.stem())
+            .cloned()
+            .ok_or_else(|| {
+                AppleError::Choice(format!(
+                    "{} has several schemes; pick one with --scheme: {}",
+                    list.container,
+                    several.join(", ")
+                ))
+            }),
+    }
+}
+
+/// Turns the short destination names into `xcodebuild -destination` values.
+pub fn expand_destination(asked: &str) -> String {
+    match asked.trim().to_ascii_lowercase().as_str() {
+        "ios" | "ios-sim" | "ios-simulator" | "simulator" => {
+            "generic/platform=iOS Simulator".to_owned()
+        }
+        "macos" | "mac" => "platform=macOS".to_owned(),
+        _ => asked.trim().to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn list(schemes: &[&str]) -> XcodeList {
+        XcodeList {
+            container: "App.xcodeproj".into(),
+            schemes: schemes.iter().map(|s| (*s).to_owned()).collect(),
+            configurations: vec![],
+        }
+    }
+
+    fn container() -> Container {
+        Container {
+            kind: ContainerKind::Project,
+            name: "App.xcodeproj".into(),
+        }
+    }
+
+    #[test]
+    fn scheme_choice() {
+        let c = container();
+        assert_eq!(choose_scheme(None, &list(&["Only"]), &c).unwrap(), "Only");
+        assert_eq!(
+            choose_scheme(None, &list(&["AppTests", "App"]), &c).unwrap(),
+            "App"
+        );
+        assert_eq!(
+            choose_scheme(Some("B"), &list(&["A", "B"]), &c).unwrap(),
+            "B"
+        );
+        let several = choose_scheme(None, &list(&["A", "B"]), &c).unwrap_err();
+        assert!(several.to_string().contains("--scheme: A, B"), "{several}");
+        assert!(choose_scheme(Some("C"), &list(&["A"]), &c).is_err());
+        assert!(choose_scheme(None, &list(&[]), &c).is_err());
+    }
+
+    #[test]
+    fn destination_shorthands() {
+        assert_eq!(expand_destination("ios"), "generic/platform=iOS Simulator");
+        assert_eq!(expand_destination("macOS"), "platform=macOS");
+        assert_eq!(
+            expand_destination("platform=iOS Simulator,name=iPhone 17"),
+            "platform=iOS Simulator,name=iPhone 17"
+        );
+    }
+}

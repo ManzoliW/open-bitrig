@@ -12,6 +12,7 @@ rust-version = "1.88"
 rig-proto = { path = "crates/rig-proto" }
 rig-core = { path = "crates/rig-core" }
 rig-agent = { path = "crates/rig-agent" }
+rig-apple = { path = "crates/rig-apple" }
 
 anyhow = "1"
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "ws"] }

@@ -1,7 +1,7 @@
 //! The PC side of node links: paired nodes in `~/.rig/nodes.toml`, and one
 //! task per node keeping a pinned TLS connection open.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
@@ -13,8 +13,9 @@ use rig_core::tls::Pin;
 use rig_proto::methods::{
     NodeAddParams, NodeEntry, NodeInfoMethod, NodeLink, PairClaim, PairClaimParams, PairedNode,
 };
-use rig_proto::rpc::RpcError;
+use rig_proto::rpc::{Notification, RpcError};
 use serde::{Deserialize, Serialize};
+use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
 use crate::discovery::Discovery;
@@ -62,6 +63,8 @@ pub struct Nodes {
     home: PathBuf,
     my_name: String,
     nodes: Mutex<BTreeMap<String, Linked>>,
+    /// Who waits for a job's notifications from a node, by job id.
+    routes: Mutex<HashMap<String, mpsc::UnboundedSender<Notification>>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -103,6 +106,7 @@ impl Nodes {
             home: home.to_owned(),
             my_name,
             nodes: Mutex::new(nodes),
+            routes: Mutex::default(),
         }))
     }
 
@@ -271,6 +275,29 @@ impl Nodes {
         }
     }
 
+    /// Notifications nodes send about job `job_id`, from now until
+    /// [`Nodes::unroute`].
+    pub fn route(&self, job_id: &str) -> mpsc::UnboundedReceiver<Notification> {
+        let (tx, rx) = mpsc::unbounded_channel();
+        lock(&self.routes).insert(job_id.to_owned(), tx);
+        rx
+    }
+
+    pub fn unroute(&self, job_id: &str) {
+        lock(&self.routes).remove(job_id);
+    }
+
+    fn deliver(&self, note: Notification) {
+        let job = note.params.get("job_id").and_then(|v| v.as_str());
+        let route = job.and_then(|id| lock(&self.routes).get(id).cloned());
+        match route {
+            Some(tx) => {
+                let _ = tx.send(note);
+            }
+            None => tracing::debug!(method = note.method, "dropping a node notification"),
+        }
+    }
+
     fn spawn_link(self: &Arc<Self>, name: &str) {
         let weak = Arc::downgrade(self);
         let task_name = name.to_owned();
@@ -307,6 +334,19 @@ async fn link_loop(nodes: Weak<Nodes>, name: String) {
                 backoff = BACKOFF_START;
                 tracing::info!(node = name, host = stored.host, "node link up");
                 let client = Arc::new(client);
+                // Ends by itself once the connection's reader stops, after
+                // delivering what was already received.
+                if let Some(mut notes) = client.take_notifications() {
+                    let nodes = nodes.clone();
+                    tokio::spawn(async move {
+                        while let Some(note) = notes.recv().await {
+                            match nodes.upgrade() {
+                                Some(n) => n.deliver(note),
+                                None => return,
+                            }
+                        }
+                    });
+                }
                 if let Some(n) = nodes.upgrade() {
                     n.set(
                         &name,
