@@ -73,6 +73,42 @@ frames, a run to its launch mark and output then `run.stop`, replacement
 by a second run, and a failed build's diagnostic. The tests' other servers
 use `with_android(None)` so the machine's own SDK never leaks in.
 
+## Long-lived children on Windows
+
+The emulator and the adb server outlive the call that starts them. On
+Windows, `std::process::Command` creates every child with
+`bInheritHandles = TRUE`, so any inheritable handle in the caller (its own
+stdout/stderr pipes included, even with the child's stdio set to null)
+leaks into that child and stays open as long as it runs. The first live
+test only ended when the emulator was killed, because the emulator held
+`cargo test`'s output pipe; `rigd`'s pipes would be held the same way.
+
+So on Windows `rig-android` starts the emulator, and `adb start-server`
+when nothing listens on 5037 (or `ANDROID_ADB_SERVER_PORT`), through
+PowerShell `Start-Process -WindowStyle Hidden`, which inherits nothing.
+The cost: the emulator's own output is not kept on Windows (on Unix it goes
+to a file in the temp folder). Marking `rigd`'s std handles non-inheritable
+at startup would fix it at the root, but needs `unsafe` (forbidden here).
+Gradle's daemon, started by the wrapper, may have the same leak; that is
+not checked yet (it would show as rigd's output pipe staying open after
+rigd exits).
+
+## Known rough edges
+
+Seen on the first real runs (Windows 11, `Medium_Phone_API_37.0`, API 37,
+JDK 21, AGP 9.5.3, Gradle 9.6.1); for the testers' "Known limits" once
+Android ships to them:
+
+- The log shows everything logcat has for the app's process, the framework's
+  lines included (`HWUI: Davey!`, `Choreographer: Skipped N frames`).
+  Filtering other tags below `W` would make it quieter.
+- On a cold boot, Android can show "System UI isn't responding" over the
+  app; "Wait" clears it.
+- Gradle is slow while the emulator runs on the same machine (48–100 s
+  against 14 s for the same build), since both want the CPU.
+- A Kotlin typo gives several errors on the same line (5 for the planted
+  `Txt(`), all reported.
+
 ## Not now
 
 Android devices on a paired node (the link would need `adb.*` methods like
