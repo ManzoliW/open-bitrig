@@ -10,8 +10,8 @@ example `claude mcp add rig -- rig mcp`, and gets six tools:
 | Tool | What it does | Returns |
 | --- | --- | --- |
 | `build` | sync, then build on the Mac; waits | outcome, then diagnostics as `path:line:col: error: …` |
-| `run` | build for a simulator, install, launch | once the app runs: its first output (3 s); or the build errors |
-| `screenshot` | a simulator's screen | a PNG image; by default the newest run's simulator |
+| `run` | build for a simulator, install, launch | once the app runs and printed (up to 20 s): its first output; or the build errors |
+| `screenshot` | a simulator's screen | a PNG image; by default the newest run's simulator; a note when it is all black |
 | `logs` | a job's log | status, diagnostics and the last lines (100 by default) |
 | `simulators` | the Mac's iOS simulators | one line each, booted ones marked |
 | `stop` | stop a run or cancel a build | which job |
@@ -30,9 +30,15 @@ example `claude mcp add rig -- rig mcp`, and gets six tools:
   with what to do next. A failed build is a normal result: the agent asked
   for a build and got one.
 - **`run` returns while the app runs.** It waits for the launch mark
-  (`rig_proto::methods::LAUNCH_MARK`, also written by the replay), then
-  3 s of output, so the agent can take a screenshot next. The app keeps
-  running until `stop` or the next `run`.
+  (`rig_proto::methods::LAUNCH_MARK`, also written by the replay), then for
+  the app's first output (up to 20 s; a slow Mac takes seconds to start an
+  app), then 1 s more, so the agent's next screenshot shows the app. The
+  app keeps running until `stop` or the next `run`; the result and the
+  instructions ask the agent to call `stop` when done.
+- **All-black screenshots say so.** When everything between the status bar
+  and the home indicator is near black, the caption says the app may still
+  be starting or the Mac cannot draw the simulator (fixtures: a real black
+  screen from the 2012 Mac and HelloRig from CI).
 - **Server instructions** say when to use which tool and that builds on the
   Mac can take minutes.
 
@@ -40,6 +46,21 @@ Tests: `crates/rigd/tests/mcp.rs` connects an `rmcp` client to the server
 over an in-memory pipe, against a PC `rigd` paired with a replayed Mac: the
 tool list and instructions, the planted error as a relative path, `logs`,
 `run` then `screenshot` (an image) then `stop`, and `rigd` being down.
+
+## The done check, for real
+
+Claude Code (headless, `claude -p`) on the Windows PC, in a copy of HelloRig
+with `Text` misspelt `Txt` on line 8 and only rig's tools plus Read and Edit:
+`build` (failed in 60 s: `HelloRig\ContentView.swift:8:13: error: Cannot
+find 'Txt' in scope` and a knock-on error on line 9), Read, Edit, `build`
+(succeeded in 22 s), `run`, `screenshot` (an image), `logs`, `simulators`,
+then `run` again. It took 152 s in all. Changes from what it showed:
+
+- Its first `run` came back before the app had printed anything, so its
+  first screenshot was too early: `run` now waits for the first output.
+- The 2012 Mac's simulator screen is black, and the agent took three
+  identical screenshots: the caption now says when a screen is all black.
+- It left the app running: the instructions and `run` now ask for `stop`.
 
 ## Reference review
 

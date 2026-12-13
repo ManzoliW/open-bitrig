@@ -7,6 +7,8 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use rig_core::client::{Client, ClientError};
 use rig_core::diagnostics::{count, format_diagnostic};
 use rig_proto::methods::{
@@ -23,8 +25,18 @@ use rmcp::{ErrorData, ServerHandler, ServiceExt, schemars, tool, tool_handler, t
 use serde::Deserialize;
 use tokio::sync::mpsc::UnboundedReceiver;
 
-/// How long `run` keeps collecting the app's output after launching it.
-const FIRST_OUTPUT: Duration = Duration::from_secs(3);
+/// How long `run` waits after launching the app for its first output (a
+/// slow Mac can take this long to start an app).
+const FIRST_OUTPUT: Duration = Duration::from_secs(20);
+/// Once the app printed something, how long `run` keeps collecting.
+const MORE_OUTPUT: Duration = Duration::from_secs(1);
+/// A screenshot whose content (between the status bar and the home
+/// indicator) is this dark, as a share of near-black pixels, gets
+/// [`DARK_HINT`]. Dark-mode apps still light more than half a percent.
+const DARK_SHARE: f64 = 0.995;
+const DARK_HINT: &str = ": the screen is entirely black. The app may still be \
+starting (try again in a few seconds), or this Mac cannot draw the simulator's screen (older \
+Macs run the iOS 26 simulator but draw it black); `logs` shows whether the app is running.";
 /// Log lines shown when a build fails without diagnostics.
 const LOG_TAIL: usize = 40;
 /// Default for `logs`.
@@ -34,8 +46,8 @@ const INSTRUCTIONS: &str = "rig builds and runs this project's Apple app on a pa
 After editing Swift code, call `build` to compile it there: errors come back as \
 path:line:col, relative to the working folder. Call `run` to build, install and launch the \
 app on an iOS simulator, then `screenshot` to see its screen and `logs` for its output \
-(`print`). Running again replaces the earlier run; `stop` ends it. Builds on the Mac can \
-take minutes.";
+(`print`). Running again replaces the earlier run; call `stop` when you are done with the \
+app. Builds on the Mac can take minutes.";
 
 /// The MCP server. Each tool call connects to `rigd` at `url` with `token`.
 #[derive(Clone)]
@@ -206,13 +218,21 @@ the simulator the newest `run` used."
             .await;
         client.close().await;
         match shot {
-            Ok(shot) => Ok(CallToolResult::success(vec![
-                ContentBlock::text(format!(
-                    "{} ({})",
-                    shot.simulator.name, shot.simulator.runtime
-                )),
-                ContentBlock::image(shot.png, "image/png"),
-            ])),
+            Ok(shot) => {
+                let mut caption = format!("{} ({})", shot.simulator.name, shot.simulator.runtime);
+                if BASE64
+                    .decode(&shot.png)
+                    .ok()
+                    .and_then(|png| dark_share(&png))
+                    .is_some_and(|share| share >= DARK_SHARE)
+                {
+                    caption.push_str(DARK_HINT);
+                }
+                Ok(CallToolResult::success(vec![
+                    ContentBlock::text(caption),
+                    ContentBlock::image(shot.png, "image/png"),
+                ]))
+            }
             Err(e) => failed(e.to_string()),
         }
     }
@@ -383,14 +403,18 @@ impl RigMcp {
         push_diagnostics(&mut out, &seen.diagnostics, &self.cwd);
         if seen.launched {
             if output.trim().is_empty() {
-                out.push_str("\nNo output from the app yet.");
+                out.push_str(&format!(
+                    "\nThe app has printed nothing in its first {} s (many apps print \
+nothing; its screen may still be appearing).",
+                    FIRST_OUTPUT.as_secs()
+                ));
             } else {
                 push_tail(&mut out, "The app's output so far", &output, LOG_TAIL);
             }
             if seen.done.is_none() {
                 out.push_str(&format!(
-                    "\n`screenshot` shows its screen, `logs` (job {}) its later output, \
-`stop` ends it.",
+                    "\n`screenshot` shows its screen, `logs` (job {}) its later output. Call \
+`stop` when you are done with it.",
                     job.id
                 ));
             }
@@ -486,7 +510,9 @@ impl Seen {
 }
 
 /// Collects a job's notifications until `job.done`; with `until_running`,
-/// stops [`FIRST_OUTPUT`] after the app was launched.
+/// also stops once the app was launched and printed something (plus
+/// [`MORE_OUTPUT`]), or [`FIRST_OUTPUT`] after the launch if it printed
+/// nothing.
 async fn watch(
     notes: &mut UnboundedReceiver<Notification>,
     id: &str,
@@ -495,6 +521,8 @@ async fn watch(
     let mut seen = Seen::default();
     let settle = tokio::time::sleep(Duration::MAX);
     tokio::pin!(settle);
+    let mut deadline = None;
+    let mut printed = false;
     loop {
         tokio::select! {
             note = notes.recv() => {
@@ -508,9 +536,21 @@ async fn watch(
                     JobLog::NAME => {
                         let Ok(p) = serde_json::from_value::<<JobLog as NotificationMethod>::Params>(note.params) else { continue };
                         seen.log.push_str(&p.text);
-                        if until_running && !seen.launched && p.text.lines().any(|l| l.starts_with(LAUNCH_MARK)) {
+                        if !until_running {
+                            continue;
+                        }
+                        let now = tokio::time::Instant::now();
+                        if !seen.launched && p.text.lines().any(|l| l.starts_with(LAUNCH_MARK)) {
                             seen.launched = true;
-                            settle.as_mut().reset(tokio::time::Instant::now() + FIRST_OUTPUT);
+                            deadline = Some(now + FIRST_OUTPUT);
+                            settle.as_mut().reset(now + FIRST_OUTPUT);
+                        }
+                        if let Some(deadline) = deadline
+                            && !printed
+                            && !seen.app_output().trim().is_empty()
+                        {
+                            printed = true;
+                            settle.as_mut().reset((now + MORE_OUTPUT).min(deadline));
                         }
                     }
                     JobDiagnostic::NAME => {
@@ -588,6 +628,41 @@ fn push_tail(out: &mut String, title: &str, log: &str, lines: usize) {
     }
 }
 
+/// The share of a PNG's pixels that are near black (every channel under
+/// 24), sampled, leaving out the top 6% and bottom 5% of rows (status bar,
+/// home indicator); `None` if it does not decode.
+fn dark_share(png_bytes: &[u8]) -> Option<f64> {
+    let decoder = png::Decoder::new(std::io::Cursor::new(png_bytes));
+    let mut reader = decoder.read_info().ok()?;
+    let mut buf = vec![0; reader.output_buffer_size()?];
+    let frame = reader.next_frame(&mut buf).ok()?;
+    if frame.bit_depth != png::BitDepth::Eight {
+        return None;
+    }
+    let channels = match frame.color_type {
+        png::ColorType::Rgb => 3,
+        png::ColorType::Rgba => 4,
+        png::ColorType::Grayscale => 1,
+        png::ColorType::GrayscaleAlpha => 2,
+        png::ColorType::Indexed => return None,
+    };
+    let colour = channels.min(3);
+    let row = frame.line_size;
+    let height = frame.height as usize;
+    let (top, bottom) = (height * 6 / 100, height * 95 / 100);
+    let pixels = buf[top * row..bottom * row]
+        .chunks_exact(row)
+        .flat_map(|line| line.chunks_exact(channels));
+    let (mut dark, mut seen) = (0usize, 0usize);
+    for pixel in pixels.step_by(7) {
+        seen += 1;
+        if pixel[..colour].iter().all(|&c| c < 24) {
+            dark += 1;
+        }
+    }
+    (seen > 0).then(|| dark as f64 / seen as f64)
+}
+
 fn format_simulators(list: &[Simulator]) -> String {
     list.iter()
         .map(|s| {
@@ -601,6 +676,59 @@ fn format_simulators(list: &[Simulator]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn png(width: u32, height: u32, pixel: impl Fn(u32, u32) -> [u8; 3]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut encoder = png::Encoder::new(&mut out, width, height);
+        encoder.set_color(png::ColorType::Rgb);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().unwrap();
+        let data: Vec<u8> = (0..height)
+            .flat_map(|y| (0..width).map(move |x| (x, y)))
+            .flat_map(|(x, y)| pixel(x, y))
+            .collect();
+        writer.write_image_data(&data).unwrap();
+        drop(writer);
+        out
+    }
+
+    #[test]
+    fn black_screens_are_noticed() {
+        // Black but for the status bar and home indicator.
+        let black = png(100, 200, |_, y| {
+            if !(4..195).contains(&y) {
+                [255; 3]
+            } else {
+                [0; 3]
+            }
+        });
+        assert!(dark_share(&black).unwrap() >= DARK_SHARE);
+        // A dark-mode app with one line of light text.
+        let dark_app = png(100, 200, |x, y| {
+            if (90..94).contains(&y) && (20..80).contains(&x) {
+                [230; 3]
+            } else {
+                [10; 3]
+            }
+        });
+        assert!(dark_share(&dark_app).unwrap() < DARK_SHARE);
+        let light_app = png(100, 200, |_, _| [255; 3]);
+        assert!(dark_share(&light_app).unwrap() < DARK_SHARE);
+        assert_eq!(dark_share(b"not a png"), None);
+
+        // Real screens: the 2012 MacBook Pro's iOS 26 simulator, and
+        // HelloRig on a current Mac (CI).
+        let fixture = |name: &str| {
+            std::fs::read(
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("fixtures")
+                    .join(name),
+            )
+            .unwrap()
+        };
+        assert!(dark_share(&fixture("black-2012-mac.png")).unwrap() >= DARK_SHARE);
+        assert!(dark_share(&fixture("hellorig.png")).unwrap() < 0.1);
+    }
 
     #[test]
     fn app_output_follows_the_launch_mark() {

@@ -12,6 +12,8 @@ workspace = true
 
 [dependencies]
 anyhow.workspace = true
+base64.workspace = true
+png = "0.18"
 rig-core.workspace = true
 rig-proto.workspace = true
 # chrono stays out (RUSTSEC-2026-0543); rmcp's README lists these features.
