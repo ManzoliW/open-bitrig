@@ -270,7 +270,8 @@ mod tests {
         };
         let run = tokio::spawn(async move { Xcode::Real.launch(request, log, cancel).await });
         let mut seen = String::new();
-        let started = tokio::time::timeout(Duration::from_secs(120), async {
+        // A cold simulator on a busy CI runner can take minutes to start the app.
+        let started = tokio::time::timeout(Duration::from_secs(300), async {
             while let Some(line) = lines.recv().await {
                 seen.push_str(&line);
                 seen.push('\n');
