@@ -165,7 +165,7 @@ impl ServerState {
     }
 
     /// Who runs Android apps here: the Android SDK found on this machine
-    /// by default, if any; tests pass `Android::Replay`, or `None`.
+    /// by default, if any; tests pass `Android::replay()`, or `None`.
     #[must_use]
     pub fn with_android(mut self, android: Option<rig_android::Android>) -> Self {
         self.android = android.map(Arc::new);

@@ -31,7 +31,7 @@ async fn pc() -> (Server, Client) {
     let server = start_with(|s| {
         s.with_name("pc")
             .with_xcode(None)
-            .with_android(Some(Android::Replay))
+            .with_android(Some(Android::replay()))
     })
     .await;
     let client = Client::connect(&server.url, &server.token).await.unwrap();

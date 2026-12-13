@@ -1,8 +1,8 @@
-//! [`Android::Replay`](crate::Android::Replay): a fixed stand-in for tests.
+//! [`Android::replay()`](crate::Android::replay()): a fixed stand-in for tests.
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use rig_proto::methods::{Diagnostic, JobStatus, Severity};
@@ -171,31 +171,31 @@ pub(crate) fn app_id() -> AppId {
 
 type Running = HashMap<(String, String), Vec<mpsc::Sender<String>>>;
 
-/// The replay apps' outputs, open until `stop`.
-fn running() -> &'static Mutex<Running> {
-    static RUNNING: OnceLock<Mutex<Running>> = OnceLock::new();
-    RUNNING.get_or_init(Default::default)
-}
+/// One stand-in's apps: their outputs, open until `stop`.
+#[derive(Default)]
+pub struct Apps(Mutex<Running>);
 
-pub(crate) fn install_and_launch(serial: &str) -> Launched {
-    let (tx, rx) = mpsc::channel(16);
-    let _ = tx.try_send("HelloRig started".to_owned());
-    let mut running = running().lock().unwrap_or_else(|e| e.into_inner());
-    let senders = running
-        .entry((serial.to_owned(), PACKAGE.to_owned()))
-        .or_default();
-    senders.retain(|s| !s.is_closed());
-    senders.push(tx);
-    Launched {
-        app: app_id(),
-        pid: PID,
-        output: rx,
+impl Apps {
+    pub(crate) fn install_and_launch(&self, serial: &str) -> Launched {
+        let (tx, rx) = mpsc::channel(16);
+        let _ = tx.try_send("HelloRig started".to_owned());
+        let mut running = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let senders = running
+            .entry((serial.to_owned(), PACKAGE.to_owned()))
+            .or_default();
+        senders.retain(|s| !s.is_closed());
+        senders.push(tx);
+        Launched {
+            app: app_id(),
+            pid: PID,
+            output: rx,
+        }
     }
-}
 
-pub(crate) fn stop(serial: &str, package: &str) {
-    let mut running = running().lock().unwrap_or_else(|e| e.into_inner());
-    running.remove(&(serial.to_owned(), package.to_owned()));
+    pub(crate) fn stop(&self, serial: &str, package: &str) {
+        let mut running = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        running.remove(&(serial.to_owned(), package.to_owned()));
+    }
 }
 
 #[cfg(test)]
@@ -205,7 +205,7 @@ mod tests {
 
     #[tokio::test]
     async fn device_list_and_boot() {
-        let android = Android::Replay;
+        let android = Android::replay();
         let devices = android.devices().await.unwrap();
         assert_eq!(devices.len(), 2);
         assert_eq!(devices[0].id, "emulator-5554");
@@ -252,7 +252,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (log, mut rx) = mpsc::unbounded_channel();
         let (_tx, cancel) = oneshot::channel();
-        let out = Android::Replay
+        let out = Android::replay()
             .build(&request(dir.path()), log, cancel)
             .await
             .unwrap();
@@ -287,7 +287,7 @@ mod tests {
         let (log, mut rx) = mpsc::unbounded_channel();
         // The sender dropped is not a cancel.
         let (_, cancel) = oneshot::channel();
-        let out = Android::Replay
+        let out = Android::replay()
             .build(&request(dir.path()), log, cancel)
             .await
             .unwrap();
@@ -320,7 +320,7 @@ mod tests {
         let (log, _rx) = mpsc::unbounded_channel();
         let (tx, cancel) = oneshot::channel();
         tx.send(()).unwrap();
-        let out = Android::Replay
+        let out = Android::replay()
             .build(&request(dir.path()), log, cancel)
             .await
             .unwrap();
@@ -329,7 +329,7 @@ mod tests {
 
     #[tokio::test]
     async fn app_runs_until_stopped() {
-        let android = Android::Replay;
+        let android = Android::replay();
         let apk = Path::new("app-debug.apk");
         let app = android.app_id(apk).await.unwrap();
         assert_eq!(app.package, "dev.rig.hellorig");
@@ -355,7 +355,7 @@ mod tests {
 
     #[tokio::test]
     async fn screenshot_is_a_png() {
-        let png = Android::Replay.screenshot("emulator-5554").await.unwrap();
+        let png = Android::replay().screenshot("emulator-5554").await.unwrap();
         let decoder = png::Decoder::new(std::io::Cursor::new(png));
         let mut reader = decoder.read_info().unwrap();
         let mut buf = vec![0; reader.output_buffer_size().unwrap()];

@@ -123,11 +123,18 @@ pub struct Launched {
 pub enum Android {
     /// The user's SDK at this root.
     Real { sdk: PathBuf },
-    /// Stand-in for tests.
-    Replay,
+    /// Stand-in for tests; each one keeps its own running apps, so
+    /// tests running in parallel do not stop each other's apps. Make one
+    /// with [`Android::replay`].
+    Replay(replay::Apps),
 }
 
 impl Android {
+    /// A fresh test stand-in.
+    pub fn replay() -> Android {
+        Android::Replay(replay::Apps::default())
+    }
+
     /// The SDK, found from `ANDROID_HOME`, then `ANDROID_SDK_ROOT`, then
     /// the default install folder for this OS (`%LOCALAPPDATA%\Android\Sdk`,
     /// `~/Library/Android/sdk`, `~/Android/Sdk`). `None` when none has
@@ -141,7 +148,7 @@ impl Android {
     pub async fn devices(&self) -> Result<Vec<Device>, AndroidError> {
         match self {
             Android::Real { sdk } => real::Sdk::new(sdk).devices().await,
-            Android::Replay => Ok(replay::devices()),
+            Android::Replay(_) => Ok(replay::devices()),
         }
     }
 
@@ -220,7 +227,7 @@ impl Android {
     ) -> Result<Device, AndroidError> {
         match self {
             Android::Real { sdk } => real::Sdk::new(sdk).boot(device, timeout, log).await,
-            Android::Replay => replay::boot(device, &log),
+            Android::Replay(_) => replay::boot(device, &log),
         }
     }
 
@@ -235,7 +242,7 @@ impl Android {
     ) -> Result<BuildOutcome, AndroidError> {
         match self {
             Android::Real { sdk } => real::Sdk::new(sdk).build(request, log, cancel).await,
-            Android::Replay => replay::build(request, log, cancel).await,
+            Android::Replay(_) => replay::build(request, log, cancel).await,
         }
     }
 
@@ -243,7 +250,7 @@ impl Android {
     pub async fn app_id(&self, apk: &Path) -> Result<AppId, AndroidError> {
         match self {
             Android::Real { sdk } => real::Sdk::new(sdk).app_id(apk).await,
-            Android::Replay => Ok(replay::app_id()),
+            Android::Replay(_) => Ok(replay::app_id()),
         }
     }
 
@@ -256,7 +263,7 @@ impl Android {
     ) -> Result<Launched, AndroidError> {
         match self {
             Android::Real { sdk } => real::Sdk::new(sdk).install_and_launch(serial, apk).await,
-            Android::Replay => Ok(replay::install_and_launch(serial)),
+            Android::Replay(apps) => Ok(apps.install_and_launch(serial)),
         }
     }
 
@@ -264,8 +271,8 @@ impl Android {
     pub async fn stop(&self, serial: &str, package: &str) -> Result<(), AndroidError> {
         match self {
             Android::Real { sdk } => real::Sdk::new(sdk).stop(serial, package).await,
-            Android::Replay => {
-                replay::stop(serial, package);
+            Android::Replay(apps) => {
+                apps.stop(serial, package);
                 Ok(())
             }
         }
@@ -275,7 +282,7 @@ impl Android {
     pub async fn screenshot(&self, serial: &str) -> Result<Vec<u8>, AndroidError> {
         match self {
             Android::Real { sdk } => real::Sdk::new(sdk).screenshot(serial).await,
-            Android::Replay => Ok(replay::SCREEN_PNG.to_vec()),
+            Android::Replay(_) => Ok(replay::SCREEN_PNG.to_vec()),
         }
     }
 }
