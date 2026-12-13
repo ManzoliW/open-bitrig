@@ -499,7 +499,7 @@ async fn status(config: &Config) -> anyhow::Result<()> {
 /// `ios-sim, android-emu`, or why there are none.
 fn targets_text(targets: &[String]) -> String {
     if targets.is_empty() {
-        "none (no Xcode, no Android SDK)".to_owned()
+        "none reported (no Xcode or Android SDK, or an older rigd)".to_owned()
     } else {
         targets.join(", ")
     }

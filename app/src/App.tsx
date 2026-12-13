@@ -550,11 +550,13 @@ function BuildForm({
   const [configuration, setConfiguration] = useState("Debug");
   const [target, setTarget] = useState("");
   const [busy, setBusy] = useState(false);
+  // Android picks a Gradle module, not a scheme, and has no Mac build.
+  const android = target.startsWith("android-") && targets.includes(target);
   const start = async (action: typeof onBuild) => {
     setBusy(true);
     const ok = await action(folder, {
       scheme,
-      destination,
+      destination: android ? "" : destination,
       configuration,
       target: targets.includes(target) ? target : "",
     });
@@ -577,22 +579,24 @@ function BuildForm({
         />
       </label>
       <label>
-        Scheme
+        {android ? "Module" : "Scheme"}
         <input
           value={scheme}
-          placeholder="automatic"
+          placeholder={android ? "automatic (the app module)" : "automatic"}
           onChange={(e) => setScheme(e.target.value)}
           spellCheck={false}
         />
       </label>
-      <label>
-        Destination
-        <select value={destination} onChange={(e) => setDestination(e.target.value)}>
-          <option value="">Automatic</option>
-          <option value="ios">iOS Simulator</option>
-          <option value="macos">macOS</option>
-        </select>
-      </label>
+      {!android && (
+        <label>
+          Destination
+          <select value={destination} onChange={(e) => setDestination(e.target.value)}>
+            <option value="">Automatic</option>
+            <option value="ios">iOS Simulator</option>
+            <option value="macos">macOS</option>
+          </select>
+        </label>
+      )}
       <label>
         Configuration
         <select value={configuration} onChange={(e) => setConfiguration(e.target.value)}>
@@ -612,9 +616,11 @@ function BuildForm({
         </select>
       </label>
       <div className="form-actions">
-        <button type="submit" disabled={busy}>
-          {busy ? "Starting…" : "Build on the Mac"}
-        </button>
+        {!android && (
+          <button type="submit" disabled={busy}>
+            {busy ? "Starting…" : "Build on the Mac"}
+          </button>
+        )}
         <button
           type="button"
           disabled={busy}

@@ -1601,7 +1601,7 @@ dependencies = [
 
 [[package]]
 name = "rig-android"
-version = "0.1.0"
+version = "0.1.0-rc.1"
 dependencies = [
  "dirs",
  "png",

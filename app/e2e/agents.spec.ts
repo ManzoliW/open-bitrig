@@ -32,7 +32,7 @@ test("agents are usable from a browser", async ({ page }) => {
 
   // `rig ui` puts the token in the fragment; the page keeps it and hides it.
   await page.goto(`${rigd.base}/#token=${rigd.token}`);
-  await expect(page.getByText("this machine")).toBeVisible();
+  await expect(page.getByText("this machine", { exact: true })).toBeVisible();
   expect(page.url()).not.toContain(rigd.token);
 
   await page.getByPlaceholder("Add project").fill(repo);
