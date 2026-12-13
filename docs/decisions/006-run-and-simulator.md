@@ -37,8 +37,10 @@ synced copy.
 id. Binary frames of kind `SimFrame` with that id follow, each one whole JPEG
 image, until `sim.stream.stop` or the connection closes.
 
-- The node loops `simctl io <udid> screenshot --type=jpeg -` (stdout, so
-  nothing touches the disk), at most every 200 ms (5 fps). It sends a frame
+- The node loops `simctl io <udid> screenshot --type=jpeg <temp file>`, at
+  most every 200 ms (5 fps). simctl's help says `-` writes to stdout, but
+  Xcode 26 writes a file named `-` instead (CI caught it), so rig uses a
+  temporary file and deletes it. It sends a frame
   only when the bytes changed, or every 2 s anyway, so a dropped frame never
   leaves a stale screen for long. A still app costs almost no bandwidth.
 - **Back-pressure.** On the node, the stream waits for the link to take a

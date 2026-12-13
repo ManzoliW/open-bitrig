@@ -36,33 +36,39 @@ pub async fn boot(udid: &str) -> Result<(), AppleError> {
     output(command, "simctl bootstatus").await.map(drop)
 }
 
+/// Numbers the screenshot files of this process.
+static SHOTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Deletes a file when dropped.
+struct TempFile(std::path::PathBuf);
+
+impl Drop for TempFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 pub async fn screenshot(udid: &str, kind: ImageType) -> Result<Vec<u8>, AppleError> {
-    let kind = match kind {
-        ImageType::Png => "--type=png",
-        ImageType::Jpeg => "--type=jpeg",
+    let (flag, ext) = match kind {
+        ImageType::Png => ("--type=png", "png"),
+        ImageType::Jpeg => ("--type=jpeg", "jpg"),
     };
-    let out = simctl()
-        .args(["io", udid, "screenshot", kind, "-"])
-        .output()
-        .await
-        .map_err(|source| AppleError::Spawn {
-            tool: "simctl io",
-            source,
-        })?;
-    if !out.status.success() || out.stdout.is_empty() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        let message = stderr
-            .lines()
-            .rfind(|l| !l.trim().is_empty())
-            .unwrap_or("no image")
-            .trim()
-            .to_owned();
+    // A file, not `-`: simctl's help says `-` is stdout, but Xcode 26 writes
+    // a file named `-` instead.
+    let n = SHOTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let file =
+        TempFile(std::env::temp_dir().join(format!("rig-shot-{}-{n}.{ext}", std::process::id())));
+    let mut command = simctl();
+    command.args(["io", udid, "screenshot", flag]).arg(&file.0);
+    output(command, "simctl io screenshot").await?;
+    let image = std::fs::read(&file.0)?;
+    if image.is_empty() {
         return Err(AppleError::Tool {
             tool: "simctl io screenshot",
-            message,
+            message: "the screenshot is empty".to_owned(),
         });
     }
-    Ok(out.stdout)
+    Ok(image)
 }
 
 async fn bundle_id(app: &std::path::Path) -> Result<String, AppleError> {
