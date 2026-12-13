@@ -43,11 +43,12 @@ jobs:
             echo "::error::app/src/proto is stale: run cargo test and commit the result"
             exit 1
           fi
-      - name: Real Xcode build of examples/HelloRig (with a planted error)
+      - name: Real Xcode build and simulator run of examples/HelloRig
         if: runner.os == 'macOS'
         run: |
           xcodebuild -version
-          cargo test -p rig-apple -- --ignored
+          xcrun simctl list runtimes
+          cargo test -p rig-apple -- --ignored --test-threads=1
       - name: Smoke test binaries
         run: |
           cargo run -q -p rig-cli -- --help

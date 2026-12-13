@@ -11,6 +11,7 @@ struct ContentView: View {
                 .foregroundStyle(.secondary)
             Button("Tapped \(taps) times") {
                 taps += 1
+                print("tapped \(taps) times")
             }
             .buttonStyle(.borderedProminent)
         }

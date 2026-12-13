@@ -179,3 +179,94 @@ pub async fn launch(
         None => unreachable!("the loop runs until the process exits"),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use rig_proto::methods::BuildOptions;
+
+    use super::*;
+    use crate::{BuildRequest, Xcode, sim};
+
+    /// Runs examples/HelloRig on an iOS simulator with the real Xcode: its
+    /// output arrives, a screenshot is a JPEG, and stopping ends the run.
+    /// Needs an iOS simulator; CI runs it on macOS with `--ignored`.
+    #[tokio::test]
+    #[ignore = "needs Xcode and an iOS simulator; slow"]
+    async fn runs_hellorig_on_a_simulator() {
+        let xcode = Xcode::Real;
+        let sims = xcode.simulators().await.unwrap();
+        let chosen = sim::choose_for_run(&sims, None).unwrap();
+        eprintln!("using {} ({})", chosen.name, chosen.runtime);
+
+        let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/HelloRig");
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("tree");
+        crate::xcode::tests::copy_dir(&example, &root);
+        let work = tmp.path().join("work");
+
+        let booting = {
+            let udid = chosen.udid.clone();
+            tokio::spawn(async move { Xcode::Real.boot(&udid).await })
+        };
+        let (log, mut lines) = mpsc::unbounded_channel();
+        let (_keep, cancel) = oneshot::channel();
+        let built = xcode
+            .build(
+                BuildRequest {
+                    root: root.clone(),
+                    dir: root.clone(),
+                    work: work.clone(),
+                    options: BuildOptions {
+                        destination: Some(sim::destination(&chosen.udid)),
+                        ..BuildOptions::default()
+                    },
+                },
+                log,
+                cancel,
+            )
+            .await;
+        let mut text = String::new();
+        while let Ok(line) = lines.try_recv() {
+            text.push_str(&line);
+            text.push('\n');
+        }
+        assert_eq!(built.status, JobStatus::Succeeded, "{built:?}\n{text}");
+        booting.await.unwrap().unwrap();
+
+        let (log, mut lines) = mpsc::unbounded_channel();
+        let (stop, cancel) = oneshot::channel();
+        let request = LaunchRequest {
+            work,
+            scheme: None,
+            configuration: None,
+            udid: chosen.udid.clone(),
+        };
+        let run = tokio::spawn(async move { Xcode::Real.launch(request, log, cancel).await });
+        let mut seen = String::new();
+        let started = tokio::time::timeout(Duration::from_secs(120), async {
+            while let Some(line) = lines.recv().await {
+                seen.push_str(&line);
+                seen.push('\n');
+                if line.contains("HelloRig started") {
+                    return;
+                }
+            }
+        })
+        .await;
+        assert!(started.is_ok(), "no output from the app:\n{seen}");
+
+        let jpeg = xcode.screenshot(&chosen.udid, ImageType::Jpeg).await.unwrap();
+        assert_eq!(&jpeg[..2], [0xFF, 0xD8], "not a JPEG");
+        let png = xcode.screenshot(&chosen.udid, ImageType::Png).await.unwrap();
+        assert_eq!(&png[1..4], b"PNG");
+
+        stop.send(()).unwrap();
+        let outcome = tokio::time::timeout(Duration::from_secs(30), run)
+            .await
+            .expect("the run stops")
+            .unwrap();
+        assert_eq!(outcome.status, JobStatus::Cancelled, "{outcome:?}");
+    }
+}

@@ -289,7 +289,7 @@ async fn read_results(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use rig_proto::methods::BuildOptions;
 
@@ -349,7 +349,7 @@ mod tests {
         assert!(error.message.contains("missingName"), "{error:?}");
     }
 
-    fn copy_dir(from: &Path, to: &Path) {
+    pub(crate) fn copy_dir(from: &Path, to: &Path) {
         std::fs::create_dir_all(to).unwrap();
         for entry in std::fs::read_dir(from).unwrap() {
             let entry = entry.unwrap();
