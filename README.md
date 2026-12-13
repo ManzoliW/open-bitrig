@@ -14,7 +14,9 @@ with the simulator streamed back. See [docs/PRD.md](docs/PRD.md) for the plan.
 
 rig has two programs: `rigd`, the daemon (one on every machine), and `rig`,
 the command line and MCP server. Install both on the computer you code on
-and on the Mac. From the [latest release](https://github.com/ManzoliW/open-bitrig/releases/latest):
+and on the Mac. From the [latest release](https://github.com/ManzoliW/open-bitrig/releases/latest)
+(until v0.1.0 is out there is only the release candidate: install it as
+[docs/TESTERS.md](docs/TESTERS.md) shows):
 
 ```sh
 # macOS and Linux
@@ -49,7 +51,7 @@ Components, or `xcodebuild -downloadPlatform iOS`.
 
 On a Mac that sleeps, run `rigd` under `caffeinate -i rigd` while you work.
 
-Closed testers: see [docs/TESTERS.md](docs/TESTERS.md) (download, install and pairing while the repository is private).
+Testing the release candidate: see [docs/TESTERS.md](docs/TESTERS.md) (install, pair, try HelloRig and the agent tools, report problems).
 
 ## Coding agents (MCP)
 

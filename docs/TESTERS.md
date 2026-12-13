@@ -1,12 +1,11 @@
-# Testing rig v0.1 (closed test)
+# Testing rig v0.1 (release candidate)
 
-Thank you for trying rig before it is public. This guide takes about 30
+Thank you for trying rig before its first release. This guide takes about 30
 minutes the first time: install on two machines, pair them, build and run a
 small iOS app, then let a coding agent do the same.
 
 rig lets you code on Windows, Linux or macOS while a Mac on your network
 builds and runs the iOS app, with the simulator shown on your computer.
-Please keep the builds and this repository to yourself while the test runs.
 
 ## What you need
 
@@ -16,34 +15,45 @@ Please keep the builds and this repository to yourself while the test runs.
   Xcode 26 installed and opened once, and the iOS platform: Xcode ›
   Settings › Components, or `xcodebuild -downloadPlatform iOS` (about 8 GB).
   rig uses your Xcode; it never downloads Xcode, SDKs or simulators.
-- **Access to this repository**: you were added as a collaborator. Install
-  the GitHub CLI (`gh`, from <https://cli.github.com>) and run
-  `gh auth login` on both machines; it is the simplest way to download.
 - Optional: [Claude Code](https://claude.com/claude-code) or Codex, to try
   the agent tools.
 
-## 1. Download
+## 1. Install
 
-The repository is private, so the one-line installers in the README do not
-work yet. Download the archives for each machine instead, from the
-[release page](https://github.com/ManzoliW/open-bitrig/releases/tag/v0.1.0-rc.1)
-or with `gh`:
+Each machine needs both programs: `rigd`, the daemon, and `rig`, the
+command line (it is also the MCP server for agents). The installers put
+them in `~/.cargo/bin` (on Windows `%USERPROFILE%\.cargo\bin`) and add it
+to your `PATH`.
 
-| Machine | `rig` and `rigd` archives (pattern for `gh -p`) |
+**macOS or Linux:**
+
+```sh
+curl -LsSf https://github.com/ManzoliW/open-bitrig/releases/download/v0.1.0-rc.1/rigd-installer.sh | sh
+curl -LsSf https://github.com/ManzoliW/open-bitrig/releases/download/v0.1.0-rc.1/rig-cli-installer.sh | sh
+```
+
+**Windows (PowerShell):**
+
+```powershell
+irm https://github.com/ManzoliW/open-bitrig/releases/download/v0.1.0-rc.1/rigd-installer.ps1 | iex
+irm https://github.com/ManzoliW/open-bitrig/releases/download/v0.1.0-rc.1/rig-cli-installer.ps1 | iex
+```
+
+Open a new terminal and check with `rig --version` and `rigd --version`
+(both say `0.1.0-rc.1`).
+
+<details>
+<summary>Without the installers: the archives by hand</summary>
+
+The [release page](https://github.com/ManzoliW/open-bitrig/releases/tag/v0.1.0-rc.1)
+has an archive per program and machine:
+
+| Machine | `rig` and `rigd` archives |
 | --- | --- |
 | Windows | `rig*-x86_64-pc-windows-msvc.zip` |
 | Mac with Apple silicon | `rig*-aarch64-apple-darwin.tar.xz` |
 | Intel Mac | `rig*-x86_64-apple-darwin.tar.xz` |
 | Linux x64 / arm64 | `rig*-x86_64-unknown-linux-gnu.tar.xz` / `rig*-aarch64-unknown-linux-gnu.tar.xz` |
-
-```sh
-gh release download v0.1.0-rc.1 -R ManzoliW/open-bitrig -p 'rig*-aarch64-apple-darwin.tar.xz'
-```
-
-Each machine needs both programs: `rigd`, the daemon, and `rig`, the
-command line (it is also the MCP server for agents).
-
-## 2. Install
 
 **macOS or Linux** (run it in the folder with the archives):
 
@@ -70,6 +80,8 @@ Get-ChildItem "$env:TEMP\rig-unpack" -Recurse -Include rig.exe, rigd.exe | Copy-
 
 Open a new terminal, then check with `rig --version` and `rigd --version`.
 
+</details>
+
 **Desktop app (optional).** The same release has installers for it:
 `.msi` or `-setup.exe` on Windows, `.dmg` on macOS, `.deb`, `.rpm` or
 `.AppImage` on Linux. They are not code-signed yet:
@@ -80,7 +92,7 @@ Open a new terminal, then check with `rig --version` and `rigd --version`.
 
 Without the app, `rig ui` opens the same interface in your browser.
 
-## 3. Start and pair
+## 2. Start and pair
 
 1. On **both** machines, start the daemon in a terminal and leave it open:
    `rigd` (on the Mac: `caffeinate -i rigd`, so the Mac stays awake). If
@@ -92,12 +104,12 @@ Without the app, `rig ui` opens the same interface in your browser.
    `rig node add my-mac.local ABCD-EFGH-IJKL-MNOP`. Then `rig node list`
    should say `connected`.
 
-## 4. Build and run HelloRig
+## 3. Build and run HelloRig
 
 Get the example app (it is in this repository) on your computer:
 
 ```sh
-gh repo clone ManzoliW/open-bitrig
+git clone https://github.com/ManzoliW/open-bitrig
 cd open-bitrig
 rig sim list                      # the Mac's simulators
 rig build examples/HelloRig       # syncs, builds on the Mac, prints errors as file:line
@@ -114,7 +126,7 @@ Then try a mistake: change `Text("Hello, rig!")` to `Txt("Hello, rig!")` in
 examples/HelloRig` again. The error should point at that line. Undo it
 afterwards.
 
-## 5. Let an agent do it (optional)
+## 4. Let an agent do it (optional)
 
 In the project folder, register rig's tools once:
 
@@ -129,7 +141,7 @@ then run it on a simulator and take a screenshot."* It should call `build`,
 fix the line, build again, `run` and `screenshot`. Remove the tools later
 with `claude mcp remove rig`.
 
-## 6. Your own project
+## 5. Your own project
 
 Point `rig build` and `rig run` at the folder that holds your `.xcodeproj`,
 `.xcworkspace` or `Package.swift`. Useful flags: `-s <scheme>`,
@@ -146,7 +158,7 @@ or `.rigignore` stay on your computer.
   iOS 26 simulator but draw its screen black. Building and running still
   work.
 - `rigd` does not start by itself yet: start it in a terminal.
-- The installers are not code-signed (see step 2).
+- The installers are not code-signed (see step 1).
 
 ## Reporting problems
 
