@@ -19,6 +19,7 @@ use rig_proto::methods::JobStatus;
 use tokio::sync::{mpsc, oneshot};
 
 mod detach;
+mod jdk;
 mod parse;
 mod real;
 mod replay;
@@ -30,6 +31,11 @@ pub enum AndroidError {
     /// `ANDROID_HOME`.
     #[error("no Android SDK: {0}")]
     NoSdk(String),
+    /// No JDK for Gradle: `JAVA_HOME` unset or wrong, no `java` on `PATH`,
+    /// no Android Studio JDK. The message says what to do and where rig
+    /// looked.
+    #[error("{0}")]
+    NoJdk(String),
     /// No `gradlew`/`gradlew.bat` (or settings.gradle[.kts]) in the folder.
     #[error("no Gradle project in {0}")]
     NoProject(PathBuf),

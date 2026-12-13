@@ -709,32 +709,19 @@ fn gradle_command(dir: &Path) -> Result<tokio::process::Command, AndroidError> {
     Err(AndroidError::NoProject(dir.to_owned()))
 }
 
-/// Android Studio's bundled JDK, for machines with no `JAVA_HOME`.
-fn studio_jdk() -> Option<PathBuf> {
-    let mut places: Vec<PathBuf> = Vec::new();
-    if cfg!(windows) {
-        for var in ["ProgramFiles", "LOCALAPPDATA"] {
-            if let Some(base) = std::env::var_os(var).map(PathBuf::from) {
-                places.push(base.join("Android").join("Android Studio").join("jbr"));
-                places.push(base.join("Programs").join("Android Studio").join("jbr"));
-            }
-        }
-    } else if cfg!(target_os = "macos") {
-        places.push(
-            Path::new("/Applications/Android Studio.app/Contents/jbr/Contents/Home").to_owned(),
-        );
-    } else {
-        places.push(Path::new("/opt/android-studio/jbr").to_owned());
-        if let Some(home) = dirs::home_dir() {
-            places.push(home.join("android-studio").join("jbr"));
-        }
-    }
-    places
-        .into_iter()
-        .find(|p| p.join("bin").join(sdk::exe("java")).is_file())
+pub(crate) async fn build(
+    sdk_root: Option<&Path>,
+    request: &BuildRequest,
+    log: mpsc::UnboundedSender<String>,
+    cancel: oneshot::Receiver<()>,
+) -> Result<BuildOutcome, AndroidError> {
+    let env = crate::jdk::Env::current();
+    build_with(&env, sdk_root, request, log, cancel).await
 }
 
-pub(crate) async fn build(
+/// [`build`], with the JDK looked up in `jdk_env` (tests make one up).
+async fn build_with(
+    jdk_env: &crate::jdk::Env,
     sdk_root: Option<&Path>,
     request: &BuildRequest,
     log: mpsc::UnboundedSender<String>,
@@ -742,6 +729,8 @@ pub(crate) async fn build(
 ) -> Result<BuildOutcome, AndroidError> {
     let dir = std::path::absolute(&request.dir)?;
     let mut cmd = gradle_command(&dir)?;
+    // Before Gradle: without a JDK the wrapper's own messages say little.
+    let jdk = crate::jdk::find(jdk_env)?;
     let module = request.module.clone().or_else(|| app_module(&dir));
     let task = gradle_task(&request.configuration, module.as_deref());
     cmd.current_dir(&dir)
@@ -754,10 +743,18 @@ pub(crate) async fn build(
     {
         cmd.env("ANDROID_HOME", root);
     }
-    if std::env::var_os("JAVA_HOME").is_none()
-        && let Some(jdk) = studio_jdk()
-    {
-        cmd.env("JAVA_HOME", jdk);
+    match &jdk {
+        crate::jdk::Found::Studio(home) => {
+            cmd.env("JAVA_HOME", home);
+            let _ = log.send(format!(
+                "rig: using Android Studio's JDK at {}",
+                home.display()
+            ));
+        }
+        crate::jdk::Found::OnPath(java) => {
+            let _ = log.send(format!("rig: using {} (no JAVA_HOME)", java.display()));
+        }
+        crate::jdk::Found::JavaHome => {}
     }
     #[cfg(unix)]
     cmd.process_group(0);
@@ -890,6 +887,21 @@ async fn kill_tree(pid: Option<u32>, child: &mut tokio::process::Child) {
 mod tests {
     use super::*;
 
+    /// A made-up JDK (an empty `bin/java[.exe]`) as Android Studio's, so
+    /// fake-wrapper tests do not depend on this machine's Java.
+    fn fake_jdk_env() -> (tempfile::TempDir, crate::jdk::Env) {
+        let dir = tempfile::tempdir().unwrap();
+        let jbr = dir.path().join("jbr");
+        std::fs::create_dir_all(jbr.join("bin")).unwrap();
+        std::fs::write(jbr.join("bin").join(sdk::exe("java")), b"").unwrap();
+        let env = crate::jdk::Env {
+            java_home: None,
+            path: None,
+            studio: vec![jbr],
+        };
+        (dir, env)
+    }
+
     #[test]
     fn tasks() {
         assert_eq!(gradle_task("Debug", None), "assembleDebug");
@@ -1002,7 +1014,8 @@ mod tests {
             configuration: "Debug".into(),
             module: None,
         };
-        let outcome = build(None, &request, log, cancel).await.unwrap();
+        let (_jdk, env) = fake_jdk_env();
+        let outcome = build_with(&env, None, &request, log, cancel).await.unwrap();
         assert_eq!(outcome.status, JobStatus::Failed);
         assert_eq!(outcome.apk, None);
         assert_eq!(outcome.diagnostics.len(), 1, "{:?}", outcome.diagnostics);
@@ -1047,7 +1060,8 @@ mod tests {
             module: None,
         };
         let started = Instant::now();
-        let task = tokio::spawn(async move { build(None, &request, log, cancel).await });
+        let (_jdk, env) = fake_jdk_env();
+        let task = tokio::spawn(async move { build_with(&env, None, &request, log, cancel).await });
         // Wait until the wrapper runs, then cancel.
         while let Some(line) = log_rx.recv().await {
             if line == "started" {
