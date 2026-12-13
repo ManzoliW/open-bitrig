@@ -1,0 +1,11 @@
+- name: Install Node.js
+  uses: actions/setup-node@v5
+  with:
+    node-version: 24
+- name: Build the web UI into rigd
+  shell: bash
+  run: |
+    cd app
+    npm ci
+    npm run build
+    echo "RIG_EMBED_UI=$PWD/dist" >> "$GITHUB_ENV"

@@ -2,7 +2,9 @@
 //! request against DNS rebinding while rigd listens on loopback only.
 //!
 //! The UI is read from disk at request time, so `npm run build` takes effect
-//! without restarting rigd. See docs/decisions/003-desktop-app.md.
+//! without restarting rigd. Release builds also carry a copy inside the
+//! binary (build.rs, `RIG_EMBED_UI`), served when no folder is found. See
+//! docs/decisions/003-desktop-app.md.
 
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -14,6 +16,10 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 
 use crate::ServerState;
+
+mod embedded {
+    include!(concat!(env!("OUT_DIR"), "/embedded_ui.rs"));
+}
 
 /// Where rigd finds the UI when the config does not say: `ui/` next to the
 /// executable (installed layout), then the source tree's `app/dist`.
@@ -46,34 +52,66 @@ or set <code>daemon.ui_dir</code> in <code>~/.rig/config.toml</code>.</p>";
 /// `GET /*`: a file from the UI folder; paths without an extension get
 /// `index.html`, so the UI can route on the client.
 pub async fn serve(State(state): State<Arc<ServerState>>, uri: Uri) -> Response {
-    let Some(dir) = state.ui_dir() else {
-        return page(StatusCode::OK, "text/html; charset=utf-8", NOT_BUILT.into());
-    };
     let Some(relative) = safe_relative(uri.path()) else {
         return StatusCode::NOT_FOUND.into_response();
     };
     let wants_page = relative.extension().is_none();
+    let Some(dir) = state.ui_dir() else {
+        return match embedded_file(embedded::FILES, &relative) {
+            Some((name, bytes)) => cached(
+                page(StatusCode::OK, content_type(Path::new(name)), bytes.into()),
+                &relative,
+            ),
+            None if embedded::FILES.is_empty() => {
+                page(StatusCode::OK, "text/html; charset=utf-8", NOT_BUILT.into())
+            }
+            None => StatusCode::NOT_FOUND.into_response(),
+        };
+    };
     let file = if wants_page {
         dir.join("index.html")
     } else {
         dir.join(&relative)
     };
     match tokio::fs::read(&file).await {
-        Ok(bytes) => {
-            let mut response = page(StatusCode::OK, content_type(&file), bytes.into());
-            // Vite puts a content hash in every asset name.
-            let cache = if relative.starts_with("assets") {
-                "public, max-age=31536000, immutable"
-            } else {
-                "no-cache"
-            };
-            response
-                .headers_mut()
-                .insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
-            response
-        }
+        Ok(bytes) => cached(
+            page(StatusCode::OK, content_type(&file), bytes.into()),
+            &relative,
+        ),
         Err(_) => StatusCode::NOT_FOUND.into_response(),
     }
+}
+
+/// Vite puts a content hash in every asset name, so assets are kept for good;
+/// the page is checked every time.
+fn cached(mut response: Response, relative: &Path) -> Response {
+    let cache = if relative.starts_with("assets") {
+        "public, max-age=31536000, immutable"
+    } else {
+        "no-cache"
+    };
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
+    response
+}
+
+/// The built-in file for a request path: `index.html` for paths without an
+/// extension, as on disk.
+fn embedded_file(
+    files: &'static [(&'static str, &'static [u8])],
+    relative: &Path,
+) -> Option<(&'static str, &'static [u8])> {
+    let wanted = if relative.extension().is_none() {
+        "index.html".to_owned()
+    } else {
+        relative
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("/")
+    };
+    files.iter().copied().find(|(name, _)| *name == wanted)
 }
 
 fn page(status: StatusCode, content_type: &'static str, body: Body) -> Response {
@@ -170,6 +208,20 @@ fn is_loopback_host(host: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn built_in_files_are_found_like_files_on_disk() {
+        static FILES: &[(&str, &[u8])] =
+            &[("assets/index-abc.js", b"js"), ("index.html", b"<html>")];
+        let find = |path: &str| embedded_file(FILES, &safe_relative(path).unwrap());
+        assert_eq!(find("/"), Some(("index.html", &b"<html>"[..])));
+        assert_eq!(find("/projects/demo"), Some(("index.html", &b"<html>"[..])));
+        assert_eq!(
+            find("/assets/index-abc.js"),
+            Some(("assets/index-abc.js", &b"js"[..]))
+        );
+        assert_eq!(find("/assets/other.js"), None);
+    }
 
     #[test]
     fn relative_paths_stay_inside() {

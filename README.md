@@ -6,12 +6,67 @@ rig lets you write code and run coding agents on a Windows, Linux or macOS
 computer while a Mac on your network builds and runs the iOS or macOS app,
 with the simulator streamed back. See [docs/PRD.md](docs/PRD.md) for the plan.
 
-> **Status:** milestone M4. `rigd` runs coding agents in their own git
-> worktrees (desktop app, browser via `rig ui`, or the `rig` CLI), pairs
-> with a Mac over pinned TLS, and syncs projects to it. Building on the Mac
-> arrives in M5; unfinished commands say which milestone implements them.
+> **Status:** v0.1 release candidate (milestone M7). Agents run in their own
+> git worktrees; a paired Mac builds, runs and screens the app; coding agents
+> drive it all through `rig mcp`.
 
-## Build
+## Install
+
+rig has two programs: `rigd`, the daemon (one on every machine), and `rig`,
+the command line and MCP server. Install both on the computer you code on
+and on the Mac. From the [latest release](https://github.com/ManzoliW/open-bitrig/releases/latest):
+
+```sh
+# macOS and Linux
+curl -LsSf https://github.com/ManzoliW/open-bitrig/releases/latest/download/rigd-installer.sh | sh
+curl -LsSf https://github.com/ManzoliW/open-bitrig/releases/latest/download/rig-cli-installer.sh | sh
+```
+
+```powershell
+# Windows (PowerShell)
+irm https://github.com/ManzoliW/open-bitrig/releases/latest/download/rigd-installer.ps1 | iex
+irm https://github.com/ManzoliW/open-bitrig/releases/latest/download/rig-cli-installer.ps1 | iex
+```
+
+They go to `~/.cargo/bin` (on Windows `%USERPROFILE%\.cargo\bin`); the
+release page also has plain archives. The desktop app has its own installers
+there (`.msi` or `.exe` on Windows, `.dmg` on macOS, `.deb`, `.rpm` or
+`.AppImage` on Linux); it needs `rigd` running.
+
+The Mac needs Xcode (rig uses yours; it never downloads Xcode, SDKs or
+simulators) and, to run apps, the iOS platform: Xcode › Settings ›
+Components, or `xcodebuild -downloadPlatform iOS`.
+
+## Set up
+
+1. Start `rigd` on both machines and leave it running (a terminal, or a login
+   item). It stays on localhost until a machine is paired.
+2. On the Mac: `rig pair`, which prints a one-time code.
+3. On the computer you code on: `rig node add <mac name or IP> <code>`, then
+   `rig node list` shows it connected.
+4. Try it: `rig build path/to/app` and `rig run path/to/app` (see below), or
+   `rig ui` for the app in your browser.
+
+On a Mac that sleeps, run `rigd` under `caffeinate -i rigd` while you work.
+
+## Coding agents (MCP)
+
+`rig mcp` gives an agent the tools `build`, `run`, `screenshot`, `logs`,
+`simulators` and `stop`. Register it in the project's folder; paths in
+arguments and errors are relative to it.
+
+```sh
+claude mcp add rig -- rig mcp                  # Claude Code
+codex mcp add rig -- rig mcp                   # Codex
+```
+
+Other MCP clients: the command is `rig mcp` on stdio. A typical loop: the
+agent edits Swift code, calls `build`, gets errors such as
+`HelloRig/ContentView.swift:8:13: error: Cannot find 'Txt' in scope`, fixes
+them, then calls `run` and `screenshot` to look at the result. `rigd` must
+be running and a Mac paired; the tools say so when not.
+
+## Build from source
 
 You need Rust stable (install it with [rustup](https://rustup.rs)), and
 Node.js 24 for the UI.
