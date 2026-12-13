@@ -78,5 +78,19 @@ jobs:
           if [ ${#files[@]} -eq 0 ]; then
             echo "no installers in ${{ matrix.dir }}"; ls -R "${{ matrix.dir }}" || true; exit 1
           fi
-          printf '%s\n' "${files[@]}"
-          gh release upload "$TAG" "${files[@]}" --clobber
+          # Name them for the release (v0.1.0-rc.1 -> 0.1.0-rc.1): the app's
+          # own version stays numeric, which MSI needs.
+          app_version=$(node -p "require('./app/src-tauri/tauri.conf.json').version")
+          release_version="${TAG#v}"
+          mkdir -p upload
+          for f in "${files[@]}"; do
+            name=$(basename "$f")
+            cp "$f" "upload/${name/$app_version/$release_version}"
+          done
+          # Checksums, like the CLI and daemon archives have.
+          cd upload
+          for f in *; do
+            if command -v sha256sum >/dev/null; then sha256sum "$f"; else shasum -a 256 "$f"; fi > "$f.sha256"
+          done
+          ls -l
+          gh release upload "$TAG" * --clobber
