@@ -49,8 +49,23 @@ pub struct Followed {
     pub done: Option<JobDoneParams>,
 }
 
-/// Prints a job's log as it comes until `job.done`, or until a log line
-/// starts with `detach_at`. Ctrl-C cancels the job (once).
+/// After the launch line, how long `--detach` waits for the app's first
+/// output, and then for more of it: the app has drawn by then, so a
+/// `rig shot` right after shows it (as the MCP `run` tool does).
+const FIRST_OUTPUT: std::time::Duration = std::time::Duration::from_secs(20);
+const MORE_OUTPUT: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Where `--detach` is: before the launch line, or after it and how many
+/// batches of the app's own output came since.
+#[derive(Default)]
+struct Detach {
+    launched: bool,
+    output: usize,
+}
+
+/// Prints a job's log as it comes until `job.done`, or, given `detach_at`,
+/// until the app has printed something after a line starting with it (or
+/// [`FIRST_OUTPUT`] passed). Ctrl-C cancels the job (once).
 pub async fn follow(
     client: &Client,
     notes: &mut tokio::sync::mpsc::UnboundedReceiver<Notification>,
@@ -59,18 +74,33 @@ pub async fn follow(
 ) -> anyhow::Result<Followed> {
     let mut diagnostics = Vec::new();
     let mut cancelling = false;
-    let mut detached = false;
+    let mut detach = Detach::default();
+    let mut deadline: Option<tokio::time::Instant> = None;
+    let mut first_deadline = None;
     let done = loop {
+        let wait = async {
+            match deadline {
+                Some(at) => tokio::time::sleep_until(at).await,
+                None => std::future::pending().await,
+            }
+        };
         tokio::select! {
             note = notes.recv() => {
                 let Some(note) = note else { bail!("rigd closed the connection") };
-                if let Some(done) = handle(&job.id, note, &mut diagnostics, detach_at, &mut detached) {
+                let (launched, output) = (detach.launched, detach.output);
+                if let Some(done) = handle(&job.id, note, &mut diagnostics, detach_at, &mut detach) {
                     break Some(done);
                 }
-                if detached {
-                    break None;
+                let now = tokio::time::Instant::now();
+                if detach.launched && !launched {
+                    first_deadline = Some(now + FIRST_OUTPUT);
+                    deadline = first_deadline;
+                }
+                if detach.output > output {
+                    deadline = first_deadline.map(|first| (now + MORE_OUTPUT).min(first));
                 }
             }
+            () = wait => break None,
             _ = tokio::signal::ctrl_c(), if !cancelling => {
                 cancelling = true;
                 if job.kind == "run" {
@@ -126,7 +156,7 @@ fn handle(
     note: Notification,
     diagnostics: &mut Vec<Diagnostic>,
     detach_at: Option<&str>,
-    detached: &mut bool,
+    detach: &mut Detach,
 ) -> Option<JobDoneParams> {
     let for_us = note.params.get("job_id").and_then(|v| v.as_str()) == Some(id);
     if !for_us {
@@ -141,7 +171,15 @@ fn handle(
                 let _ = out.write_all(p.text.as_bytes());
                 let _ = out.flush();
                 if let Some(mark) = detach_at {
-                    *detached = p.text.lines().any(|l| l.starts_with(mark));
+                    let mut output = false;
+                    for line in p.text.lines() {
+                        if detach.launched {
+                            output = true;
+                        } else if line.starts_with(mark) {
+                            detach.launched = true;
+                        }
+                    }
+                    detach.output += usize::from(output);
                 }
             }
         }

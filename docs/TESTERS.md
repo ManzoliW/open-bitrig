@@ -25,6 +25,11 @@ command line (it is also the MCP server for agents). The installers put
 them in `~/.cargo/bin` (on Windows `%USERPROFILE%\.cargo\bin`) and add it
 to your `PATH`.
 
+**Upgrading from an earlier rc:** stop `rigd` first (Ctrl-C in its
+terminal), then run both installers again. Your pairing and `~/.rig` are
+kept. On Windows a running `rigd.exe` cannot be replaced, and the `rigd`
+installer fails while the `rig` one succeeds, leaving two versions.
+
 **macOS or Linux:**
 
 ```sh
@@ -123,12 +128,12 @@ rig run examples/HelloRig         # builds for a simulator, launches, shows its 
 ```
 
 `rig run` prints `HelloRig started` once the app is up. In another
-terminal: `rig shot -o ~/screen.png` (PowerShell: `-o $HOME\screen.png`)
-saves its screen outside the clone. Ctrl-C, or `rig stop`, stops it.
+terminal: `rig shot -o ~/screen.png` saves its screen outside the clone. Ctrl-C, or `rig stop`, stops it.
 
 To see it live: in `rig ui` (or the desktop app), add the `open-bitrig`
 folder as a project (its full path), click **Build** next to it, type
-`examples/HelloRig` as the **Folder**, then **Run on a simulator**.
+`examples/HelloRig` as the **Folder**, then **Run** (Target: **Automatic**
+or **iOS Simulator**).
 
 Then try a mistake: change `Text("Hello, rig!")` to `Txt("Hello, rig!")` in
 `examples/HelloRig/HelloRig/ContentView.swift` and run `rig build
@@ -140,17 +145,27 @@ afterwards.
 rig can also build an Android app and run it on an emulator on **your own
 computer** (no Mac needed). You need the Android SDK with an emulator
 system image (Android Studio's SDK Manager) and a JDK 17 or newer; rig uses
-yours and never ships them. Then, from the clone:
+yours and never ships them. Gradle must find the JDK: set `JAVA_HOME`, or
+have `java` on your `PATH`. `rigd` passes its environment to Gradle, so
+start `rigd` from a terminal opened after installing the JDK. Then, from
+the clone:
 
 ```sh
 rig sim list                                              # Android emulators are listed too
 rig run examples/HelloRigAndroid --target android-emu    # boots one, builds, installs, launches
 ```
 
-It prints `HelloRig started`; `rig shot` and the web UI work the same way
-(in the UI, choose **Android emulator** as the target). See
-[examples/HelloRigAndroid](../examples/HelloRigAndroid/README.md) for the
-planted error to try.
+The first build downloads Gradle and the Android Gradle Plugin, which takes
+a few minutes. It prints `HelloRig started`; `rig shot` and the web UI
+work the same way (in the UI, choose **Android emulator** as the target).
+
+To see an error come back, from the clone (the same in PowerShell):
+
+```sh
+git apply examples/HelloRigAndroid/planted-error.patch
+rig run examples/HelloRigAndroid --target android-emu   # MainActivity.kt:8:43: error: Unresolved reference 'Txt'
+git apply -R examples/HelloRigAndroid/planted-error.patch
+```
 
 ## 4. Let an agent do it (optional)
 

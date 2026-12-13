@@ -246,8 +246,14 @@ impl Nodes {
     pub fn client(&self, name: Option<&str>) -> Result<(String, Arc<Client>), RpcError> {
         let nodes = lock(&self.nodes);
         let linked = match name {
+            // The paired name, or the name the node gives itself now.
             Some(name) => nodes
                 .get(name)
+                .or_else(|| {
+                    nodes.values().find(
+                        |l| matches!(&l.link, NodeLink::Connected { info } if info.name == name),
+                    )
+                })
                 .ok_or_else(|| RpcError::not_found(format!("no paired node called {name}")))?,
             None => {
                 let mut all = nodes.values();

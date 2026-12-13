@@ -55,6 +55,17 @@ pub async fn list(client: &Client) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The paired name, and the name the Mac gives itself now when that
+/// differs (macOS renames itself: `mac-6` becomes `mac-7`).
+pub fn name_text(node: &rig_proto::methods::PairedNode) -> String {
+    match &node.link {
+        NodeLink::Connected { info } if info.name != node.entry.name => {
+            format!("{} (now {})", node.entry.name, info.name)
+        }
+        _ => node.entry.name.clone(),
+    }
+}
+
 pub fn link_text(link: &NodeLink) -> String {
     match link {
         NodeLink::Connecting => "connecting".to_owned(),
@@ -72,7 +83,7 @@ fn format_list(nodes: &NodeListResult) -> String {
         for node in &nodes.paired {
             out.push_str(&format!(
                 "  {}  {}:{}  {}\n",
-                node.entry.name,
+                name_text(node),
                 node.entry.host,
                 node.entry.port,
                 link_text(&node.link)
@@ -179,6 +190,37 @@ mod tests {
             format_list(&nodes),
             "Paired:\n  mac  10.0.0.2:7421  offline: timed out\nOn this network:\n  studio  10.0.0.3:7421\n"
         );
+    }
+
+    #[test]
+    fn a_renamed_mac_shows_both_names() {
+        let mut node = PairedNode {
+            entry: NodeEntry {
+                name: "mac-6".into(),
+                host: "10.0.0.2".into(),
+                port: 7421,
+                fingerprint: "ab".into(),
+            },
+            link: NodeLink::Connecting,
+        };
+        assert_eq!(name_text(&node), "mac-6");
+        let info = |name: &str| rig_proto::methods::NodeInfo {
+            name: name.into(),
+            version: "0.1.0".into(),
+            protocol_version: 1,
+            os: "macos".into(),
+            arch: "x86_64".into(),
+            uptime_ms: 0,
+            targets: vec![],
+        };
+        node.link = NodeLink::Connected {
+            info: info("mac-6"),
+        };
+        assert_eq!(name_text(&node), "mac-6");
+        node.link = NodeLink::Connected {
+            info: info("mac-7"),
+        };
+        assert_eq!(name_text(&node), "mac-6 (now mac-7)");
     }
 
     #[test]

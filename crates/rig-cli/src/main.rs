@@ -489,7 +489,7 @@ async fn status(config: &Config) -> anyhow::Result<()> {
         };
         println!(
             "  node      {} {}{targets}",
-            node.entry.name,
+            node::name_text(node),
             node::link_text(&node.link)
         );
     }
