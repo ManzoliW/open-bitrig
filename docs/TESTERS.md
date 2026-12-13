@@ -1,0 +1,164 @@
+# Testing rig v0.1 (closed test)
+
+Thank you for trying rig before it is public. This guide takes about 30
+minutes the first time: install on two machines, pair them, build and run a
+small iOS app, then let a coding agent do the same.
+
+rig lets you code on Windows, Linux or macOS while a Mac on your network
+builds and runs the iOS app, with the simulator shown on your computer.
+Please keep the builds and this repository to yourself while the test runs.
+
+## What you need
+
+- **The computer you code on:** Windows 10 or 11 (x64), macOS, or Linux
+  (x64 or arm64).
+- **A Mac** on the same network (or reachable through Tailscale) with
+  Xcode 26 installed and opened once, and the iOS platform: Xcode ›
+  Settings › Components, or `xcodebuild -downloadPlatform iOS` (about 8 GB).
+  rig uses your Xcode; it never downloads Xcode, SDKs or simulators.
+- **Access to this repository**: you were added as a collaborator. Install
+  the GitHub CLI (`gh`, from <https://cli.github.com>) and run
+  `gh auth login` on both machines; it is the simplest way to download.
+- Optional: [Claude Code](https://claude.com/claude-code) or Codex, to try
+  the agent tools.
+
+## 1. Download
+
+The repository is private, so the one-line installers in the README do not
+work yet. Download the archives for each machine instead, from the
+[release page](https://github.com/ManzoliW/open-bitrig/releases/tag/v0.1.0-rc.1)
+or with `gh`:
+
+| Machine | `rig` and `rigd` archives (pattern for `gh -p`) |
+| --- | --- |
+| Windows | `rig*-x86_64-pc-windows-msvc.zip` |
+| Mac with Apple silicon | `rig*-aarch64-apple-darwin.tar.xz` |
+| Intel Mac | `rig*-x86_64-apple-darwin.tar.xz` |
+| Linux x64 / arm64 | `rig*-x86_64-unknown-linux-gnu.tar.xz` / `rig*-aarch64-unknown-linux-gnu.tar.xz` |
+
+```sh
+gh release download v0.1.0-rc.1 -R ManzoliW/open-bitrig -p 'rig*-aarch64-apple-darwin.tar.xz'
+```
+
+Each machine needs both programs: `rigd`, the daemon, and `rig`, the
+command line (it is also the MCP server for agents).
+
+## 2. Install
+
+**macOS or Linux** (run it in the folder with the archives):
+
+```sh
+mkdir -p ~/.local/bin /tmp/rig-unpack
+for f in rig*.tar.xz; do tar -xJf "$f" -C /tmp/rig-unpack; done
+find /tmp/rig-unpack -type f \( -name rig -o -name rigd \) -exec cp {} ~/.local/bin/ \;
+xattr -d com.apple.quarantine ~/.local/bin/rig ~/.local/bin/rigd 2>/dev/null
+rig --version && rigd --version
+```
+
+If `rig` is not found, add `~/.local/bin` to your `PATH` (for zsh:
+`echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc`, then open a new
+terminal).
+
+**Windows** (PowerShell, in the folder with the archives):
+
+```powershell
+$bin = "$env:LOCALAPPDATA\rig\bin"; New-Item -ItemType Directory -Force $bin | Out-Null
+Get-ChildItem rig*.zip | ForEach-Object { Expand-Archive $_ -DestinationPath "$env:TEMP\rig-unpack" -Force }
+Get-ChildItem "$env:TEMP\rig-unpack" -Recurse -Include rig.exe, rigd.exe | Copy-Item -Destination $bin
+[Environment]::SetEnvironmentVariable("Path", [Environment]::GetEnvironmentVariable("Path", "User") + ";$bin", "User")
+```
+
+Open a new terminal, then check with `rig --version` and `rigd --version`.
+
+**Desktop app (optional).** The same release has installers for it:
+`.msi` or `-setup.exe` on Windows, `.dmg` on macOS, `.deb`, `.rpm` or
+`.AppImage` on Linux. They are not code-signed yet:
+
+- Windows SmartScreen: **More info › Run anyway**.
+- macOS: right-click the app › **Open**, then **Open** again (or run
+  `xattr -dr com.apple.quarantine /Applications/rig.app`).
+
+Without the app, `rig ui` opens the same interface in your browser.
+
+## 3. Start and pair
+
+1. On **both** machines, start the daemon in a terminal and leave it open:
+   `rigd` (on the Mac: `caffeinate -i rigd`, so the Mac stays awake). If
+   macOS asks whether `rigd` may accept incoming connections, choose
+   **Allow**.
+2. On the **Mac**: `rig pair`. It prints a code, valid for 10 minutes, and
+   the command to use.
+3. On **your computer**: `rig node add <Mac name or IP> <code>`, for example
+   `rig node add my-mac.local ABCD-EFGH-IJKL-MNOP`. Then `rig node list`
+   should say `connected`.
+
+## 4. Build and run HelloRig
+
+Get the example app (it is in this repository) on your computer:
+
+```sh
+gh repo clone ManzoliW/open-bitrig
+cd open-bitrig
+rig sim list                      # the Mac's simulators
+rig build examples/HelloRig       # syncs, builds on the Mac, prints errors as file:line
+rig run examples/HelloRig         # builds for a simulator, launches, shows its output
+```
+
+`rig run` prints `HelloRig started` once the app is up. In another
+terminal: `rig shot -o screen.png` saves its screen, and `rig ui` (or the
+desktop app) shows it live: **Build › Run on a simulator**. Ctrl-C, or
+`rig stop`, stops it.
+
+Then try a mistake: change `Text("Hello, rig!")` to `Txt("Hello, rig!")` in
+`examples/HelloRig/HelloRig/ContentView.swift` and run `rig build
+examples/HelloRig` again. The error should point at that line. Undo it
+afterwards.
+
+## 5. Let an agent do it (optional)
+
+In the project folder, register rig's tools once:
+
+```sh
+claude mcp add rig -- rig mcp      # Claude Code
+codex mcp add rig -- rig mcp       # Codex
+```
+
+Then plant the same `Txt` mistake and ask the agent something like: *"This
+iOS app does not build. Use the rig tools to build it on the Mac, fix it,
+then run it on a simulator and take a screenshot."* It should call `build`,
+fix the line, build again, `run` and `screenshot`. Remove the tools later
+with `claude mcp remove rig`.
+
+## 6. Your own project
+
+Point `rig build` and `rig run` at the folder that holds your `.xcodeproj`,
+`.xcworkspace` or `Package.swift`. Useful flags: `-s <scheme>`,
+`-c Release`, and for `rig run`, `-d "iPhone 17"` (which simulator). Files ignored by `.gitignore`
+or `.rigignore` stay on your computer.
+
+## Known limits of this version
+
+- iOS simulators only: no physical iPhones, and no tapping or typing into
+  the simulator from your computer (planned).
+- The live screen is screenshots, a few frames a second (a real video
+  stream is planned).
+- Older Macs (for example a 2012 MacBook Pro on a patched macOS) run the
+  iOS 26 simulator but draw its screen black. Building and running still
+  work.
+- `rigd` does not start by itself yet: start it in a terminal.
+- The installers are not code-signed (see step 2).
+
+## Reporting problems
+
+Please open an issue in this repository (Issues › New issue), one problem
+per issue, with:
+
+- what you did and what you expected, and what happened instead;
+- `rig --version`, your OS on both machines, the Mac model and Xcode version;
+- the output of `rig node list`, and of the failing command;
+- the `rigd` terminal's last lines on both machines (set `RUST_LOG=debug`
+  before starting `rigd` for more detail);
+- for build or run problems, `rig logs` (the newest job's log).
+
+Screenshots help. Remove anything private (paths, project names) you do
+not want to share. Ideas and rough edges are welcome too.

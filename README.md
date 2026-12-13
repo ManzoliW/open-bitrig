@@ -49,6 +49,8 @@ Components, or `xcodebuild -downloadPlatform iOS`.
 
 On a Mac that sleeps, run `rigd` under `caffeinate -i rigd` while you work.
 
+Closed testers: see [docs/TESTERS.md](docs/TESTERS.md) (download, install and pairing while the repository is private).
+
 ## Coding agents (MCP)
 
 `rig mcp` gives an agent the tools `build`, `run`, `screenshot`, `logs`,
