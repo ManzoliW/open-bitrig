@@ -36,7 +36,7 @@ rig fixes this by making the Mac a headless build server that the PC and its age
 - Code signing, TestFlight and App Store uploads (v0.2).
 - Tapping and typing into the simulator from the PC (v0.4).
 - Physical iPhone install, AI testers, phone remote (v0.4).
-- Building without a Mac, Android, Figma import (later).
+- Android emulators and devices, iOS without a local Mac, Figma import (later: see Roadmap » Run targets on any node).
 - Accounts, cloud sync or a hosted service: rig is local-first.
 
 ## Architecture
@@ -187,6 +187,19 @@ v0.1 ships when this demo works end to end on the PC and the 2012 MacBook on the
 &#91;embedded content: roadmap · 4 versions + later\]
 
 Each version is usable on its own. v0.2 adds signing and uploads through the App Store Connect API; v0.4 replaces screenshot polling with a real video stream and adds simulator input. The no-Mac paths (xtool for SwiftPM apps, xcross for Flutter) stay optional.
+
+### Run targets on any node (after v0.1)
+
+Requested after M7: use the same rig protocol to run an app on whichever target fits, chosen per run: an Android emulator on macOS, Windows or Linux; iOS on a Mac, as now, viewed from any OS; and physical devices.
+
+- **Targets in `node.info`.** Each `rigd` advertises what it can run: `ios-sim` (macOS only), `android-emu` (macOS, Windows, Linux), `ios-device` (USB or network, through a Mac), `android-device` (`adb` over USB or Wi-Fi, any OS). `rig run -d <target>`, the UI and the MCP `run` tool pick a node and a target; with one choice, they pick it.
+- **Everything else is reused.** Builds and runs stay jobs; the frame stream, `rig shot`, logs, `stop` and the MCP tools work the same for every target. Only the node side changes per target.
+- **Android on any OS.** The Android SDK's emulator and `adb` run natively on all three, so the PC itself (or any node) can run Android: Gradle builds, `adb install`, `am start`, `adb exec-out screencap` (later `screenrecord`) for frames, and `logcat` for output. Like Xcode, rig calls the user's own SDK and never ships it.
+- **iOS from Windows or Linux means a Mac somewhere.** The iOS simulator runs only on macOS, and Apple's license allows macOS only on Apple hardware, so iOS keeps today's model: build and simulate on a Mac (at home, in the cloud, or a CI runner) and stream it to any OS. macOS VM paths (simbox and the like) stay research, not a promise.
+- **Physical devices.** iOS through `devicectl` on the Mac node (install, launch, screenshot), which needs signing, so it follows v0.2; Android through `adb` from any node. Both extend the v0.4 devices item (quokka is the reference).
+- **Order.** The Android emulator on the local node first (no new pairing work), then Android devices, then iOS devices once signing is in.
+
+This makes "a Mac is required" true for Apple targets only: an Android-only user needs no Mac.
 
 ## Reference repositories
 
