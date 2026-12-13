@@ -5,6 +5,7 @@
 pub mod auth;
 pub mod client;
 pub mod config;
+pub mod diagnostics;
 pub mod logging;
 pub mod pairing;
 pub mod projects;

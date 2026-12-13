@@ -119,6 +119,10 @@ pub async fn launch(
         Ok(lines) => lines,
         Err(e) => return BuildOutcome::failed(format!("replay fixture: {e}")),
     };
+    let _ = log.send(format!(
+        "{}com.example.App",
+        rig_proto::methods::LAUNCH_MARK
+    ));
     for line in lines.lines() {
         tokio::time::sleep(line_delay).await;
         let _ = log.send(line.to_owned());

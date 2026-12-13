@@ -1,2 +1,648 @@
-//! MCP stdio server exposing rig tools (`build`, `run`, `screenshot`, `logs`,
-//! `simulators`) to coding agents. Implemented in M7 (see docs/PRD.md » Build plan).
+//! MCP stdio server: rig's tools for coding agents. An agent on any OS
+//! builds the Apple app it is editing on the paired Mac (`build`), runs it on
+//! a simulator (`run`), looks at it (`screenshot`), reads its output
+//! (`logs`) and stops it (`stop`). Each tool call is a short connection to
+//! the local `rigd`, which does the work.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use rig_core::client::{Client, ClientError};
+use rig_core::diagnostics::{count, format_diagnostic};
+use rig_proto::methods::{
+    BuildCancel, BuildOptions, BuildStart, BuildStartParams, Diagnostic, JobDiagnostic, JobDone,
+    JobDoneParams, JobGet, JobIdParams, JobInfo, JobList, JobLog, JobStatus, LAUNCH_MARK,
+    NodeParams, NotificationMethod, RunStart, RunStartParams, RunStop, SimList, SimParams,
+    SimScreenshot, Simulator,
+};
+use rig_proto::rpc::Notification;
+use rmcp::handler::server::router::tool::ToolRouter;
+use rmcp::handler::server::wrapper::Parameters;
+use rmcp::model::{CallToolResult, ContentBlock, Implementation, ServerCapabilities, ServerConfig};
+use rmcp::{ErrorData, ServerHandler, ServiceExt, schemars, tool, tool_handler, tool_router};
+use serde::Deserialize;
+use tokio::sync::mpsc::UnboundedReceiver;
+
+/// How long `run` keeps collecting the app's output after launching it.
+const FIRST_OUTPUT: Duration = Duration::from_secs(3);
+/// Log lines shown when a build fails without diagnostics.
+const LOG_TAIL: usize = 40;
+/// Default for `logs`.
+const LOGS_DEFAULT: usize = 100;
+
+const INSTRUCTIONS: &str = "rig builds and runs this project's Apple app on a paired Mac. \
+After editing Swift code, call `build` to compile it there: errors come back as \
+path:line:col, relative to the working folder. Call `run` to build, install and launch the \
+app on an iOS simulator, then `screenshot` to see its screen and `logs` for its output \
+(`print`). Running again replaces the earlier run; `stop` ends it. Builds on the Mac can \
+take minutes.";
+
+/// The MCP server. Each tool call connects to `rigd` at `url` with `token`.
+#[derive(Clone)]
+pub struct RigMcp {
+    url: String,
+    token: String,
+    /// Relative paths in arguments and diagnostics are against this folder.
+    cwd: PathBuf,
+    tool_router: ToolRouter<Self>,
+}
+
+/// Serves `server` on stdin and stdout until the client leaves.
+pub async fn serve_stdio(server: RigMcp) -> anyhow::Result<()> {
+    let service = server.serve(rmcp::transport::stdio()).await?;
+    service.waiting().await?;
+    Ok(())
+}
+
+#[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
+pub struct BuildArgs {
+    /// The project folder (holding the .xcodeproj, .xcworkspace or
+    /// Package.swift), absolute or relative to the working folder. Default:
+    /// the working folder.
+    #[serde(default)]
+    pub path: Option<String>,
+    /// The scheme. Default: the project's only scheme, or the one named
+    /// after the project.
+    #[serde(default)]
+    pub scheme: Option<String>,
+    /// `Debug` (the default) or `Release`.
+    #[serde(default)]
+    pub configuration: Option<String>,
+    /// The paired Mac's name. Default: the only paired Mac.
+    #[serde(default)]
+    pub node: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
+pub struct RunArgs {
+    /// The project folder, as for `build`. Default: the working folder.
+    #[serde(default)]
+    pub path: Option<String>,
+    /// The scheme. Default: as for `build`.
+    #[serde(default)]
+    pub scheme: Option<String>,
+    /// `Debug` (the default) or `Release`.
+    #[serde(default)]
+    pub configuration: Option<String>,
+    /// The simulator's name (such as `iPhone 17`) or UDID. Default: a
+    /// booted iPhone, else the newest iPhone.
+    #[serde(default)]
+    pub simulator: Option<String>,
+    /// The paired Mac's name. Default: the only paired Mac.
+    #[serde(default)]
+    pub node: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
+pub struct ScreenshotArgs {
+    /// The simulator's name or UDID. Default: the booted one.
+    #[serde(default)]
+    pub simulator: Option<String>,
+    /// The paired Mac's name. Default: the only paired Mac.
+    #[serde(default)]
+    pub node: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
+pub struct NodeArgs {
+    /// The paired Mac's name. Default: the only paired Mac.
+    #[serde(default)]
+    pub node: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
+pub struct LogsArgs {
+    /// The job id that `build` or `run` gave. Default: the newest job.
+    #[serde(default)]
+    pub job: Option<String>,
+    /// How many lines from the end. Default: 100.
+    #[serde(default)]
+    pub lines: Option<usize>,
+}
+
+#[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
+pub struct StopArgs {
+    /// The job id. Default: the newest build or run still going.
+    #[serde(default)]
+    pub job: Option<String>,
+}
+
+type ToolResult = Result<CallToolResult, ErrorData>;
+
+/// A rig failure the agent should read (rigd down, no Mac paired, ...): a
+/// tool result marked as an error, not a protocol error.
+fn failed(message: impl Into<String>) -> ToolResult {
+    Ok(CallToolResult::error(vec![ContentBlock::text(message)]))
+}
+
+fn text(message: impl Into<String>) -> ToolResult {
+    Ok(CallToolResult::success(vec![ContentBlock::text(message)]))
+}
+
+#[tool_router]
+impl RigMcp {
+    pub fn new(url: impl Into<String>, token: impl Into<String>, cwd: PathBuf) -> Self {
+        Self {
+            url: url.into(),
+            token: token.into(),
+            cwd,
+            tool_router: Self::tool_router(),
+        }
+    }
+
+    #[tool(
+        description = "Build the Apple project on the paired Mac (syncing changed files \
+first) and wait for the result: success, or the errors and warnings as path:line:col."
+    )]
+    async fn build(&self, Parameters(args): Parameters<BuildArgs>) -> ToolResult {
+        let client = match self.connect().await {
+            Ok(client) => client,
+            Err(e) => return failed(e),
+        };
+        let result = self.build_with(&client, args).await;
+        client.close().await;
+        result
+    }
+
+    #[tool(
+        description = "Build the app for an iOS simulator on the paired Mac, install it and \
+launch it. Returns once the app is running (with its first output) or the build failed \
+(with the errors). The app keeps running until `stop` or the next `run`."
+    )]
+    async fn run(&self, Parameters(args): Parameters<RunArgs>) -> ToolResult {
+        let client = match self.connect().await {
+            Ok(client) => client,
+            Err(e) => return failed(e),
+        };
+        let result = self.run_with(&client, args).await;
+        client.close().await;
+        result
+    }
+
+    #[tool(
+        description = "A PNG of an iOS simulator's screen on the paired Mac: by default, \
+the simulator the newest `run` used."
+    )]
+    async fn screenshot(&self, Parameters(args): Parameters<ScreenshotArgs>) -> ToolResult {
+        let client = match self.connect().await {
+            Ok(client) => client,
+            Err(e) => return failed(e),
+        };
+        // Left out: the simulator of the newest run, which is what an agent
+        // that just called `run` wants to see.
+        let simulator = match args.simulator {
+            Some(simulator) => Some(simulator),
+            None => client.call::<JobList>(()).await.ok().and_then(|jobs| {
+                jobs.into_iter()
+                    .filter(|job| args.node.as_ref().is_none_or(|node| *node == job.node))
+                    .find_map(|job| job.simulator.map(|s| s.udid))
+            }),
+        };
+        let shot = client
+            .call::<SimScreenshot>(SimParams {
+                node: args.node,
+                simulator,
+            })
+            .await;
+        client.close().await;
+        match shot {
+            Ok(shot) => Ok(CallToolResult::success(vec![
+                ContentBlock::text(format!(
+                    "{} ({})",
+                    shot.simulator.name, shot.simulator.runtime
+                )),
+                ContentBlock::image(shot.png, "image/png"),
+            ])),
+            Err(e) => failed(e.to_string()),
+        }
+    }
+
+    #[tool(description = "The iOS simulators on the paired Mac, and which are booted.")]
+    async fn simulators(&self, Parameters(args): Parameters<NodeArgs>) -> ToolResult {
+        let client = match self.connect().await {
+            Ok(client) => client,
+            Err(e) => return failed(e),
+        };
+        let list = client.call::<SimList>(NodeParams { node: args.node }).await;
+        client.close().await;
+        match list {
+            Ok(list) if list.is_empty() => text(
+                "No iOS simulators. Install the iOS platform on the Mac: Xcode › Settings › \
+Components, or `xcodebuild -downloadPlatform iOS`.",
+            ),
+            Ok(list) => text(format_simulators(&list)),
+            Err(e) => failed(e.to_string()),
+        }
+    }
+
+    #[tool(
+        description = "The log of a build or run: build output, then the app's output \
+for a run. Default: the newest job, last 100 lines."
+    )]
+    async fn logs(&self, Parameters(args): Parameters<LogsArgs>) -> ToolResult {
+        let client = match self.connect().await {
+            Ok(client) => client,
+            Err(e) => return failed(e),
+        };
+        let result = logs_with(&client, &self.cwd, args).await;
+        client.close().await;
+        result
+    }
+
+    #[tool(description = "Stop a running app (a `run`), or cancel a build.")]
+    async fn stop(&self, Parameters(args): Parameters<StopArgs>) -> ToolResult {
+        let client = match self.connect().await {
+            Ok(client) => client,
+            Err(e) => return failed(e),
+        };
+        let result = stop_with(&client, args).await;
+        client.close().await;
+        result
+    }
+}
+
+#[tool_handler(router = self.tool_router)]
+impl ServerHandler for RigMcp {
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+            .with_server_info(Implementation::new("rig", env!("CARGO_PKG_VERSION")))
+            .with_instructions(INSTRUCTIONS)
+    }
+}
+
+impl RigMcp {
+    async fn connect(&self) -> Result<Client, String> {
+        match Client::connect(&self.url, &self.token).await {
+            Ok(client) => Ok(client),
+            Err(e) if e.is_connection_refused() => Err(format!(
+                "rigd is not running ({}); start it with `rigd`",
+                self.url
+            )),
+            Err(ClientError::Rpc(e)) => Err(format!("rigd refused the local token: {e}")),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
+    fn project(&self, path: Option<String>) -> String {
+        let path = match path {
+            Some(path) => self.cwd.join(path),
+            None => self.cwd.clone(),
+        };
+        std::path::absolute(&path)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    async fn build_with(&self, client: &Client, args: BuildArgs) -> ToolResult {
+        let Some(mut notes) = client.take_notifications() else {
+            return failed("notifications already taken");
+        };
+        let job = client
+            .call::<BuildStart>(BuildStartParams {
+                path: self.project(args.path),
+                node: args.node,
+                build: BuildOptions {
+                    scheme: args.scheme,
+                    configuration: args.configuration,
+                    ..BuildOptions::default()
+                },
+            })
+            .await;
+        let job = match job {
+            Ok(job) => job,
+            Err(e) => return failed(e.to_string()),
+        };
+        let seen = match watch(&mut notes, &job.id, false).await {
+            Ok(seen) => seen,
+            Err(e) => return failed(format!("{e} (job {})", job.id)),
+        };
+        let done = seen.done.as_ref().expect("watch waits for job.done");
+        let mut out = format!(
+            "{} on {} (job {}): {}",
+            job.title,
+            job.node,
+            job.id,
+            summary("Build", done)
+        );
+        push_diagnostics(&mut out, &seen.diagnostics, &self.cwd);
+        if done.status == JobStatus::Failed && seen.diagnostics.is_empty() {
+            push_tail(&mut out, "The end of the log", &seen.log, LOG_TAIL);
+        }
+        text(out)
+    }
+
+    async fn run_with(&self, client: &Client, args: RunArgs) -> ToolResult {
+        let Some(mut notes) = client.take_notifications() else {
+            return failed("notifications already taken");
+        };
+        let job = client
+            .call::<RunStart>(RunStartParams {
+                path: self.project(args.path),
+                node: args.node,
+                simulator: args.simulator,
+                build: BuildOptions {
+                    scheme: args.scheme,
+                    configuration: args.configuration,
+                    ..BuildOptions::default()
+                },
+            })
+            .await;
+        let job = match job {
+            Ok(job) => job,
+            Err(e) => return failed(e.to_string()),
+        };
+        let seen = match watch(&mut notes, &job.id, true).await {
+            Ok(seen) => seen,
+            Err(e) => return failed(format!("{e} (job {})", job.id)),
+        };
+        let on = job
+            .simulator
+            .as_ref()
+            .map(|s| format!("{} ({})", s.name, s.runtime))
+            .unwrap_or_else(|| job.node.clone());
+        let output = seen.app_output();
+        let mut out = match (&seen.done, seen.launched) {
+            (None, _) => format!(
+                "{} is running on {on} (job {}).",
+                job.title.split(" on ").next().unwrap_or(&job.title),
+                job.id
+            ),
+            (Some(done), true) => format!(
+                "The app started on {on} and has stopped (job {}): {}",
+                job.id,
+                summary("Run", done)
+            ),
+            (Some(done), false) => format!(
+                "{} on {on} (job {}): {}",
+                job.title,
+                job.id,
+                summary("Run", done)
+            ),
+        };
+        push_diagnostics(&mut out, &seen.diagnostics, &self.cwd);
+        if seen.launched {
+            if output.trim().is_empty() {
+                out.push_str("\nNo output from the app yet.");
+            } else {
+                push_tail(&mut out, "The app's output so far", &output, LOG_TAIL);
+            }
+            if seen.done.is_none() {
+                out.push_str(&format!(
+                    "\n`screenshot` shows its screen, `logs` (job {}) its later output, \
+`stop` ends it.",
+                    job.id
+                ));
+            }
+        } else if seen.diagnostics.is_empty() {
+            push_tail(&mut out, "The end of the log", &seen.log, LOG_TAIL);
+        }
+        text(out)
+    }
+}
+
+async fn logs_with(client: &Client, cwd: &Path, args: LogsArgs) -> ToolResult {
+    let id = match args.job {
+        Some(id) => id,
+        None => match client.call::<JobList>(()).await {
+            Ok(jobs) => match jobs.into_iter().next() {
+                Some(job) => job.id,
+                None => return failed("No builds or runs yet."),
+            },
+            Err(e) => return failed(e.to_string()),
+        },
+    };
+    let detail = match client.call::<JobGet>(JobIdParams { job_id: id }).await {
+        Ok(detail) => detail,
+        Err(e) => return failed(e.to_string()),
+    };
+    let mut out = format!(
+        "Job {} ({}: {}) {}",
+        detail.info.id,
+        detail.info.kind,
+        detail.info.title,
+        state(&detail.info)
+    );
+    push_diagnostics(&mut out, &detail.diagnostics, cwd);
+    let lines = args.lines.unwrap_or(LOGS_DEFAULT).max(1);
+    push_tail(&mut out, "Log", &detail.log, lines);
+    text(out)
+}
+
+async fn stop_with(client: &Client, args: StopArgs) -> ToolResult {
+    let jobs = match client.call::<JobList>(()).await {
+        Ok(jobs) => jobs,
+        Err(e) => return failed(e.to_string()),
+    };
+    let job = match args.job {
+        Some(id) => match jobs.into_iter().find(|job| job.id == id) {
+            Some(job) => job,
+            None => return failed(format!("No job {id}.")),
+        },
+        None => match jobs.into_iter().find(|job| !job.status.is_finished()) {
+            Some(job) => job,
+            None => return failed("No build or run is going."),
+        },
+    };
+    if job.status.is_finished() {
+        return failed(format!("Job {} has already ended.", job.id));
+    }
+    let params = JobIdParams {
+        job_id: job.id.clone(),
+    };
+    let (call, what) = if job.kind == "run" {
+        (client.call::<RunStop>(params).await, "Stopping run")
+    } else {
+        (client.call::<BuildCancel>(params).await, "Cancelling build")
+    };
+    match call {
+        Ok(()) => text(format!("{what} {} ({}).", job.id, job.title)),
+        Err(e) => failed(e.to_string()),
+    }
+}
+
+/// What a job said while it was watched.
+#[derive(Debug, Default)]
+struct Seen {
+    log: String,
+    diagnostics: Vec<Diagnostic>,
+    /// `None` when watching stopped once the app was running.
+    done: Option<JobDoneParams>,
+    /// The launch mark was in the log.
+    launched: bool,
+}
+
+impl Seen {
+    /// The log after the launch mark.
+    fn app_output(&self) -> String {
+        match self.log.find(LAUNCH_MARK) {
+            Some(at) => self.log[at..]
+                .split_once('\n')
+                .map(|(_, rest)| rest.to_owned())
+                .unwrap_or_default(),
+            None => String::new(),
+        }
+    }
+}
+
+/// Collects a job's notifications until `job.done`; with `until_running`,
+/// stops [`FIRST_OUTPUT`] after the app was launched.
+async fn watch(
+    notes: &mut UnboundedReceiver<Notification>,
+    id: &str,
+    until_running: bool,
+) -> Result<Seen, String> {
+    let mut seen = Seen::default();
+    let settle = tokio::time::sleep(Duration::MAX);
+    tokio::pin!(settle);
+    loop {
+        tokio::select! {
+            note = notes.recv() => {
+                let Some(note) = note else {
+                    return Err("rigd closed the connection".into());
+                };
+                if note.params.get("job_id").and_then(|v| v.as_str()) != Some(id) {
+                    continue;
+                }
+                match note.method.as_str() {
+                    JobLog::NAME => {
+                        let Ok(p) = serde_json::from_value::<<JobLog as NotificationMethod>::Params>(note.params) else { continue };
+                        seen.log.push_str(&p.text);
+                        if until_running && !seen.launched && p.text.lines().any(|l| l.starts_with(LAUNCH_MARK)) {
+                            seen.launched = true;
+                            settle.as_mut().reset(tokio::time::Instant::now() + FIRST_OUTPUT);
+                        }
+                    }
+                    JobDiagnostic::NAME => {
+                        if let Ok(p) = serde_json::from_value::<<JobDiagnostic as NotificationMethod>::Params>(note.params) {
+                            seen.diagnostics.push(p.diagnostic);
+                        }
+                    }
+                    JobDone::NAME => {
+                        seen.done = serde_json::from_value::<<JobDone as NotificationMethod>::Params>(note.params).ok();
+                        if seen.done.is_some() {
+                            return Ok(seen);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            _ = &mut settle => return Ok(seen),
+        }
+    }
+}
+
+/// `Build failed in 3.2 s (1 error, 0 warnings)`, plus why when no
+/// diagnostic says.
+fn summary(what: &str, done: &JobDoneParams) -> String {
+    let outcome = match (what, done.status) {
+        ("Run", JobStatus::Succeeded) => "the app exited",
+        ("Run", JobStatus::Cancelled) => "stopped",
+        (_, JobStatus::Succeeded) => "succeeded",
+        (_, JobStatus::Failed) => "failed",
+        (_, JobStatus::Cancelled) => "cancelled",
+        (_, JobStatus::Running) => "running",
+    };
+    let mut line = format!(
+        "{what} {outcome} after {:.1} s ({}, {}).",
+        done.duration_ms as f64 / 1000.0,
+        count(done.errors, "error"),
+        count(done.warnings, "warning"),
+    );
+    if let Some(error) = &done.error {
+        line.push_str(&format!(" {error}"));
+    }
+    line
+}
+
+fn state(job: &JobInfo) -> &'static str {
+    match job.status {
+        JobStatus::Running => "is running.",
+        JobStatus::Succeeded if job.kind == "run" => "ended: the app exited.",
+        JobStatus::Succeeded => "succeeded.",
+        JobStatus::Failed => "failed.",
+        JobStatus::Cancelled if job.kind == "run" => "was stopped.",
+        JobStatus::Cancelled => "was cancelled.",
+    }
+}
+
+fn push_diagnostics(out: &mut String, diagnostics: &[Diagnostic], cwd: &Path) {
+    for d in diagnostics {
+        out.push('\n');
+        out.push_str(&format_diagnostic(d, Some(cwd)));
+    }
+}
+
+/// Appends the last `lines` lines of `log` under `title`.
+fn push_tail(out: &mut String, title: &str, log: &str, lines: usize) {
+    let all: Vec<&str> = log.lines().collect();
+    let skip = all.len().saturating_sub(lines);
+    if skip > 0 {
+        out.push_str(&format!("\n{title} (last {lines} of {} lines):", all.len()));
+    } else {
+        out.push_str(&format!("\n{title}:"));
+    }
+    for line in &all[skip..] {
+        out.push('\n');
+        out.push_str(line);
+    }
+}
+
+fn format_simulators(list: &[Simulator]) -> String {
+    list.iter()
+        .map(|s| {
+            let booted = if s.is_booted() { ", booted" } else { "" };
+            format!("{} ({}{booted}) {}", s.name, s.runtime, s.udid)
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn app_output_follows_the_launch_mark() {
+        let seen = Seen {
+            log: format!("Compiling\n{LAUNCH_MARK}dev.rig.App\nstarted\ntapped 1\n"),
+            ..Seen::default()
+        };
+        assert_eq!(seen.app_output(), "started\ntapped 1\n");
+        assert_eq!(Seen::default().app_output(), "");
+    }
+
+    #[test]
+    fn tails_keep_the_end() {
+        let mut out = String::new();
+        push_tail(&mut out, "Log", "a\nb\nc\n", 2);
+        assert_eq!(out, "\nLog (last 2 of 3 lines):\nb\nc");
+        let mut out = String::new();
+        push_tail(&mut out, "Log", "a\n", 5);
+        assert_eq!(out, "\nLog:\na");
+    }
+
+    #[test]
+    fn summaries_read_plainly() {
+        let done = JobDoneParams {
+            job_id: "1".into(),
+            status: JobStatus::Failed,
+            duration_ms: 3200,
+            errors: 1,
+            warnings: 0,
+            error: None,
+        };
+        assert_eq!(
+            summary("Build", &done),
+            "Build failed after 3.2 s (1 error, 0 warnings)."
+        );
+        let stopped = JobDoneParams {
+            status: JobStatus::Cancelled,
+            ..done
+        };
+        assert_eq!(
+            summary("Run", &stopped),
+            "Run stopped after 3.2 s (1 error, 0 warnings)."
+        );
+    }
+}

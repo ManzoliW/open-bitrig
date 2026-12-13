@@ -1,7 +1,6 @@
 //! `rig`: command-line client for the local `rigd`.
 //!
 //! Every action in the desktop app is also available here (PRD FR11).
-//! Commands that are not built yet say which milestone implements them.
 
 use std::path::PathBuf;
 
@@ -255,25 +254,6 @@ enum AgentCommand {
     },
 }
 
-impl Command {
-    /// The build-plan milestone that implements this command.
-    fn milestone(&self) -> &'static str {
-        match self {
-            Command::Status => "M1",
-            Command::Agent(_) => "M2",
-            Command::Project(_) | Command::Ui { .. } => "M3",
-            Command::Pair | Command::Node(_) | Command::Sync { .. } => "M4",
-            Command::Build(_) => "M5",
-            Command::Run(_)
-            | Command::Shot { .. }
-            | Command::Sim(_)
-            | Command::Stop { .. }
-            | Command::Logs { .. } => "M6",
-            Command::Mcp => "M7",
-        }
-    }
-}
-
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
@@ -399,10 +379,18 @@ async fn main() -> anyhow::Result<()> {
             client.close().await;
             result
         }
-        other => bail!(
-            "this command is not implemented yet (milestone {})",
-            other.milestone()
-        ),
+        Command::Mcp => {
+            let home = config::rig_home()?;
+            let token = auth::read_local_token(&home).with_context(|| {
+                format!(
+                    "no local token in {}; start `rigd` once to create it",
+                    home.display()
+                )
+            })?;
+            let cwd = std::env::current_dir().context("cannot read the working folder")?;
+            let server = rig_mcp::RigMcp::new(local_url(config.daemon.port), token, cwd);
+            rig_mcp::serve_stdio(server).await
+        }
     }
 }
 

@@ -32,6 +32,8 @@ tracing.workspace = true
 zstd.workspace = true
 
 [dev-dependencies]
+rig-mcp.workspace = true
+rmcp = { version = "3.13", default-features = false, features = ["client", "transport-async-rw"] }
 base64.workspace = true
 tempfile.workspace = true
 tokio-tungstenite.workspace = true

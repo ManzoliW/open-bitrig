@@ -1053,6 +1053,11 @@ impl Method for RunStart {
     type Result = JobInfo;
 }
 
+/// A run's log line that starts with this comes just before the app is
+/// launched (the rest of the line is its bundle id): the build and install
+/// are done, and the app's own output follows.
+pub const LAUNCH_MARK: &str = "rig: launching ";
+
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct RunStartParams {

@@ -13,6 +13,7 @@ rig-proto = { path = "crates/rig-proto" }
 rig-core = { path = "crates/rig-core" }
 rig-agent = { path = "crates/rig-agent" }
 rig-apple = { path = "crates/rig-apple" }
+rig-mcp = { path = "crates/rig-mcp" }
 
 anyhow = "1"
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "ws"] }

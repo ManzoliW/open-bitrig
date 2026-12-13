@@ -8,14 +8,11 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use rig_core::client::Client;
 use rig_proto::methods::{
-    BuildCancel, BuildOptions, JobGet, JobIdParams, JobList, JobStatus, NodeParams, RunStart,
-    RunStartParams, RunStop, SimBoot, SimList, SimParams, SimScreenshot, Simulator,
+    BuildCancel, BuildOptions, JobGet, JobIdParams, JobList, JobStatus, LAUNCH_MARK, NodeParams,
+    RunStart, RunStartParams, RunStop, SimBoot, SimList, SimParams, SimScreenshot, Simulator,
 };
 
 use crate::build::{follow, report};
-
-/// The log line a node writes just before launching the app.
-const LAUNCHING: &str = "rig: launching ";
 
 pub struct RunOptions {
     pub node: Option<String>,
@@ -40,7 +37,7 @@ pub async fn run(client: &Client, path: &Path, options: RunOptions) -> anyhow::R
         })
         .await?;
     eprintln!("Running {} on {} (job {})", job.title, job.node, job.id);
-    let detach_at = options.detach.then_some(LAUNCHING);
+    let detach_at = options.detach.then_some(LAUNCH_MARK);
     let followed = follow(client, &mut notes, &job, detach_at).await?;
     let Some(done) = followed.done else {
         eprintln!(

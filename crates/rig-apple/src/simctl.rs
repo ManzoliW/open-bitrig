@@ -135,7 +135,7 @@ pub async fn launch(
             error: None,
         },
     };
-    let _ = log.send(format!("rig: launching {bundle}"));
+    let _ = log.send(format!("{}{bundle}", rig_proto::methods::LAUNCH_MARK));
 
     // A PTY, so the app's output is line-buffered rather than held back.
     let mut command = simctl();
