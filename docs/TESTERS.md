@@ -26,7 +26,8 @@ them in `~/.cargo/bin` (on Windows `%USERPROFILE%\.cargo\bin`) and add it
 to your `PATH`.
 
 **Upgrading from an earlier rc:** stop `rigd` first (Ctrl-C in its
-terminal), then run both installers again. Your pairing and `~/.rig` are
+terminal), then run both installers again, and the desktop app's
+installer if you use it (it closes the running app by itself). Your pairing and `~/.rig` are
 kept. On Windows a running `rigd.exe` cannot be replaced, and the `rigd`
 installer fails while the `rig` one succeeds, leaving two versions.
 
@@ -192,8 +193,8 @@ or `.rigignore` stay on your computer.
 
 ## Known limits of this version
 
-- iOS simulators only: no physical iPhones, and no tapping or typing into
-  the simulator from your computer (planned).
+- Apple: iOS simulators only (no physical iPhones), and no tapping or
+  typing into the simulator from your computer (planned).
 - The live screen is screenshots, a few frames a second (a real video
   stream is planned).
 - Older Macs (for example a 2012 MacBook Pro on a patched macOS) run the
