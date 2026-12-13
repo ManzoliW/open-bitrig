@@ -14,6 +14,7 @@ rig-proto = { path = "crates/rig-proto" }
 rig-core = { path = "crates/rig-core" }
 rig-agent = { path = "crates/rig-agent" }
 rig-apple = { path = "crates/rig-apple" }
+rig-android = { path = "crates/rig-android" }
 rig-mcp = { path = "crates/rig-mcp" }
 
 anyhow = "1"
