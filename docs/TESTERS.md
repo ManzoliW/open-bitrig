@@ -33,25 +33,25 @@ installer fails while the `rig` one succeeds, leaving two versions.
 **macOS or Linux:**
 
 ```sh
-curl -LsSf https://github.com/ManzoliW/open-bitrig/releases/download/v0.1.0-rc.2/rigd-installer.sh | sh
-curl -LsSf https://github.com/ManzoliW/open-bitrig/releases/download/v0.1.0-rc.2/rig-cli-installer.sh | sh
+curl -LsSf https://github.com/ManzoliW/open-bitrig/releases/download/v0.1.0-rc.3/rigd-installer.sh | sh
+curl -LsSf https://github.com/ManzoliW/open-bitrig/releases/download/v0.1.0-rc.3/rig-cli-installer.sh | sh
 ```
 
 **Windows (PowerShell):**
 
 ```powershell
-irm https://github.com/ManzoliW/open-bitrig/releases/download/v0.1.0-rc.2/rigd-installer.ps1 | iex
-irm https://github.com/ManzoliW/open-bitrig/releases/download/v0.1.0-rc.2/rig-cli-installer.ps1 | iex
+irm https://github.com/ManzoliW/open-bitrig/releases/download/v0.1.0-rc.3/rigd-installer.ps1 | iex
+irm https://github.com/ManzoliW/open-bitrig/releases/download/v0.1.0-rc.3/rig-cli-installer.ps1 | iex
 ```
 
 Open a new terminal and check with `rig --version` and `rigd --version`
-(both say `0.1.0-rc.2`). Terminals and editors that were already open do
+(both say `0.1.0-rc.3`). Terminals and editors that were already open do
 not see `rig` until you restart them.
 
 <details>
 <summary>Without the installers: the archives by hand</summary>
 
-The [release page](https://github.com/ManzoliW/open-bitrig/releases/tag/v0.1.0-rc.2)
+The [release page](https://github.com/ManzoliW/open-bitrig/releases/tag/v0.1.0-rc.3)
 has an archive per program and machine:
 
 | Machine | `rig` and `rigd` archives |
