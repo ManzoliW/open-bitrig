@@ -257,9 +257,15 @@ mod tests {
         .await;
         assert!(started.is_ok(), "no output from the app:\n{seen}");
 
-        let jpeg = xcode.screenshot(&chosen.udid, ImageType::Jpeg).await.unwrap();
+        let jpeg = xcode
+            .screenshot(&chosen.udid, ImageType::Jpeg)
+            .await
+            .unwrap();
         assert_eq!(&jpeg[..2], [0xFF, 0xD8], "not a JPEG");
-        let png = xcode.screenshot(&chosen.udid, ImageType::Png).await.unwrap();
+        let png = xcode
+            .screenshot(&chosen.udid, ImageType::Png)
+            .await
+            .unwrap();
         assert_eq!(&png[1..4], b"PNG");
 
         stop.send(()).unwrap();
