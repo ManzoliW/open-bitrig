@@ -145,10 +145,11 @@ afterwards.
 rig can also build an Android app and run it on an emulator on **your own
 computer** (no Mac needed). You need the Android SDK with an emulator
 system image (Android Studio's SDK Manager) and a JDK 17 or newer; rig uses
-yours and never ships them. Gradle must find the JDK: set `JAVA_HOME`, or
-have `java` on your `PATH`. `rigd` passes its environment to Gradle, so
-start `rigd` from a terminal opened after installing the JDK. Then, from
-the clone:
+yours and never ships them. Gradle must find the JDK: set `JAVA_HOME`,
+have `java` on your `PATH`, or use Android Studio's bundled JDK, which rig
+finds by itself (without one, `rig run` says where it looked). `rigd`
+passes its environment to Gradle, so start `rigd` from a terminal opened
+after installing the JDK. Then, from the clone:
 
 ```sh
 rig sim list                                              # Android emulators are listed too
