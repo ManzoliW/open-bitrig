@@ -74,6 +74,13 @@ jobs:
           npm run typecheck
           npm test
           npm run build
+      - name: rigd with the web UI built in (as releases build it)
+        shell: bash
+        run: |
+          dir="$PWD/app/dist"
+          if command -v cygpath >/dev/null; then dir="$(cygpath -w "$dir")"; fi
+          RIG_EMBED_UI="$dir" cargo build -q -p rigd
+          cargo build -q -p rigd
       - name: Web UI end to end (rigd + Chromium)
         working-directory: app
         run: |

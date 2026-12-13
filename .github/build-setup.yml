@@ -8,4 +8,7 @@
     cd app
     npm ci
     npm run build
-    echo "RIG_EMBED_UI=$PWD/dist" >> "$GITHUB_ENV"
+    dir="$PWD/dist"
+    # Windows bash says /d/a/...; Rust needs D:\a\...
+    if command -v cygpath >/dev/null; then dir="$(cygpath -w "$dir")"; fi
+    echo "RIG_EMBED_UI=$dir" >> "$GITHUB_ENV"
