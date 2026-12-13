@@ -102,3 +102,17 @@ launch, the app's `print` in the log, a JPEG and a PNG, then a stop.
 Tapping and typing into the simulator (PRD: v0.4); a real video stream
 instead of screenshots (v0.4); running macOS apps (`rig run` is iOS
 simulators only; `rig build -d macos` still builds them).
+
+## Found on real hardware (Windows PC + 2012 Mac)
+
+- The UI's content security policy allowed `data:` images but not `blob:`,
+  so the browser blocked every streamed frame. `blob:` is now allowed (rigd and
+  the Tauri app), and `app/e2e/csp.spec.ts` decodes a blob: image under rigd's
+  real policy.
+- `simctl launch` prints `<bundle id>: <pid>` through a pipe, so it arrived
+  after the app stopped; it is left out of the log.
+- The 2012 MacBook Pro (Intel HD 4000 / GT 650M, macOS 15 through a patcher)
+  runs the iOS 26 simulator, but its screen is black, in `simctl io
+  screenshot` too. CI's real run keeps its screenshot as an artifact, to see
+  the app drawn on a current Mac.
+- `rig stop [job]` stops a run or cancels a build without a terminal to Ctrl-C.

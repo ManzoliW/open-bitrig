@@ -122,11 +122,13 @@ rig run examples/HelloRig               # build, install, launch; stream its out
 rig run . -d "iPhone 17" --detach       # pick a simulator; return once it launches
 rig shot -o screen.png                  # PNG of the running simulator
 rig logs -f                             # the newest build or run's log
+rig stop                                # stop the run (or cancel the build)
 ```
 
 `rig run` builds for an iOS simulator while booting it, then installs and
 launches the app. The app's `print` output follows the build log. Ctrl-C
-stops the app; running the project again replaces the earlier run. Left
+or `rig stop` stops the app (a stopped run is not an error: `rig run` exits
+0); running the project again replaces the earlier run. Left
 out, the simulator is a booted iPhone, else the newest iPhone. The Mac needs
 the iOS platform: Xcode › Settings › Components, or
 `xcodebuild -downloadPlatform iOS`.
@@ -134,6 +136,11 @@ the iOS platform: Xcode › Settings › Components, or
 In the app, **Run on a simulator** under a project shows the simulator's
 screen live (a few frames a second, when it changes) beside the log, with
 **Save PNG**.
+
+On Macs too old for current macOS (such as a 2012 MacBook Pro running it
+through a patcher), the iOS 26 simulator can run apps but draws
+its screen black: `xcrun simctl io booted screenshot` shows the same. An
+older iOS runtime may draw.
 
 ## Agents
 

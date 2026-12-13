@@ -33,9 +33,10 @@ pub fn default_dir() -> Option<PathBuf> {
 }
 
 /// Content security policy for UI pages: scripts and styles from rigd only
-/// (xterm.js sets inline styles), sockets to rigd only.
+/// (xterm.js sets inline styles), sockets to rigd only. Images may be blob:
+/// URLs: the simulator screen shows each streamed frame through one.
 const CSP: &str = "default-src 'self'; style-src 'self' 'unsafe-inline'; \
-     img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'";
+     img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'";
 
 const NOT_BUILT: &str = "<!doctype html><meta charset=utf-8><title>rig</title>\
 <p>rigd is running, but the web UI is not built.</p>\

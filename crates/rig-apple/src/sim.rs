@@ -259,6 +259,15 @@ pub fn find_app(products: &Path, scheme: Option<&str>) -> Result<PathBuf, AppleE
         })
 }
 
+/// `simctl launch` prints `<bundle id>: <pid>` on its stdout. That goes
+/// through a pipe, so it arrives when the app stops, after everything else:
+/// it is left out of the app's log.
+pub fn is_launch_line(line: &str, bundle: &str) -> bool {
+    line.strip_prefix(bundle)
+        .and_then(|rest| rest.strip_prefix(": "))
+        .is_some_and(|pid| !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -362,5 +371,19 @@ mod tests {
             find_app(&products, Some("HelloRig")).unwrap(),
             products.join("HelloRig.app")
         );
+    }
+
+    #[test]
+    fn launch_line() {
+        assert!(is_launch_line(
+            "dev.rig.HelloRig: 28859",
+            "dev.rig.HelloRig"
+        ));
+        assert!(!is_launch_line(
+            "dev.rig.HelloRig: started",
+            "dev.rig.HelloRig"
+        ));
+        assert!(!is_launch_line("dev.rig.HelloRig: ", "dev.rig.HelloRig"));
+        assert!(!is_launch_line("HelloRig started", "dev.rig.HelloRig"));
     }
 }

@@ -68,6 +68,11 @@ enum Command {
     /// List or boot the node's iOS simulators.
     #[command(subcommand)]
     Sim(SimCommand),
+    /// Stop a run, or cancel a build.
+    Stop {
+        /// Job id [default: the newest build or run still going].
+        job: Option<String>,
+    },
     /// Print a build's or a run's log.
     Logs {
         /// Job id [default: the newest job].
@@ -259,7 +264,11 @@ impl Command {
             Command::Project(_) | Command::Ui { .. } => "M3",
             Command::Pair | Command::Node(_) | Command::Sync { .. } => "M4",
             Command::Build(_) => "M5",
-            Command::Run(_) | Command::Shot { .. } | Command::Sim(_) | Command::Logs { .. } => "M6",
+            Command::Run(_)
+            | Command::Shot { .. }
+            | Command::Sim(_)
+            | Command::Stop { .. }
+            | Command::Logs { .. } => "M6",
             Command::Mcp => "M7",
         }
     }
@@ -360,6 +369,12 @@ async fn main() -> anyhow::Result<()> {
                     run::sim_boot(&client, node, simulator).await
                 }
             };
+            client.close().await;
+            result
+        }
+        Command::Stop { job } => {
+            let client = connect_local(&config).await?;
+            let result = run::stop(&client, job).await;
             client.close().await;
             result
         }
@@ -540,6 +555,8 @@ mod tests {
             &["rig", "sim", "boot", "iPhone 17"],
             &["rig", "logs", "--follow"],
             &["rig", "logs", "3"],
+            &["rig", "stop"],
+            &["rig", "stop", "3"],
             &["rig", "agent", "new", "--cmd", "claude"],
             &[
                 "rig", "agent", "new", "--cmd", "codex", "-a", "--branch", "x", "--", "--yolo",

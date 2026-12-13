@@ -49,6 +49,15 @@ jobs:
           xcodebuild -version
           xcrun simctl list runtimes
           cargo test -p rig-apple -- --ignored --test-threads=1
+        env:
+          RIG_TEST_SHOTS: ${{ runner.temp }}/shots
+      - name: Keep the simulator screenshot
+        if: runner.os == 'macOS' && always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: simulator-screen
+          path: ${{ runner.temp }}/shots
+          if-no-files-found: ignore
       - name: Smoke test binaries
         run: |
           cargo run -q -p rig-cli -- --help

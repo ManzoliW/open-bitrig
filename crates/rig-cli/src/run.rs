@@ -1,4 +1,4 @@
-//! `rig run`, `rig shot`, `rig sim` and `rig logs`.
+//! `rig run`, `rig stop`, `rig shot`, `rig sim` and `rig logs`.
 
 use std::io::Write;
 use std::path::Path;
@@ -8,8 +8,8 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use rig_core::client::Client;
 use rig_proto::methods::{
-    BuildOptions, JobGet, JobIdParams, JobList, JobStatus, NodeParams, RunStart, RunStartParams,
-    SimBoot, SimList, SimParams, SimScreenshot, Simulator,
+    BuildCancel, BuildOptions, JobGet, JobIdParams, JobList, JobStatus, NodeParams, RunStart,
+    RunStartParams, RunStop, SimBoot, SimList, SimParams, SimScreenshot, Simulator,
 };
 
 use crate::build::{follow, report};
@@ -146,6 +146,36 @@ pub async fn logs(client: &Client, job: Option<String>, follow_it: bool) -> anyh
             "Build"
         };
         report(&followed.diagnostics, &done, what);
+    }
+    Ok(())
+}
+
+/// `rig stop`: stops a run (the app on its simulator) or cancels a build;
+/// by default the newest one still going.
+pub async fn stop(client: &Client, job: Option<String>) -> anyhow::Result<()> {
+    let jobs = client.call::<JobList>(()).await?;
+    let job = match job {
+        Some(id) => jobs
+            .into_iter()
+            .find(|job| job.id == id)
+            .with_context(|| format!("no job {id}; `rig logs` shows the newest"))?,
+        None => jobs
+            .into_iter()
+            .find(|job| !job.status.is_finished())
+            .context("no build or run is going")?,
+    };
+    if job.status.is_finished() {
+        bail!("job {} has already ended", job.id);
+    }
+    let params = JobIdParams {
+        job_id: job.id.clone(),
+    };
+    if job.kind == "run" {
+        client.call::<RunStop>(params).await?;
+        println!("Stopping run {} ({})", job.id, job.title);
+    } else {
+        client.call::<BuildCancel>(params).await?;
+        println!("Cancelling build {} ({})", job.id, job.title);
     }
     Ok(())
 }

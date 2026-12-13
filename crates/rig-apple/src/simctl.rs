@@ -161,6 +161,7 @@ pub async fn launch(
     while exit.is_none() || lines_open {
         tokio::select! {
             line = lines.recv(), if lines_open => match line {
+                Some(line) if crate::sim::is_launch_line(&line, &bundle) => {}
                 Some(line) => { let _ = log.send(line); }
                 None => lines_open = false,
             },
@@ -291,6 +292,12 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(&png[1..4], b"PNG");
+        // CI keeps the screen, to see that the app is drawn (older Macs, such
+        // as a 2012 MacBook Pro, draw the simulator screen black).
+        if let Some(dir) = std::env::var_os("RIG_TEST_SHOTS") {
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(Path::new(&dir).join("hellorig.png"), &png).unwrap();
+        }
 
         stop.send(()).unwrap();
         let outcome = tokio::time::timeout(Duration::from_secs(30), run)
