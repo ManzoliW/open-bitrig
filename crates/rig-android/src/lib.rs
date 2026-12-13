@@ -18,6 +18,12 @@ use std::path::{Path, PathBuf};
 use rig_proto::methods::JobStatus;
 use tokio::sync::{mpsc, oneshot};
 
+mod detach;
+mod parse;
+mod real;
+mod replay;
+mod sdk;
+
 #[derive(Debug, thiserror::Error)]
 pub enum AndroidError {
     /// No SDK found; the message says where rig looked and how to set
@@ -127,21 +133,79 @@ impl Android {
     /// `~/Library/Android/sdk`, `~/Android/Sdk`). `None` when none has
     /// `platform-tools/adb[.exe]`.
     pub fn system() -> Option<Android> {
-        todo!("rig-android: locate the SDK")
+        sdk::find().map(|sdk| Android::Real { sdk })
     }
 
     /// Running devices (`adb devices -l`) plus AVDs that are not running
     /// (`emulator -list-avds`), emulators first, then physical devices.
     pub async fn devices(&self) -> Result<Vec<Device>, AndroidError> {
-        todo!("rig-android: list devices")
+        match self {
+            Android::Real { sdk } => real::Sdk::new(sdk).devices().await,
+            Android::Replay => Ok(replay::devices()),
+        }
     }
 
     /// Pick a device for a run: `wanted` matches an id or a name (exact,
     /// then case-insensitive). Default: a booted emulator, else a booted
     /// physical device, else the first AVD.
     pub fn choose(devices: &[Device], wanted: Option<&str>) -> Result<Device, AndroidError> {
-        let _ = (devices, wanted);
-        todo!("rig-android: choose a device")
+        let list = || {
+            if devices.is_empty() {
+                return "none (start an emulator in Android Studio's Device Manager, or plug in a device with USB debugging on)".to_owned();
+            }
+            devices
+                .iter()
+                .map(|d| format!("{} ({}, {})", d.id, d.name, d.state))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        if let Some(wanted) = wanted {
+            let exact: Vec<&Device> = devices
+                .iter()
+                .filter(|d| d.id == wanted || d.name == wanted)
+                .collect();
+            let matches = if exact.is_empty() {
+                devices
+                    .iter()
+                    .filter(|d| {
+                        d.id.eq_ignore_ascii_case(wanted) || d.name.eq_ignore_ascii_case(wanted)
+                    })
+                    .collect()
+            } else {
+                exact
+            };
+            // An id match wins over other devices sharing a name.
+            if let Some(d) = matches.iter().find(|d| d.id.eq_ignore_ascii_case(wanted)) {
+                return Ok((*d).clone());
+            }
+            return match matches.as_slice() {
+                [one] => Ok((*one).clone()),
+                [] => Err(AndroidError::Choice(format!(
+                    "no Android device \"{wanted}\"; choices: {}",
+                    list()
+                ))),
+                _ => Err(AndroidError::Choice(format!(
+                    "\"{wanted}\" matches more than one device; use an id: {}",
+                    matches
+                        .iter()
+                        .map(|d| format!("{} ({})", d.id, d.name))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ))),
+            };
+        }
+        let pick = |kind: DeviceKind| {
+            devices
+                .iter()
+                .find(|d| d.kind == kind && d.state == "Booted")
+        };
+        pick(DeviceKind::Emulator)
+            .or_else(|| pick(DeviceKind::Physical))
+            .or_else(|| devices.iter().find(|d| d.id.starts_with("avd:")))
+            .cloned()
+            .ok_or_else(|| {
+                AndroidError::Choice(format!("no Android device to run on; choices: {}", list()))
+            })
     }
 
     /// Make sure the device is booted and return it with its adb serial as
@@ -154,8 +218,10 @@ impl Android {
         timeout: std::time::Duration,
         log: mpsc::UnboundedSender<String>,
     ) -> Result<Device, AndroidError> {
-        let _ = (device, timeout, log);
-        todo!("rig-android: boot")
+        match self {
+            Android::Real { sdk } => real::Sdk::new(sdk).boot(device, timeout, log).await,
+            Android::Replay => replay::boot(device, &log),
+        }
     }
 
     /// Build with the project's Gradle wrapper. Every output line goes to
@@ -167,14 +233,18 @@ impl Android {
         log: mpsc::UnboundedSender<String>,
         cancel: oneshot::Receiver<()>,
     ) -> Result<BuildOutcome, AndroidError> {
-        let _ = (request, log, cancel);
-        todo!("rig-android: build")
+        match self {
+            Android::Real { sdk } => real::Sdk::new(sdk).build(request, log, cancel).await,
+            Android::Replay => replay::build(request, log, cancel).await,
+        }
     }
 
     /// The package and launchable activity of an APK.
     pub async fn app_id(&self, apk: &Path) -> Result<AppId, AndroidError> {
-        let _ = apk;
-        todo!("rig-android: aapt2 dump badging")
+        match self {
+            Android::Real { sdk } => real::Sdk::new(sdk).app_id(apk).await,
+            Android::Replay => Ok(replay::app_id()),
+        }
     }
 
     /// `adb install -r`, then launch the app, then follow its logcat.
@@ -184,19 +254,90 @@ impl Android {
         serial: &str,
         apk: &Path,
     ) -> Result<Launched, AndroidError> {
-        let _ = (serial, apk);
-        todo!("rig-android: install and launch")
+        match self {
+            Android::Real { sdk } => real::Sdk::new(sdk).install_and_launch(serial, apk).await,
+            Android::Replay => Ok(replay::install_and_launch(serial)),
+        }
     }
 
     /// `am force-stop <package>`.
     pub async fn stop(&self, serial: &str, package: &str) -> Result<(), AndroidError> {
-        let _ = (serial, package);
-        todo!("rig-android: stop")
+        match self {
+            Android::Real { sdk } => real::Sdk::new(sdk).stop(serial, package).await,
+            Android::Replay => {
+                replay::stop(serial, package);
+                Ok(())
+            }
+        }
     }
 
     /// One PNG of the screen (`adb exec-out screencap -p`).
     pub async fn screenshot(&self, serial: &str) -> Result<Vec<u8>, AndroidError> {
-        let _ = serial;
-        todo!("rig-android: screenshot")
+        match self {
+            Android::Real { sdk } => real::Sdk::new(sdk).screenshot(serial).await,
+            Android::Replay => Ok(replay::SCREEN_PNG.to_vec()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn device(id: &str, name: &str, kind: DeviceKind, state: &str) -> Device {
+        Device {
+            id: id.into(),
+            name: name.into(),
+            runtime: String::new(),
+            kind,
+            state: state.into(),
+        }
+    }
+
+    #[test]
+    fn choose_devices() {
+        let devices = vec![
+            device("avd:Pixel", "Pixel", DeviceKind::Emulator, "Shutdown"),
+            device("emulator-5554", "Phone", DeviceKind::Emulator, "Booting"),
+            device("R58M", "Galaxy S21", DeviceKind::Physical, "Booted"),
+            device("emulator-5556", "Tablet", DeviceKind::Emulator, "Booted"),
+            device("X1", "Pixel 7", DeviceKind::Physical, "Booted"),
+            device("X2", "Pixel 7", DeviceKind::Physical, "Booted"),
+        ];
+        let id = |w: Option<&str>| Android::choose(&devices, w).map(|d| d.id);
+        assert_eq!(id(None).unwrap(), "emulator-5556");
+        assert_eq!(id(Some("R58M")).unwrap(), "R58M");
+        assert_eq!(id(Some("galaxy s21")).unwrap(), "R58M");
+        assert_eq!(id(Some("Pixel")).unwrap(), "avd:Pixel");
+        assert_eq!(id(Some("avd:pixel")).unwrap(), "avd:Pixel");
+        let err = id(Some("Pixel 7")).unwrap_err().to_string();
+        assert!(err.contains("X1") && err.contains("X2"), "{err}");
+        let err = id(Some("nope")).unwrap_err().to_string();
+        assert!(err.contains("emulator-5556 (Tablet, Booted)"), "{err}");
+
+        let physical_only = vec![
+            device("avd:Pixel", "Pixel", DeviceKind::Emulator, "Shutdown"),
+            device("R58M", "Galaxy", DeviceKind::Physical, "Booted"),
+        ];
+        assert_eq!(Android::choose(&physical_only, None).unwrap().id, "R58M");
+        let stopped = vec![device(
+            "avd:Pixel",
+            "Pixel",
+            DeviceKind::Emulator,
+            "Shutdown",
+        )];
+        assert_eq!(Android::choose(&stopped, None).unwrap().id, "avd:Pixel");
+        assert!(matches!(
+            Android::choose(&[], None),
+            Err(AndroidError::Choice(_))
+        ));
+    }
+
+    #[test]
+    fn system_finds_this_machines_sdk_or_none() {
+        // Whatever the machine has, a found SDK has adb.
+        if let Some(Android::Real { sdk }) = Android::system() {
+            assert!(sdk::adb_in(&sdk).is_file());
+        }
     }
 }

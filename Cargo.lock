@@ -1603,7 +1603,10 @@ dependencies = [
 name = "rig-android"
 version = "0.1.0"
 dependencies = [
+ "dirs",
+ "png",
  "rig-proto",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",
