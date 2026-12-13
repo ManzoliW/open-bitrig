@@ -89,11 +89,14 @@ pub(crate) fn find(env: &Env) -> Result<Found, AndroidError> {
 fn studio_places() -> Vec<PathBuf> {
     let mut places: Vec<PathBuf> = Vec::new();
     if cfg!(windows) {
-        for var in ["ProgramFiles", "LOCALAPPDATA"] {
-            if let Some(base) = std::env::var_os(var).map(PathBuf::from) {
-                places.push(base.join("Android").join("Android Studio").join("jbr"));
-                places.push(base.join("Programs").join("Android Studio").join("jbr"));
-            }
+        // The installer's default (all users), then a per-user install
+        // (JetBrains Toolbox and the "just me" option).
+        let var = |name: &str| std::env::var_os(name).map(PathBuf::from);
+        if let Some(base) = var("ProgramFiles") {
+            places.push(base.join("Android").join("Android Studio").join("jbr"));
+        }
+        if let Some(base) = var("LOCALAPPDATA") {
+            places.push(base.join("Programs").join("Android Studio").join("jbr"));
         }
     } else if cfg!(target_os = "macos") {
         let app = Path::new("Android Studio.app")

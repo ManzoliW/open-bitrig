@@ -93,6 +93,33 @@ Gradle's daemon, started by the wrapper, may have the same leak; that is
 not checked yet (it would show as rigd's output pipe staying open after
 rigd exits).
 
+## The JDK, and the console's code page
+
+Gradle needs a JDK, and without one `gradlew.bat` fails with its own
+batch-file messages plus `cmd.exe` errors, which on a non-English Windows
+come in the console's OEM code page (on pt-BR, cp850: `não é reconhecido`
+arrived as `n�o � reconhecido`). So before Gradle, `rig-android` looks for
+a JDK the way the wrapper would, and fails at once with what to do and
+where it looked when there is none:
+
+1. `JAVA_HOME`, which must hold `bin/java[.exe]` (a wrong one is named);
+2. `java` on `PATH`, left to the wrapper: it is not made into a
+   `JAVA_HOME`, since on Windows it can be a launcher shim (Oracle's
+   `javapath`);
+3. Android Studio's bundled JDK (`jbr`), passed to Gradle as `JAVA_HOME`.
+
+It does not check the version: AGP reports a too-old JDK clearly itself.
+
+Child output is still decoded as UTF-8 (lossily), not with the OEM code
+page. On a pt-BR Windows 11 machine, everything that reaches the log once a
+JDK is found is UTF-8 already: Kotlin's errors with non-ASCII names
+(`Unresolved reference 'açãoView'`) arrived intact, and AGP refuses a
+project under a non-ASCII path on Windows before compiling anything. The
+garbled text came only from `cmd.exe`, which the JDK check now keeps out of
+the way. Decoding with `GetOEMCP` would need `windows-sys` and `unsafe` (or
+a code-page table crate), for no case seen in practice; revisit if a log
+shows `�` again.
+
 ## Known rough edges
 
 Seen on the first real runs (Windows 11, `Medium_Phone_API_37.0`, API 37,
