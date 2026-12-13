@@ -28,25 +28,25 @@ to your `PATH`.
 **macOS or Linux:**
 
 ```sh
-curl -LsSf https://github.com/ManzoliW/open-bitrig/releases/download/v0.1.0-rc.1/rigd-installer.sh | sh
-curl -LsSf https://github.com/ManzoliW/open-bitrig/releases/download/v0.1.0-rc.1/rig-cli-installer.sh | sh
+curl -LsSf https://github.com/ManzoliW/open-bitrig/releases/download/v0.1.0-rc.2/rigd-installer.sh | sh
+curl -LsSf https://github.com/ManzoliW/open-bitrig/releases/download/v0.1.0-rc.2/rig-cli-installer.sh | sh
 ```
 
 **Windows (PowerShell):**
 
 ```powershell
-irm https://github.com/ManzoliW/open-bitrig/releases/download/v0.1.0-rc.1/rigd-installer.ps1 | iex
-irm https://github.com/ManzoliW/open-bitrig/releases/download/v0.1.0-rc.1/rig-cli-installer.ps1 | iex
+irm https://github.com/ManzoliW/open-bitrig/releases/download/v0.1.0-rc.2/rigd-installer.ps1 | iex
+irm https://github.com/ManzoliW/open-bitrig/releases/download/v0.1.0-rc.2/rig-cli-installer.ps1 | iex
 ```
 
 Open a new terminal and check with `rig --version` and `rigd --version`
-(both say `0.1.0-rc.1`). Terminals and editors that were already open do
+(both say `0.1.0-rc.2`). Terminals and editors that were already open do
 not see `rig` until you restart them.
 
 <details>
 <summary>Without the installers: the archives by hand</summary>
 
-The [release page](https://github.com/ManzoliW/open-bitrig/releases/tag/v0.1.0-rc.1)
+The [release page](https://github.com/ManzoliW/open-bitrig/releases/tag/v0.1.0-rc.2)
 has an archive per program and machine:
 
 | Machine | `rig` and `rigd` archives |
@@ -135,6 +135,23 @@ Then try a mistake: change `Text("Hello, rig!")` to `Txt("Hello, rig!")` in
 examples/HelloRig` again. The error should point at that line. Undo it
 afterwards.
 
+## Android emulator (optional, new in rc.2)
+
+rig can also build an Android app and run it on an emulator on **your own
+computer** (no Mac needed). You need the Android SDK with an emulator
+system image (Android Studio's SDK Manager) and a JDK 17 or newer; rig uses
+yours and never ships them. Then, from the clone:
+
+```sh
+rig sim list                                              # Android emulators are listed too
+rig run examples/HelloRigAndroid --target android-emu    # boots one, builds, installs, launches
+```
+
+It prints `HelloRig started`; `rig shot` and the web UI work the same way
+(in the UI, choose **Android emulator** as the target). See
+[examples/HelloRigAndroid](../examples/HelloRigAndroid/README.md) for the
+planted error to try.
+
 ## 4. Let an agent do it (optional)
 
 In the project folder, register rig's tools once:
@@ -168,6 +185,11 @@ or `.rigignore` stay on your computer.
   work.
 - `rigd` does not start by itself yet: start it in a terminal.
 - The installers are not code-signed (see step 1).
+- Android: emulators on your own computer only (not on a paired machine,
+  no physical phones). The log includes Android's own lines from the app's
+  process (`HWUI: Davey!`, `Choreographer`). A cold boot can show "System
+  UI isn't responding" over the app; **Wait** clears it. Gradle is slow
+  while the emulator runs beside it (about 1–2 minutes a build).
 
 ## Reporting problems
 
