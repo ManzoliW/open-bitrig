@@ -7,7 +7,7 @@ use rig_proto::methods::{JobStatus, Simulator};
 use tokio::process::Command;
 use tokio::sync::{mpsc, oneshot};
 
-use crate::sim::{find_app, parse_devices, products_dir};
+use crate::sim::{default_device, find_app, parse_devices, products_dir};
 use crate::xcode::{output, read_lines, stop};
 use crate::{AppleError, BuildOutcome, ImageType, LaunchRequest, LogSender};
 
@@ -23,10 +23,28 @@ fn simctl() -> Command {
     command
 }
 
-pub async fn list() -> Result<Vec<Simulator>, AppleError> {
+async fn devices() -> Result<Vec<Simulator>, AppleError> {
     let mut command = simctl();
     command.args(["list", "devices", "available", "-j"]);
     parse_devices(&output(command, "simctl list").await?)
+}
+
+/// The iOS simulators. With an iOS runtime installed but no simulator (a
+/// fresh install where Xcode never opened), first makes one, as Xcode would.
+pub async fn list() -> Result<Vec<Simulator>, AppleError> {
+    let sims = devices().await?;
+    if !sims.is_empty() {
+        return Ok(sims);
+    }
+    let mut command = simctl();
+    command.args(["list", "runtimes", "-j"]);
+    let Some(new) = default_device(&output(command, "simctl list runtimes").await?)? else {
+        return Ok(sims);
+    };
+    let mut create = simctl();
+    create.args(["create", &new.name, &new.device_type, &new.runtime]);
+    output(create, "simctl create").await?;
+    devices().await
 }
 
 pub async fn boot(udid: &str) -> Result<(), AppleError> {

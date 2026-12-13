@@ -27,6 +27,13 @@ Date: 2026-12-13 · Milestone: M6
    M5's: `run.stop` and `build.cancel` are the same thing on the PC, and
    `xcode.cancel` stops either kind of node job.
 
+A fresh install can have the iOS runtime but no simulator at all: Xcode
+makes its default devices the first time it opens, and
+`xcodebuild -downloadPlatform iOS` does not. When the node finds no iOS
+simulator but an iOS runtime, it creates one (`simctl create`): an iPhone 17
+on the newest runtime, else that runtime's first iPhone. Otherwise a PC user
+would hit a dead end that only a terminal on the Mac could fix.
+
 Running a project again stops its earlier run first and waits for it to
 end. That is what "run" means in Xcode, and it keeps two builds out of one
 synced copy.

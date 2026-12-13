@@ -68,6 +68,74 @@ pub fn parse_devices(json: &str) -> Result<Vec<Simulator>, AppleError> {
     Ok(sims)
 }
 
+#[derive(Deserialize)]
+struct Runtimes {
+    runtimes: Vec<Runtime>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Runtime {
+    identifier: String,
+    #[serde(default)]
+    platform: String,
+    #[serde(default)]
+    is_available: bool,
+    #[serde(default)]
+    version: String,
+    #[serde(default)]
+    supported_device_types: Vec<DeviceType>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DeviceType {
+    name: String,
+    identifier: String,
+    #[serde(default)]
+    product_family: String,
+}
+
+/// A simulator to create when there is none.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewDevice {
+    pub name: String,
+    pub device_type: String,
+    pub runtime: String,
+}
+
+/// The device Xcode would make on a fresh install, from `xcrun simctl list
+/// runtimes -j`: an `iPhone 17` (else the first iPhone) on the newest
+/// available iOS runtime.
+pub fn default_device(json: &str) -> Result<Option<NewDevice>, AppleError> {
+    let parsed: Runtimes = serde_json::from_str(json).map_err(|e| AppleError::Parse {
+        tool: "simctl list runtimes",
+        message: e.to_string(),
+    })?;
+    let newest = parsed
+        .runtimes
+        .into_iter()
+        .filter(|r| r.is_available && r.platform == "iOS")
+        .max_by_key(|r| version(&format!("iOS {}", r.version)));
+    let Some(runtime) = newest else {
+        return Ok(None);
+    };
+    let iphones = || {
+        runtime
+            .supported_device_types
+            .iter()
+            .filter(|t| t.product_family == "iPhone")
+    };
+    let chosen = iphones()
+        .find(|t| t.name == "iPhone 17")
+        .or_else(|| iphones().next());
+    Ok(chosen.map(|t| NewDevice {
+        name: t.name.clone(),
+        device_type: t.identifier.clone(),
+        runtime: runtime.identifier.clone(),
+    }))
+}
+
 /// `iOS 26.2` as numbers, for comparing.
 fn version(runtime: &str) -> Vec<u32> {
     runtime
@@ -225,6 +293,23 @@ mod tests {
             Some("iOS 26.2")
         );
         assert!(version("iOS 26.10") > version("iOS 26.2"));
+    }
+
+    #[test]
+    fn default_device_is_an_iphone_17_on_the_newest_runtime() {
+        let text = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/simctl-runtimes.json"),
+        )
+        .unwrap();
+        assert_eq!(
+            default_device(&text).unwrap(),
+            Some(NewDevice {
+                name: "iPhone 17".into(),
+                device_type: "com.apple.CoreSimulator.SimDeviceType.iPhone-17".into(),
+                runtime: "com.apple.CoreSimulator.SimRuntime.iOS-26-3".into(),
+            })
+        );
+        assert_eq!(default_device(r#"{"runtimes": []}"#).unwrap(), None);
     }
 
     #[test]
