@@ -59,12 +59,17 @@ impl Drop for Linked {
     }
 }
 
+/// A node's name and a stream id the PC gave it.
+type StreamKey = (String, u32);
+
 pub struct Nodes {
     home: PathBuf,
     my_name: String,
     nodes: Mutex<BTreeMap<String, Linked>>,
     /// Who waits for a job's notifications from a node, by job id.
     routes: Mutex<HashMap<String, mpsc::UnboundedSender<Notification>>>,
+    /// Who waits for a node's binary frames, by node name and stream id.
+    streams: Mutex<HashMap<StreamKey, mpsc::Sender<Vec<u8>>>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -107,6 +112,7 @@ impl Nodes {
             my_name,
             nodes: Mutex::new(nodes),
             routes: Mutex::default(),
+            streams: Mutex::default(),
         }))
     }
 
@@ -298,6 +304,32 @@ impl Nodes {
         }
     }
 
+    /// Payloads of the frames `node` sends on `stream`, until
+    /// [`Nodes::unroute_stream`]. Frames are dropped while the receiver is
+    /// full.
+    pub fn route_stream(&self, node: &str, stream: u32) -> mpsc::Receiver<Vec<u8>> {
+        let (tx, rx) = mpsc::channel(2);
+        lock(&self.streams).insert((node.to_owned(), stream), tx);
+        rx
+    }
+
+    pub fn unroute_stream(&self, node: &str, stream: u32) {
+        lock(&self.streams).remove(&(node.to_owned(), stream));
+    }
+
+    fn deliver_frame(&self, node: &str, frame: &[u8]) {
+        let Ok((header, payload)) = rig_proto::frame::decode_frame(frame) else {
+            tracing::debug!(node, "ignoring a bad frame");
+            return;
+        };
+        let route = lock(&self.streams)
+            .get(&(node.to_owned(), header.stream_id))
+            .cloned();
+        if let Some(tx) = route {
+            let _ = tx.try_send(payload.to_vec());
+        }
+    }
+
     fn spawn_link(self: &Arc<Self>, name: &str) {
         let weak = Arc::downgrade(self);
         let task_name = name.to_owned();
@@ -342,6 +374,18 @@ async fn link_loop(nodes: Weak<Nodes>, name: String) {
                         while let Some(note) = notes.recv().await {
                             match nodes.upgrade() {
                                 Some(n) => n.deliver(note),
+                                None => return,
+                            }
+                        }
+                    });
+                }
+                if let Some(mut frames) = client.take_frames() {
+                    let nodes = nodes.clone();
+                    let name = name.clone();
+                    tokio::spawn(async move {
+                        while let Some(frame) = frames.recv().await {
+                            match nodes.upgrade() {
+                                Some(n) => n.deliver_frame(&name, &frame),
                                 None => return,
                             }
                         }

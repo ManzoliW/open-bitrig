@@ -1,0 +1,181 @@
+//! The user's own simulators: `xcrun simctl`.
+
+use std::process::Stdio;
+use std::time::Duration;
+
+use rig_proto::methods::{JobStatus, Simulator};
+use tokio::process::Command;
+use tokio::sync::{mpsc, oneshot};
+
+use crate::sim::{find_app, parse_devices, products_dir};
+use crate::xcode::{output, read_lines, stop};
+use crate::{AppleError, BuildOutcome, ImageType, LaunchRequest, LogSender};
+
+/// How long a terminated app gets to go before `simctl launch` is stopped.
+const QUIT_GRACE: Duration = Duration::from_secs(5);
+
+fn simctl() -> Command {
+    let mut command = Command::new("xcrun");
+    command
+        .arg("simctl")
+        .stdin(Stdio::null())
+        .kill_on_drop(true);
+    command
+}
+
+pub async fn list() -> Result<Vec<Simulator>, AppleError> {
+    let mut command = simctl();
+    command.args(["list", "devices", "available", "-j"]);
+    parse_devices(&output(command, "simctl list").await?)
+}
+
+pub async fn boot(udid: &str) -> Result<(), AppleError> {
+    // Boots if needed, then waits for the device to finish booting.
+    let mut command = simctl();
+    command.args(["bootstatus", udid, "-b"]);
+    output(command, "simctl bootstatus").await.map(drop)
+}
+
+pub async fn screenshot(udid: &str, kind: ImageType) -> Result<Vec<u8>, AppleError> {
+    let kind = match kind {
+        ImageType::Png => "--type=png",
+        ImageType::Jpeg => "--type=jpeg",
+    };
+    let out = simctl()
+        .args(["io", udid, "screenshot", kind, "-"])
+        .output()
+        .await
+        .map_err(|source| AppleError::Spawn {
+            tool: "simctl io",
+            source,
+        })?;
+    if !out.status.success() || out.stdout.is_empty() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let message = stderr
+            .lines()
+            .rfind(|l| !l.trim().is_empty())
+            .unwrap_or("no image")
+            .trim()
+            .to_owned();
+        return Err(AppleError::Tool {
+            tool: "simctl io screenshot",
+            message,
+        });
+    }
+    Ok(out.stdout)
+}
+
+async fn bundle_id(app: &std::path::Path) -> Result<String, AppleError> {
+    let mut command = Command::new("plutil");
+    command
+        .args(["-extract", "CFBundleIdentifier", "raw", "-o", "-"])
+        .arg(app.join("Info.plist"))
+        .stdin(Stdio::null());
+    Ok(output(command, "plutil").await?.trim().to_owned())
+}
+
+async fn terminate(udid: &str, bundle: &str) {
+    let mut command = simctl();
+    command.args(["terminate", udid, bundle]);
+    // Fails when the app is not running, which is fine.
+    let _ = output(command, "simctl terminate").await;
+}
+
+pub async fn launch(
+    request: LaunchRequest,
+    log: LogSender,
+    mut cancel: oneshot::Receiver<()>,
+) -> BuildOutcome {
+    let configuration = request.configuration.as_deref().unwrap_or("Debug");
+    let products = products_dir(
+        &request.work.join(crate::xcode::DERIVED_DATA),
+        configuration,
+    );
+    let prepare = async {
+        let app = find_app(&products, request.scheme.as_deref())?;
+        let name = app.file_name().unwrap_or_default().to_string_lossy();
+        let _ = log.send(format!("rig: installing {name}"));
+        let mut install = simctl();
+        install.args(["install", &request.udid]).arg(&app);
+        output(install, "simctl install").await?;
+        bundle_id(&app).await
+    };
+    let bundle = tokio::select! {
+        bundle = prepare => match bundle {
+            Ok(bundle) => bundle,
+            Err(e) => return BuildOutcome::failed(e),
+        },
+        _ = &mut cancel => return BuildOutcome {
+            status: JobStatus::Cancelled,
+            diagnostics: Vec::new(),
+            error: None,
+        },
+    };
+    let _ = log.send(format!("rig: launching {bundle}"));
+
+    // A PTY, so the app's output is line-buffered rather than held back.
+    let mut command = simctl();
+    command
+        .args(["launch", "--console-pty", "--terminate-running-process"])
+        .args([&request.udid, &bundle])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(e) => return BuildOutcome::failed(format!("cannot run simctl launch: {e}")),
+    };
+    let (line_tx, mut lines) = mpsc::unbounded_channel();
+    let readers = [
+        child.stdout.take().map(|s| read_lines(s, line_tx.clone())),
+        child.stderr.take().map(|s| read_lines(s, line_tx.clone())),
+    ];
+    drop(line_tx);
+
+    let mut exit = None;
+    let mut stopped = false;
+    let mut lines_open = true;
+    while exit.is_none() || lines_open {
+        tokio::select! {
+            line = lines.recv(), if lines_open => match line {
+                Some(line) => { let _ = log.send(line); }
+                None => lines_open = false,
+            },
+            status = child.wait(), if exit.is_none() => exit = Some(status),
+            _ = &mut cancel, if !stopped && exit.is_none() => {
+                stopped = true;
+                let _ = log.send("rig: stopping the app".to_owned());
+                terminate(&request.udid, &bundle).await;
+                match tokio::time::timeout(QUIT_GRACE, child.wait()).await {
+                    Ok(status) => exit = Some(status),
+                    Err(_) => {
+                        stop(&mut child).await;
+                        exit = Some(child.wait().await);
+                    }
+                }
+            }
+        }
+    }
+    for reader in readers.into_iter().flatten() {
+        let _ = reader.await;
+    }
+    if stopped {
+        return BuildOutcome {
+            status: JobStatus::Cancelled,
+            diagnostics: Vec::new(),
+            error: None,
+        };
+    }
+    match exit {
+        Some(Ok(status)) if status.success() => {
+            let _ = log.send("rig: the app exited".to_owned());
+            BuildOutcome {
+                status: JobStatus::Succeeded,
+                diagnostics: Vec::new(),
+                error: None,
+            }
+        }
+        Some(Ok(status)) => BuildOutcome::failed(format!("the app ended: simctl launch {status}")),
+        Some(Err(e)) => BuildOutcome::failed(format!("waiting for simctl launch: {e}")),
+        None => unreachable!("the loop runs until the process exits"),
+    }
+}

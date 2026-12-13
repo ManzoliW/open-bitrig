@@ -32,12 +32,15 @@ use rig_proto::methods::{
     AgentInput, AgentInputParams, AgentKill, AgentList, AgentOutput, AgentOutputParams,
     AgentResize, AgentResizeParams, AgentSpawn, AgentSpawnParams, Auth, AuthParams, AuthResult,
     BuildCancel, BuildStart, BuildStartParams, JobGet, JobIdParams, JobList, Method, NodeAdd,
-    NodeAddParams, NodeInfo, NodeInfoMethod, NodeList, NodeListResult, NodeNameParams, NodeRemove,
-    NotificationMethod, PairClaim, PairClaimParams, PairStart, Project, ProjectClose, ProjectList,
-    ProjectOpen, ProjectPathParams, ProjectSchemes, ProjectSchemesParams, SyncBegin,
+    NodeAddParams, NodeInfo, NodeInfoMethod, NodeList, NodeListResult, NodeNameParams, NodeParams,
+    NodeRemove, NotificationMethod, PairClaim, PairClaimParams, PairStart, Project, ProjectClose,
+    ProjectList, ProjectOpen, ProjectPathParams, ProjectSchemes, ProjectSchemesParams, RunStart,
+    RunStartParams, RunStop, SimBoot, SimList, SimParams, SimScreenshot, SimStreamStart,
+    SimStreamStop, SimctlBoot, SimctlList, SimctlRun, SimctlRunParams, SimctlScreenshot,
+    SimctlStreamParams, SimctlStreamStart, SimctlStreamStop, StreamParams, SyncBegin,
     SyncBeginResult, SyncCommit, SyncCommitParams, SyncCommitResult, SyncFilesParams, SyncManifest,
-    SyncManifestResult, SyncRun, SyncRunParams, XcodeBuild, XcodeBuildParams, XcodeCancel,
-    XcodeListMethod, XcodeListParams,
+    SyncManifestResult, SyncRun, SyncRunParams, UdidParams, XcodeBuild, XcodeBuildParams,
+    XcodeCancel, XcodeListMethod, XcodeListParams,
 };
 use rig_proto::rpc::{Message, Notification, Request, Response, RpcError};
 use serde::Serialize;
@@ -53,6 +56,7 @@ pub mod env;
 pub mod jobs;
 pub mod node_server;
 pub mod nodes;
+pub mod sim;
 pub mod sync;
 pub mod ui;
 
@@ -91,6 +95,7 @@ pub struct ServerState {
     // Node side: who builds, and which synced copies are being built.
     xcode: Option<rig_apple::Xcode>,
     node_builds: build::Busy,
+    runs: sim::Runs,
 }
 
 /// Errors from setting up a [`ServerState`].
@@ -125,6 +130,7 @@ impl ServerState {
             jobs: Jobs::default(),
             xcode: rig_apple::Xcode::system(),
             node_builds: build::Busy::default(),
+            runs: sim::Runs::default(),
             name,
             home,
             ui_dir: None,
@@ -275,13 +281,19 @@ impl Origin {
     /// Methods each listener serves. Paired machines get only what a build
     /// node needs; pairing and node management stay local.
     fn allows(self, method: &str) -> bool {
-        const NODE_ONLY: [&str; 6] = [
+        const NODE_ONLY: [&str; 12] = [
             SyncManifest::NAME,
             SyncBegin::NAME,
             SyncCommit::NAME,
             XcodeListMethod::NAME,
             XcodeBuild::NAME,
             XcodeCancel::NAME,
+            SimctlList::NAME,
+            SimctlBoot::NAME,
+            SimctlScreenshot::NAME,
+            SimctlStreamStart::NAME,
+            SimctlStreamStop::NAME,
+            SimctlRun::NAME,
         ];
         match self {
             Origin::Local => !NODE_ONLY.contains(&method),
@@ -312,6 +324,11 @@ struct Connection {
     builds: HashMap<String, tokio::sync::oneshot::Sender<()>>,
     /// Forwards `job.*` notifications to a local client.
     job_events: Option<JoinHandle<()>>,
+    /// Binary frames to send. Bounded: a stream waits, or drops a frame,
+    /// rather than queue images a slow client cannot take.
+    frames: mpsc::Sender<Vec<u8>>,
+    /// Screen streams sending to this client, by stream id.
+    streams: HashMap<u32, JoinHandle<()>>,
 }
 
 impl Connection {
@@ -330,8 +347,23 @@ impl Drop for Connection {
         if let Some(task) = self.job_events.take() {
             task.abort();
         }
+        for (_, task) in self.streams.drain() {
+            task.abort();
+        }
     }
 }
+
+impl Connection {
+    /// A new id for an upload or a stream on this connection.
+    fn new_stream_id(&mut self) -> u32 {
+        let id = self.next_stream;
+        self.next_stream = self.next_stream.wrapping_add(1).max(1);
+        id
+    }
+}
+
+/// Frames waiting for the socket, per connection.
+const FRAME_BACKLOG: usize = 2;
 
 async fn handle_socket(mut socket: WebSocket, state: Arc<ServerState>, origin: Origin) {
     let peer =
@@ -350,9 +382,19 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<ServerState>, origin: O
 
     let (mut sink, mut stream) = socket.split();
     let (out, mut outbox) = mpsc::unbounded_channel::<String>();
+    let (frames, mut frame_box) = mpsc::channel::<Vec<u8>>(FRAME_BACKLOG);
     let writer = tokio::spawn(async move {
-        while let Some(text) = outbox.recv().await {
-            if sink.send(WsMessage::Text(text.into())).await.is_err() {
+        loop {
+            let message = tokio::select! {
+                // Text first: replies and logs matter more than images.
+                biased;
+                text = outbox.recv() => match text {
+                    Some(text) => WsMessage::Text(text.into()),
+                    None => break,
+                },
+                Some(frame) = frame_box.recv() => WsMessage::Binary(frame.into()),
+            };
+            if sink.send(message).await.is_err() {
                 break;
             }
         }
@@ -367,6 +409,8 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<ServerState>, origin: O
         next_stream: 1,
         builds: HashMap::new(),
         job_events: None,
+        frames,
+        streams: HashMap::new(),
     };
     if origin == Origin::Local {
         conn.job_events = Some(forward_job_events(&state, conn.out.clone()));
@@ -589,6 +633,82 @@ async fn dispatch(state: &Arc<ServerState>, conn: &mut Connection, request: Requ
             }
             to_value(())
         }),
+        SimList::NAME => match parse_params::<NodeParams>(&request) {
+            Ok(p) => sim::list(state, p).await.and_then(to_value),
+            Err(e) => Err(e),
+        },
+        SimBoot::NAME => match parse_params::<SimParams>(&request) {
+            Ok(p) => sim::boot(state, p).await.and_then(to_value),
+            Err(e) => Err(e),
+        },
+        SimScreenshot::NAME => match parse_params::<SimParams>(&request) {
+            Ok(p) => sim::screenshot(state, p).await.and_then(to_value),
+            Err(e) => Err(e),
+        },
+        SimStreamStart::NAME => match parse_params::<SimParams>(&request) {
+            Ok(p) => {
+                let id = conn.new_stream_id();
+                match sim::stream_start(state, p, conn.frames.clone(), id).await {
+                    Ok((stream, task)) => {
+                        conn.streams.insert(id, task);
+                        to_value(stream)
+                    }
+                    Err(e) => Err(e),
+                }
+            }
+            Err(e) => Err(e),
+        },
+        SimStreamStop::NAME | SimctlStreamStop::NAME => parse_params::<StreamParams>(&request)
+            .and_then(|p| {
+                if let Some(task) = conn.streams.remove(&p.stream) {
+                    task.abort();
+                }
+                to_value(())
+            }),
+        RunStart::NAME => match parse_params::<RunStartParams>(&request) {
+            Ok(p) => sim::run_start(state, p).await.and_then(to_value),
+            Err(e) => Err(e),
+        },
+        RunStop::NAME => parse_params::<JobIdParams>(&request)
+            .and_then(|p| state.jobs.cancel(&p.job_id))
+            .and_then(to_value),
+        SimctlList::NAME => sim::node_list(state).await.and_then(to_value),
+        SimctlBoot::NAME => match parse_params::<UdidParams>(&request) {
+            Ok(p) => sim::node_boot(state, &p.udid).await.and_then(to_value),
+            Err(e) => Err(e),
+        },
+        SimctlScreenshot::NAME => match parse_params::<UdidParams>(&request) {
+            Ok(p) => sim::node_screenshot(state, &p.udid)
+                .await
+                .and_then(to_value),
+            Err(e) => Err(e),
+        },
+        SimctlStreamStart::NAME => parse_params::<SimctlStreamParams>(&request).and_then(|p| {
+            conn.streams.retain(|_, task| !task.is_finished());
+            if conn.streams.contains_key(&p.stream) {
+                return Err(RpcError::invalid_params(format!(
+                    "stream {} is already running",
+                    p.stream
+                )));
+            }
+            let id = p.stream;
+            let task = sim::node_stream(state, conn.frames.clone(), p)?;
+            conn.streams.insert(id, task);
+            to_value(())
+        }),
+        SimctlRun::NAME => parse_params::<SimctlRunParams>(&request).and_then(|p| {
+            conn.builds.retain(|_, cancel| !cancel.is_closed());
+            if conn.builds.contains_key(&p.job_id) {
+                return Err(RpcError::invalid_params(format!(
+                    "job {} is already running",
+                    p.job_id
+                )));
+            }
+            let id = p.job_id.clone();
+            let cancel = sim::node_run(state, conn.out.clone(), &conn.peer, p)?;
+            conn.builds.insert(id, cancel);
+            to_value(())
+        }),
         other => Err(RpcError::method_not_found(other)),
     };
     match result {
@@ -652,8 +772,7 @@ async fn sync_begin(
     let peer = rig_core::sync::peer_folder(&conn.peer);
     let upload =
         blocking(move || store.begin(&peer, &p.project, p.files).map_err(sync_error)).await?;
-    let stream = conn.next_stream;
-    conn.next_stream = conn.next_stream.wrapping_add(1).max(1);
+    let stream = conn.new_stream_id();
     conn.uploads
         .insert(stream, UploadSlot::Open(Box::new(upload)));
     Ok(SyncBeginResult { stream })

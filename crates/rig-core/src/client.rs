@@ -65,11 +65,16 @@ pub struct Client {
     out: mpsc::UnboundedSender<WsMessage>,
     pending: Pending,
     notifications: Mutex<Option<mpsc::UnboundedReceiver<Notification>>>,
+    frames: Mutex<Option<mpsc::Receiver<Vec<u8>>>>,
     next_id: AtomicI64,
     protocol_version: u32,
     /// Turns `true` when the reader sees the connection end.
     closed: watch::Receiver<bool>,
 }
+
+/// Binary frames held for a slow reader; more are dropped (they are
+/// screen images, and the next one replaces them).
+const FRAME_BACKLOG: usize = 8;
 
 /// The local `rigd`'s URL for a configured port.
 pub fn local_url(port: u16) -> String {
@@ -166,10 +171,15 @@ impl Client {
         let (notify_tx, notify_rx) = mpsc::unbounded_channel();
         let reader_pending = Arc::clone(&pending);
         let (closed_tx, closed) = watch::channel(false);
+        let (frame_tx, frame_rx) = mpsc::channel(FRAME_BACKLOG);
         tokio::spawn(async move {
             while let Some(Ok(message)) = stream.next().await {
                 let text = match message {
                     WsMessage::Text(text) => text,
+                    WsMessage::Binary(bytes) => {
+                        let _ = frame_tx.try_send(bytes.to_vec());
+                        continue;
+                    }
                     WsMessage::Close(_) => break,
                     _ => continue,
                 };
@@ -193,6 +203,7 @@ impl Client {
             out,
             pending,
             notifications: Mutex::new(Some(notify_rx)),
+            frames: Mutex::new(Some(frame_rx)),
             next_id: AtomicI64::new(1),
             protocol_version: 0,
             closed,
@@ -227,6 +238,13 @@ impl Client {
     /// first call: there is one receiver per connection.
     pub fn take_notifications(&self) -> Option<mpsc::UnboundedReceiver<Notification>> {
         lock(&self.notifications).take()
+    }
+
+    /// The binary frames `rigd` sends (header and payload, see
+    /// `rig_proto::frame`). Returns `None` after the first call. Frames
+    /// arriving while this receiver is full are dropped.
+    pub fn take_frames(&self) -> Option<mpsc::Receiver<Vec<u8>>> {
+        lock(&self.frames).take()
     }
 
     /// Calls method `M` and waits for its result.

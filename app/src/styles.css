@@ -389,3 +389,64 @@ input:focus {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+.form-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+/* A run: the simulator's screen beside the log. */
+.run-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+.run-body .build-log {
+  min-width: 0;
+}
+.sim-screen {
+  flex: none;
+  width: 300px;
+  margin: 0;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border-right: 1px solid var(--line);
+  min-height: 0;
+}
+.sim-screen img {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  object-fit: contain;
+  border-radius: 14px;
+  background: #000;
+}
+.sim-empty {
+  flex: 1;
+  display: grid;
+  place-items: center;
+  text-align: center;
+  padding: 12px;
+  border-radius: 14px;
+  background: var(--panel-2);
+  font-size: 12px;
+}
+.sim-screen figcaption {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+}
+@media (max-width: 700px) {
+  .run-body {
+    flex-direction: column;
+  }
+  .sim-screen {
+    width: auto;
+    height: 55%;
+    border-right: none;
+  }
+}

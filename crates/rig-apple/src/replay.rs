@@ -3,12 +3,16 @@
 use std::path::Path;
 use std::time::Duration;
 
-use rig_proto::methods::{JobStatus, XcodeList};
+use rig_proto::methods::{JobStatus, Simulator, XcodeList};
 use tokio::sync::oneshot;
 
 use crate::list::parse_list;
 use crate::results::parse_build_results;
-use crate::{AppleError, BuildOutcome, BuildRequest, Container, LogSender, find_container};
+use crate::sim::parse_devices;
+use crate::{
+    AppleError, BuildOutcome, BuildRequest, Container, ImageType, LaunchRequest, LogSender,
+    find_container,
+};
 
 const ROOT: &str = "@ROOT@";
 
@@ -69,6 +73,62 @@ pub async fn build(
             error: None,
         },
         Err(e) => BuildOutcome::failed(e),
+    }
+}
+
+pub fn simulators(fixture: &Path) -> Result<Vec<Simulator>, AppleError> {
+    parse_devices(&std::fs::read_to_string(fixture.join("sims.json"))?)
+}
+
+fn known(fixture: &Path, udid: &str) -> Result<(), AppleError> {
+    if simulators(fixture)?.iter().any(|s| s.udid == udid) {
+        Ok(())
+    } else {
+        Err(AppleError::Tool {
+            tool: "simctl",
+            message: format!("Invalid device: {udid}"),
+        })
+    }
+}
+
+pub fn boot(fixture: &Path, udid: &str) -> Result<(), AppleError> {
+    known(fixture, udid)
+}
+
+pub fn screenshot(fixture: &Path, udid: &str, kind: ImageType) -> Result<Vec<u8>, AppleError> {
+    known(fixture, udid)?;
+    let name = match kind {
+        ImageType::Png => "screen.png",
+        ImageType::Jpeg => "screen.jpg",
+    };
+    Ok(std::fs::read(fixture.join(name))?)
+}
+
+/// Plays `app.log`, then runs until cancelled, like an app that stays open.
+pub async fn launch(
+    fixture: &Path,
+    line_delay: Duration,
+    request: LaunchRequest,
+    log: LogSender,
+    cancel: oneshot::Receiver<()>,
+) -> BuildOutcome {
+    if let Err(e) = known(fixture, &request.udid) {
+        return BuildOutcome::failed(e);
+    }
+    let lines = match std::fs::read_to_string(fixture.join("app.log")) {
+        Ok(lines) => lines,
+        Err(e) => return BuildOutcome::failed(format!("replay fixture: {e}")),
+    };
+    for line in lines.lines() {
+        tokio::time::sleep(line_delay).await;
+        let _ = log.send(line.to_owned());
+    }
+    // Dropped (not fired) also means stop.
+    let _ = cancel.await;
+    BuildOutcome {
+        status: JobStatus::Cancelled,
+        diagnostics: Vec::new(),
+        error: None,
     }
 }
 

@@ -20,7 +20,7 @@ use crate::{
 const STOP_GRACE: Duration = Duration::from_secs(10);
 
 const RESULT_BUNDLE: &str = "result.xcresult";
-const DERIVED_DATA: &str = "DerivedData";
+pub(crate) const DERIVED_DATA: &str = "DerivedData";
 
 fn xcodebuild(dir: &Path, container: &Container) -> Command {
     let mut command = Command::new("xcodebuild");
@@ -33,7 +33,7 @@ fn xcodebuild(dir: &Path, container: &Container) -> Command {
 }
 
 /// Runs a short command and returns its stdout.
-async fn output(mut command: Command, tool: &'static str) -> Result<String, AppleError> {
+pub(crate) async fn output(mut command: Command, tool: &'static str) -> Result<String, AppleError> {
     let out = command
         .output()
         .await
@@ -237,7 +237,7 @@ pub async fn build(
     }
 }
 
-fn read_lines(
+pub(crate) fn read_lines(
     stream: impl AsyncRead + Unpin + Send + 'static,
     out: mpsc::UnboundedSender<String>,
 ) -> tokio::task::JoinHandle<()> {
@@ -261,7 +261,7 @@ fn read_lines(
 }
 
 /// SIGTERM lets xcodebuild stop its compilers; SIGKILL if it lingers.
-async fn stop(child: &mut tokio::process::Child) {
+pub(crate) async fn stop(child: &mut tokio::process::Child) {
     if let Some(pid) = child.id() {
         let _ = Command::new("kill")
             .args(["-TERM", &pid.to_string()])

@@ -630,7 +630,7 @@ impl JobStatus {
 pub struct JobInfo {
     /// Short id, unique while `rigd` runs, such as `3`.
     pub id: String,
-    /// What the job does: `build`.
+    /// What the job does: `build` or `run`.
     pub kind: String,
     /// The project's folder on this machine.
     pub project: String,
@@ -648,6 +648,10 @@ pub struct JobInfo {
     pub duration_ms: Option<u64>,
     pub errors: u32,
     pub warnings: u32,
+    /// The simulator a `run` job uses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub simulator: Option<Simulator>,
 }
 
 /// How bad a diagnostic is.
@@ -909,13 +913,253 @@ pub struct XcodeBuildParams {
     pub build: BuildOptions,
 }
 
-/// `xcode.cancel` (PC to node): stop a build this connection started.
+/// `xcode.cancel` (PC to node): stop a build or run this connection
+/// started.
 pub struct XcodeCancel;
 
 impl Method for XcodeCancel {
     const NAME: &'static str = "xcode.cancel";
     type Params = JobIdParams;
     type Result = ();
+}
+
+// ------------------------------------------------------- simulators, run
+//
+// On the PC, `sim.*` and `run.*` take an optional node, like `build.start`;
+// rigd passes them on as `simctl.*` over the node link. Screen frames are
+// binary frames (`FrameKind::SimFrame`) tagged with the stream's id, each
+// one a whole JPEG image.
+
+/// An iOS simulator on a node, from `simctl list devices`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct Simulator {
+    pub udid: String,
+    /// Such as `iPhone 17`.
+    pub name: String,
+    /// Such as `iOS 26.2`.
+    pub runtime: String,
+    /// simctl's word for it: `Booted`, `Shutdown`, `Booting`...
+    pub state: String,
+}
+
+impl Simulator {
+    pub fn is_booted(&self) -> bool {
+        self.state == "Booted"
+    }
+}
+
+/// Params naming only a node.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct NodeParams {
+    /// Node name; may be left out when exactly one node is paired.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub node: Option<String>,
+}
+
+/// Params naming a simulator on a node.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SimParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub node: Option<String>,
+    /// A simulator's UDID or name. Default: the one that is booted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub simulator: Option<String>,
+}
+
+/// `sim.list` (local): the node's iOS simulators.
+pub struct SimList;
+
+impl Method for SimList {
+    const NAME: &'static str = "sim.list";
+    type Params = NodeParams;
+    type Result = Vec<Simulator>;
+}
+
+/// `sim.boot` (local): boot a simulator and wait until it is ready.
+pub struct SimBoot;
+
+impl Method for SimBoot {
+    const NAME: &'static str = "sim.boot";
+    type Params = SimParams;
+    type Result = Simulator;
+}
+
+/// `sim.screenshot` (local): one PNG of a simulator's screen.
+pub struct SimScreenshot;
+
+impl Method for SimScreenshot {
+    const NAME: &'static str = "sim.screenshot";
+    type Params = SimParams;
+    type Result = Screenshot;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct Screenshot {
+    pub simulator: Simulator,
+    /// The PNG file, base64.
+    pub png: String,
+}
+
+/// `sim.stream.start` (local): send this connection the simulator's screen
+/// as binary frames, a few a second, until `sim.stream.stop` or the
+/// connection closes. A frame comes only when the screen changed.
+pub struct SimStreamStart;
+
+impl Method for SimStreamStart {
+    const NAME: &'static str = "sim.stream.start";
+    type Params = SimParams;
+    type Result = SimStream;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SimStream {
+    /// The stream id in the frames' headers.
+    pub stream: u32,
+    pub simulator: Simulator,
+}
+
+/// `sim.stream.stop` (local): stop a stream this connection started.
+pub struct SimStreamStop;
+
+impl Method for SimStreamStop {
+    const NAME: &'static str = "sim.stream.stop";
+    type Params = StreamParams;
+    type Result = ();
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct StreamParams {
+    pub stream: u32,
+}
+
+/// `run.start` (local): sync, build for a simulator, install and launch the
+/// app there. Returns the job at once; its log carries the build and then
+/// the app's output. The job ends when the app exits or with `run.stop`.
+/// Starting a project again stops its earlier run first.
+pub struct RunStart;
+
+impl Method for RunStart {
+    const NAME: &'static str = "run.start";
+    type Params = RunStartParams;
+    type Result = JobInfo;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct RunStartParams {
+    /// The folder holding the Xcode project, inside a git repository.
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub node: Option<String>,
+    /// A simulator's UDID or name. Default: a booted iPhone, else the
+    /// newest iPhone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub simulator: Option<String>,
+    /// `destination` is ignored: the simulator decides it.
+    #[serde(flatten)]
+    pub build: BuildOptions,
+}
+
+/// `run.stop` (local): stop a run (or a build): the app is terminated.
+pub struct RunStop;
+
+impl Method for RunStop {
+    const NAME: &'static str = "run.stop";
+    type Params = JobIdParams;
+    type Result = ();
+}
+
+/// `simctl.list` (PC to node).
+pub struct SimctlList;
+
+impl Method for SimctlList {
+    const NAME: &'static str = "simctl.list";
+    type Params = ();
+    type Result = Vec<Simulator>;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct UdidParams {
+    pub udid: String,
+}
+
+/// `simctl.boot` (PC to node): boot and wait until ready.
+pub struct SimctlBoot;
+
+impl Method for SimctlBoot {
+    const NAME: &'static str = "simctl.boot";
+    type Params = UdidParams;
+    type Result = ();
+}
+
+/// `simctl.screenshot` (PC to node): one PNG, base64.
+pub struct SimctlScreenshot;
+
+impl Method for SimctlScreenshot {
+    const NAME: &'static str = "simctl.screenshot";
+    type Params = UdidParams;
+    type Result = String;
+}
+
+/// `simctl.stream.start` (PC to node): frames come back over the link,
+/// tagged with the stream id the PC chose.
+pub struct SimctlStreamStart;
+
+impl Method for SimctlStreamStart {
+    const NAME: &'static str = "simctl.stream.start";
+    type Params = SimctlStreamParams;
+    type Result = ();
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SimctlStreamParams {
+    pub udid: String,
+    pub stream: u32,
+}
+
+/// `simctl.stream.stop` (PC to node).
+pub struct SimctlStreamStop;
+
+impl Method for SimctlStreamStop {
+    const NAME: &'static str = "simctl.stream.stop";
+    type Params = StreamParams;
+    type Result = ();
+}
+
+/// `simctl.run` (PC to node): build in a synced project for simulator
+/// `udid`, then install and launch. Answers once started, then pushes
+/// `job.*` like `xcode.build`; `xcode.cancel` stops it.
+pub struct SimctlRun;
+
+impl Method for SimctlRun {
+    const NAME: &'static str = "simctl.run";
+    type Params = SimctlRunParams;
+    type Result = ();
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SimctlRunParams {
+    pub job_id: String,
+    pub project: String,
+    #[serde(default)]
+    pub dir: String,
+    pub udid: String,
+    #[serde(flatten)]
+    pub build: BuildOptions,
 }
 
 #[cfg(test)]

@@ -4,6 +4,7 @@
 
 import type { Methods, Notifications } from "../proto/methods";
 import type { RpcError } from "../proto/RpcError";
+import { decodeFrame, type Frame } from "./frame";
 
 export class RpcCallError extends Error {
   readonly code: number;
@@ -26,9 +27,11 @@ export class RigClient {
   private pending = new Map<number, Pending>();
   private listeners = new Map<string, Set<Listener>>();
   private closeListeners = new Set<(reason: string) => void>();
+  private frameListeners = new Map<number, (frame: Frame) => void>();
   private closed = false;
 
   private constructor(private socket: WebSocket) {
+    socket.binaryType = "arraybuffer";
     socket.addEventListener("message", (event) => this.receive(event.data));
     socket.addEventListener("close", (event) =>
       this.shutDown(event.reason || `connection closed (${event.code})`),
@@ -92,6 +95,14 @@ export class RigClient {
     return () => set.delete(listener as Listener);
   }
 
+  /** Calls `listener` for each binary frame of `stream`; returns an unsubscribe. */
+  onFrame(stream: number, listener: (frame: Frame) => void): () => void {
+    this.frameListeners.set(stream, listener);
+    return () => {
+      if (this.frameListeners.get(stream) === listener) this.frameListeners.delete(stream);
+    };
+  }
+
   onClose(listener: (reason: string) => void): () => void {
     this.closeListeners.add(listener);
     return () => this.closeListeners.delete(listener);
@@ -103,8 +114,13 @@ export class RigClient {
   }
 
   private receive(data: unknown) {
+    if (data instanceof ArrayBuffer) {
+      const frame = decodeFrame(data);
+      if (frame) this.frameListeners.get(frame.stream)?.(frame);
+      return;
+    }
     if (typeof data !== "string") {
-      return; // Binary frames arrive with builds and simulators (M5, M6).
+      return;
     }
     let message: {
       id?: number | string | null;

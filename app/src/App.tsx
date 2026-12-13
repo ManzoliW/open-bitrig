@@ -212,9 +212,24 @@ function Workspace({ client }: { client: RigClient }) {
       return false;
     }
   };
+  const run = async (path: string, options: BuildChoice) => {
+    try {
+      const job = await client.call("run.start", {
+        path,
+        scheme: options.scheme.trim() || undefined,
+        configuration: options.configuration,
+      });
+      setError(null);
+      openTab(BUILD_TAB + job.id);
+      return true;
+    } catch (e) {
+      report(e);
+      return false;
+    }
+  };
   const cancelBuild = async (id: string) => {
     try {
-      await client.call("build.cancel", { job_id: id });
+      await client.call("run.stop", { job_id: id });
     } catch (e) {
       report(e);
     }
@@ -250,6 +265,7 @@ function Workspace({ client }: { client: RigClient }) {
               onSelect={openTab}
               onSpawn={(cmd, branch, args) => spawn(project.path, cmd, branch, args)}
               onBuild={(folder, options) => build(joinPath(project.path, folder), options)}
+              onRun={(folder, options) => run(joinPath(project.path, folder), options)}
               onClose={() => void closeProject(project.path)}
             />
           ))}
@@ -287,7 +303,7 @@ function Workspace({ client }: { client: RigClient }) {
                   <div key={id} className={`tab ${id === active ? "active" : ""}`}>
                     <button className="tab-label" onClick={() => setActive(id)}>
                       <JobDot job={job} />
-                      {job ? `build · ${job.info.title}` : "build"}
+                      {job ? `${job.info.kind} · ${job.info.title}` : "job"}
                     </button>
                     <button className="tab-action" title="Close this tab" onClick={() => closeTab(id)}>
                       ×
@@ -330,6 +346,7 @@ function Workspace({ client }: { client: RigClient }) {
             return job ? (
               <BuildView
                 key={id}
+                client={client}
                 job={job}
                 visible={id === active}
                 onCancel={() => void cancelBuild(job.info.id)}
@@ -384,6 +401,7 @@ type SectionProps = {
   onSelect: (id: string) => void;
   onSpawn: (cmd: string, branch: string, args: string) => Promise<boolean>;
   onBuild: (folder: string, options: BuildChoice) => Promise<boolean>;
+  onRun: (folder: string, options: BuildChoice) => Promise<boolean>;
   onClose: () => void;
 };
 
@@ -404,6 +422,7 @@ function ProjectSection({
   onSelect,
   onSpawn,
   onBuild,
+  onRun,
   onClose,
 }: SectionProps) {
   const [form, setForm] = useState(false);
@@ -469,7 +488,9 @@ function ProjectSection({
           </button>
         </form>
       )}
-      {buildForm && <BuildForm onBuild={onBuild} onDone={() => setBuildForm(false)} />}
+      {buildForm && (
+        <BuildForm onBuild={onBuild} onRun={onRun} onDone={() => setBuildForm(false)} />
+      )}
       <AgentList agents={agents} active={active} onSelect={onSelect} />
     </section>
   );
@@ -477,9 +498,11 @@ function ProjectSection({
 
 function BuildForm({
   onBuild,
+  onRun,
   onDone,
 }: {
   onBuild: (folder: string, options: BuildChoice) => Promise<boolean>;
+  onRun: (folder: string, options: BuildChoice) => Promise<boolean>;
   onDone: () => void;
 }) {
   const [folder, setFolder] = useState("");
@@ -487,12 +510,15 @@ function BuildForm({
   const [destination, setDestination] = useState("");
   const [configuration, setConfiguration] = useState("Debug");
   const [busy, setBusy] = useState(false);
-  const submit = async (e: FormEvent) => {
-    e.preventDefault();
+  const start = async (action: typeof onBuild) => {
     setBusy(true);
-    const ok = await onBuild(folder, { scheme, destination, configuration });
+    const ok = await action(folder, { scheme, destination, configuration });
     setBusy(false);
     if (ok) onDone();
+  };
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    void start(onBuild);
   };
   return (
     <form className="spawn" onSubmit={(e) => void submit(e)}>
@@ -529,9 +555,19 @@ function BuildForm({
           <option>Release</option>
         </select>
       </label>
-      <button type="submit" disabled={busy}>
-        {busy ? "Starting…" : "Build on the Mac"}
-      </button>
+      <div className="form-actions">
+        <button type="submit" disabled={busy}>
+          {busy ? "Starting…" : "Build on the Mac"}
+        </button>
+        <button
+          type="button"
+          disabled={busy}
+          title="Build for an iOS simulator, install and launch, and show its screen"
+          onClick={() => void start(onRun)}
+        >
+          Run on a simulator
+        </button>
+      </div>
     </form>
   );
 }
@@ -549,7 +585,7 @@ function BuildList({
   return (
     <section className="project">
       <div className="project-head">
-        <span className="project-name">Builds</span>
+        <span className="project-name">Builds and runs</span>
       </div>
       <ul className="agents">
         {jobs.map((job) => (
@@ -562,7 +598,7 @@ function BuildList({
               <JobDot job={job} />
               <span className="agent-branch">{job.info.title}</span>
               <span className="muted small">
-                {statusText(job.info.status)}
+                {statusText(job.info.status, job.info.kind)}
                 {job.info.errors > 0 && ` · ${job.info.errors} ✕`}
               </span>
             </button>
@@ -575,7 +611,7 @@ function BuildList({
 
 function JobDot({ job }: { job?: JobState }) {
   const status = job?.info.status ?? "cancelled";
-  return <span className={`dot job-${status}`} title={statusText(status)} />;
+  return <span className={`dot job-${status}`} title={statusText(status, job?.info.kind)} />;
 }
 
 function AgentList({

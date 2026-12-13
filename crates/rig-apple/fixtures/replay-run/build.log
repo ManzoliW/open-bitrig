@@ -1,0 +1,4 @@
+Command line invocation:
+    /Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild -scheme App build
+CompileSwift normal x86_64 @ROOT@/ios/Sources/App/View.swift
+** BUILD SUCCEEDED **

@@ -1,17 +1,21 @@
-// One build: status, diagnostics as clickable `file:line:col`, live log.
+// One build or run: status, diagnostics as clickable `file:line:col`, live
+// log, and for a run the simulator's screen.
 
 import { useEffect, useRef, useState } from "react";
 import type { Diagnostic } from "./proto/Diagnostic";
 import { diagnosticLocation, type JobState } from "./lib/jobs";
+import type { RigClient } from "./lib/rpc";
+import { SimScreen } from "./SimScreen";
 
 type Props = {
+  client: RigClient;
   job: JobState;
   visible: boolean;
   onCancel: () => void;
   onLoad: () => void;
 };
 
-export function BuildView({ job, visible, onCancel, onLoad }: Props) {
+export function BuildView({ client, job, visible, onCancel, onLoad }: Props) {
   const logRef = useRef<HTMLPreElement>(null);
   const [follow, setFollow] = useState(true);
   const { info } = job;
@@ -32,17 +36,25 @@ export function BuildView({ job, visible, onCancel, onLoad }: Props) {
     if (el) setFollow(el.scrollHeight - el.scrollTop - el.clientHeight < 40);
   };
 
+  const running = info.status === "running";
+  const log = (
+    <pre className="build-log" ref={logRef} onScroll={onScroll}>
+      {job.log || (job.complete ? "" : "Loading the log…")}
+    </pre>
+  );
   return (
     <div className="build-view" style={{ display: visible ? "flex" : "none" }}>
       <header className="build-head">
-        <span className={`badge ${info.status}`}>{statusText(info.status)}</span>
+        <span className={`badge ${info.status}`}>{statusText(info.status, info.kind)}</span>
         <span className="build-title">{info.title}</span>
         <span className="muted small">
           on {info.node}
           {info.duration_ms !== undefined && ` · ${(info.duration_ms / 1000).toFixed(1)} s`}
           {` · ${plural(info.errors, "error")}, ${plural(info.warnings, "warning")}`}
         </span>
-        {info.status === "running" && <button onClick={onCancel}>Cancel</button>}
+        {running && (
+          <button onClick={onCancel}>{info.kind === "run" ? "Stop" : "Cancel"}</button>
+        )}
       </header>
       {job.diagnostics.length > 0 && (
         <ul className="diagnostics">
@@ -51,9 +63,19 @@ export function BuildView({ job, visible, onCancel, onLoad }: Props) {
           ))}
         </ul>
       )}
-      <pre className="build-log" ref={logRef} onScroll={onScroll}>
-        {job.log || (job.complete ? "" : "Loading the log…")}
-      </pre>
+      {info.simulator ? (
+        <div className="run-body">
+          <SimScreen
+            client={client}
+            udid={info.simulator.udid}
+            name={`${info.simulator.name} (${info.simulator.runtime})`}
+            live={running && visible}
+          />
+          {log}
+        </div>
+      ) : (
+        log
+      )}
     </div>
   );
 }
@@ -91,16 +113,16 @@ function DiagnosticRow({ d }: { d: Diagnostic }) {
   );
 }
 
-export function statusText(status: JobState["info"]["status"]): string {
+export function statusText(status: JobState["info"]["status"], kind = "build"): string {
   switch (status) {
     case "running":
-      return "Building";
+      return kind === "run" ? "Running" : "Building";
     case "succeeded":
-      return "Succeeded";
+      return kind === "run" ? "Exited" : "Succeeded";
     case "failed":
       return "Failed";
     case "cancelled":
-      return "Cancelled";
+      return kind === "run" ? "Stopped" : "Cancelled";
   }
 }
 

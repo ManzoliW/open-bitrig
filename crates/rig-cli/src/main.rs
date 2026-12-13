@@ -15,6 +15,7 @@ mod agent;
 mod build;
 mod node;
 mod project;
+mod run;
 
 /// Code on any OS, build Apple apps on a paired Mac.
 #[derive(Debug, Parser)]
@@ -49,17 +50,29 @@ enum Command {
     },
     /// Build a scheme on a build node.
     Build(BuildArgs),
-    /// Build, install and launch the app on a simulator.
-    Run(BuildArgs),
-    /// Save a PNG screenshot of the running simulator.
+    /// Build, install and launch the app on an iOS simulator, and stream
+    /// its output. Ctrl-C stops the app.
+    Run(RunArgs),
+    /// Save a PNG screenshot of a running simulator.
     Shot {
         /// Output file.
         #[arg(short, long, default_value = "shot.png")]
         output: PathBuf,
+        /// Simulator name or UDID [default: the booted one].
+        #[arg(long)]
+        simulator: Option<String>,
+        /// Node [default: the only paired node].
+        #[arg(long)]
+        node: Option<String>,
     },
-    /// Show build or app logs.
+    /// List or boot the node's iOS simulators.
+    #[command(subcommand)]
+    Sim(SimCommand),
+    /// Print a build's or a run's log.
     Logs {
-        /// Keep streaming new lines.
+        /// Job id [default: the newest job].
+        job: Option<String>,
+        /// Keep printing until the job ends.
         #[arg(short, long)]
         follow: bool,
     },
@@ -149,6 +162,47 @@ struct BuildArgs {
     node: Option<String>,
 }
 
+#[derive(Debug, clap::Args)]
+struct RunArgs {
+    /// Folder holding the .xcodeproj or .xcworkspace.
+    #[arg(default_value = ".")]
+    path: PathBuf,
+    /// Scheme to build [default: the only one, or the one named like the
+    /// project].
+    #[arg(short, long)]
+    scheme: Option<String>,
+    /// Build configuration [default: Debug].
+    #[arg(short = 'c', long)]
+    configuration: Option<String>,
+    /// Simulator name or UDID [default: a booted iPhone, else the newest
+    /// iPhone].
+    #[arg(short = 'd', long, visible_alias = "destination")]
+    simulator: Option<String>,
+    /// Node to run on [default: the only paired node].
+    #[arg(long)]
+    node: Option<String>,
+    /// Return once the app is launching and leave it running (for scripts
+    /// and agents).
+    #[arg(long)]
+    detach: bool,
+}
+
+#[derive(Debug, Subcommand)]
+enum SimCommand {
+    /// List the iOS simulators.
+    List {
+        #[arg(long)]
+        node: Option<String>,
+    },
+    /// Boot a simulator and wait until it is ready.
+    Boot {
+        /// Name or UDID [default: the one `rig run` would use].
+        simulator: Option<String>,
+        #[arg(long)]
+        node: Option<String>,
+    },
+}
+
 impl BuildArgs {
     fn options(&self) -> rig_proto::methods::BuildOptions {
         rig_proto::methods::BuildOptions {
@@ -205,7 +259,7 @@ impl Command {
             Command::Project(_) | Command::Ui { .. } => "M3",
             Command::Pair | Command::Node(_) | Command::Sync { .. } => "M4",
             Command::Build(_) => "M5",
-            Command::Run(_) | Command::Shot { .. } | Command::Logs { .. } => "M6",
+            Command::Run(_) | Command::Shot { .. } | Command::Sim(_) | Command::Logs { .. } => "M6",
             Command::Mcp => "M7",
         }
     }
@@ -269,6 +323,49 @@ async fn main() -> anyhow::Result<()> {
         Command::Build(args) => {
             let client = connect_local(&config).await?;
             let result = build::build(&client, &args.path, args.node.clone(), args.options()).await;
+            client.close().await;
+            result
+        }
+        Command::Run(args) => {
+            let client = connect_local(&config).await?;
+            let options = run::RunOptions {
+                node: args.node,
+                simulator: args.simulator,
+                build: rig_proto::methods::BuildOptions {
+                    scheme: args.scheme,
+                    destination: None,
+                    configuration: args.configuration,
+                },
+                detach: args.detach,
+            };
+            let result = run::run(&client, &args.path, options).await;
+            client.close().await;
+            result
+        }
+        Command::Shot {
+            output,
+            simulator,
+            node,
+        } => {
+            let client = connect_local(&config).await?;
+            let result = run::shot(&client, &output, node, simulator).await;
+            client.close().await;
+            result
+        }
+        Command::Sim(command) => {
+            let client = connect_local(&config).await?;
+            let result = match command {
+                SimCommand::List { node } => run::sim_list(&client, node).await,
+                SimCommand::Boot { simulator, node } => {
+                    run::sim_boot(&client, node, simulator).await
+                }
+            };
+            client.close().await;
+            result
+        }
+        Command::Logs { job, follow } => {
+            let client = connect_local(&config).await?;
+            let result = run::logs(&client, job, follow).await;
             client.close().await;
             result
         }
@@ -429,8 +526,13 @@ mod tests {
             ],
             &["rig", "project", "schemes", "examples/HelloRig"],
             &["rig", "run", "-s", "HelloRig", "-d", "iPhone 17"],
+            &["rig", "run", "examples/HelloRig", "--detach", "--simulator", "ABCD-1234"],
             &["rig", "shot", "-o", "out.png"],
+            &["rig", "shot", "--simulator", "iPhone 17", "--node", "mac"],
+            &["rig", "sim", "list"],
+            &["rig", "sim", "boot", "iPhone 17"],
             &["rig", "logs", "--follow"],
+            &["rig", "logs", "3"],
             &["rig", "agent", "new", "--cmd", "claude"],
             &[
                 "rig", "agent", "new", "--cmd", "codex", "-a", "--branch", "x", "--", "--yolo",

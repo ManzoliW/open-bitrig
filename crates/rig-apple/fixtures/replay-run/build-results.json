@@ -1,0 +1,27 @@
+{
+  "actionTitle" : "Build \"HelloRig\"",
+  "analyzerWarningCount" : 0,
+  "analyzerWarnings" : [
+
+  ],
+  "destination" : {
+    "architecture" : "x86_64",
+    "deviceId" : "F57CB65F-42D0-523E-A136-8407AB37742C",
+    "deviceName" : "My Mac",
+    "modelName" : "MacBook Pro",
+    "osBuildNumber" : "24H241",
+    "osVersion" : "15.8.3",
+    "platform" : "macOS"
+  },
+  "endTime" : 1797122706.608,
+  "errorCount" : 0,
+  "errors" : [
+
+  ],
+  "startTime" : 1797122659.024,
+  "status" : "succeeded",
+  "warningCount" : 0,
+  "warnings" : [
+
+  ]
+}

@@ -1,16 +1,17 @@
 //! The Apple side of rig: finding the Xcode project in a folder, listing its
-//! schemes, building it with the user's own `xcodebuild`, and turning the
-//! result bundle (`xcrun xcresulttool`) into diagnostics.
+//! schemes, building it with the user's own `xcodebuild`, turning the
+//! result bundle (`xcrun xcresulttool`) into diagnostics, and running the
+//! app on an iOS simulator (`xcrun simctl`).
 //!
 //! The parsers build on every OS so their tests run everywhere; only
 //! [`Xcode::Real`] calls Apple's tools, and it exists only on macOS.
 //! [`Xcode::Replay`] stands in for Xcode in tests on Linux and Windows: it
-//! plays back a recorded log and result bundle.
+//! plays back a recorded log and result bundle, simulator list and screen.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use rig_proto::methods::{BuildOptions, Diagnostic, JobStatus, XcodeList};
+use rig_proto::methods::{BuildOptions, Diagnostic, JobStatus, Simulator, XcodeList};
 use tokio::sync::{mpsc, oneshot};
 
 pub mod container;
@@ -18,6 +19,9 @@ pub mod destinations;
 pub mod list;
 mod replay;
 pub mod results;
+pub mod sim;
+#[cfg(target_os = "macos")]
+mod simctl;
 #[cfg(target_os = "macos")]
 mod xcode;
 
@@ -54,7 +58,26 @@ pub struct BuildRequest {
     pub options: BuildOptions,
 }
 
-/// How a build ended.
+/// What to launch on the node, after a build for simulator `udid`.
+#[derive(Debug, Clone)]
+pub struct LaunchRequest {
+    /// The same folder as the build's [`BuildRequest::work`].
+    pub work: PathBuf,
+    /// The scheme asked for, if any: its app wins when there are several.
+    pub scheme: Option<String>,
+    /// Default: `Debug`, like the build.
+    pub configuration: Option<String>,
+    pub udid: String,
+}
+
+/// A screenshot's file format.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImageType {
+    Png,
+    Jpeg,
+}
+
+/// How a build (or a run) ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BuildOutcome {
     pub status: JobStatus,
@@ -64,7 +87,7 @@ pub struct BuildOutcome {
 }
 
 impl BuildOutcome {
-    fn failed(error: impl ToString) -> Self {
+    pub fn failed(error: impl ToString) -> Self {
         Self {
             status: JobStatus::Failed,
             diagnostics: Vec::new(),
@@ -134,6 +157,54 @@ impl Xcode {
                 fixture,
                 line_delay,
             } => replay::build(fixture, *line_delay, request, log, cancel).await,
+        }
+    }
+}
+
+impl Xcode {
+    /// The iOS simulators, newest runtime first.
+    pub async fn simulators(&self) -> Result<Vec<Simulator>, AppleError> {
+        match self {
+            #[cfg(target_os = "macos")]
+            Xcode::Real => simctl::list().await,
+            Xcode::Replay { fixture, .. } => replay::simulators(fixture),
+        }
+    }
+
+    /// Boots a simulator (if it is not running) and waits until it is ready.
+    pub async fn boot(&self, udid: &str) -> Result<(), AppleError> {
+        match self {
+            #[cfg(target_os = "macos")]
+            Xcode::Real => simctl::boot(udid).await,
+            Xcode::Replay { fixture, .. } => replay::boot(fixture, udid),
+        }
+    }
+
+    /// The simulator's screen as one image file.
+    pub async fn screenshot(&self, udid: &str, kind: ImageType) -> Result<Vec<u8>, AppleError> {
+        match self {
+            #[cfg(target_os = "macos")]
+            Xcode::Real => simctl::screenshot(udid, kind).await,
+            Xcode::Replay { fixture, .. } => replay::screenshot(fixture, udid, kind),
+        }
+    }
+
+    /// Installs and launches the app a build made, sending its output to
+    /// `log` until it exits (`Succeeded`) or `cancel` fires or drops
+    /// (`Cancelled`; the app is terminated).
+    pub async fn launch(
+        &self,
+        request: LaunchRequest,
+        log: LogSender,
+        cancel: oneshot::Receiver<()>,
+    ) -> BuildOutcome {
+        match self {
+            #[cfg(target_os = "macos")]
+            Xcode::Real => simctl::launch(request, log, cancel).await,
+            Xcode::Replay {
+                fixture,
+                line_delay,
+            } => replay::launch(fixture, *line_delay, request, log, cancel).await,
         }
     }
 }

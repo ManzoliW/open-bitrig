@@ -17,8 +17,8 @@ use std::time::{Duration, Instant};
 use rig_apple::BuildRequest;
 use rig_core::worktree;
 use rig_proto::methods::{
-    BuildStartParams, Diagnostic, JobDiagnostic, JobDiagnosticParams, JobDone, JobDoneParams,
-    JobIdParams, JobInfo, JobLog, JobLogParams, JobStatus, NotificationMethod,
+    BuildOptions, BuildStartParams, Diagnostic, JobDiagnostic, JobDiagnosticParams, JobDone,
+    JobDoneParams, JobIdParams, JobInfo, JobLog, JobLogParams, JobStatus, NotificationMethod,
     ProjectSchemesParams, Severity, SyncRunParams, XcodeBuild, XcodeBuildParams, XcodeCancel,
     XcodeList, XcodeListMethod, XcodeListParams,
 };
@@ -36,7 +36,7 @@ const LINES_PER_NOTE: usize = 200;
 
 /// The repository holding `path`, and `path` relative to it (`/`-joined,
 /// empty for the root).
-async fn locate(path: &str) -> Result<(PathBuf, String), RpcError> {
+pub(crate) async fn locate(path: &str) -> Result<(PathBuf, String), RpcError> {
     let dir = std::path::absolute(path).map_err(|e| RpcError::invalid_params(e.to_string()))?;
     let root = worktree::repo_root(&dir)
         .await
@@ -56,6 +56,18 @@ async fn locate(path: &str) -> Result<(PathBuf, String), RpcError> {
         .map(|c| c.as_os_str().to_string_lossy().into_owned())
         .collect();
     Ok((root, parts.join("/")))
+}
+
+/// What people call the thing built: the scheme, else the folder's name.
+pub(crate) fn job_name(build: &BuildOptions, root: &Path, dir: &str) -> String {
+    build.scheme.clone().unwrap_or_else(|| {
+        let folder = if dir.is_empty() {
+            root.file_name()
+        } else {
+            Path::new(dir).file_name()
+        };
+        folder.map_or_else(|| "project".into(), |f| f.to_string_lossy().into_owned())
+    })
 }
 
 async fn sync_to(
@@ -98,16 +110,9 @@ pub async fn start(
     // Fail now, not in the job, when there is no node or no repository.
     let (node, _) = state.nodes.client(params.node.as_deref())?;
     let (root, dir) = locate(&params.path).await?;
-    let name = params.build.scheme.clone().unwrap_or_else(|| {
-        let folder = if dir.is_empty() {
-            root.file_name()
-        } else {
-            Path::new(&dir).file_name()
-        };
-        folder.map_or_else(|| "project".into(), |f| f.to_string_lossy().into_owned())
-    });
     let title = format!(
-        "{name} ({})",
+        "{} ({})",
+        job_name(&params.build, &root, &dir),
         params.build.configuration.as_deref().unwrap_or("Debug")
     );
     let (info, cancel) = state.jobs.create(
@@ -115,6 +120,7 @@ pub async fn start(
         root.to_string_lossy().into_owned(),
         node.clone(),
         title,
+        None,
     );
     let state = Arc::clone(state);
     let id = info.id.clone();
@@ -138,11 +144,37 @@ async fn run(
     params: BuildStartParams,
     mut cancel: oneshot::Receiver<()>,
 ) -> Result<JobStatus, String> {
+    let Some(report) = sync_for_job(state, id, node, root, &mut cancel).await? else {
+        return Ok(JobStatus::Cancelled);
+    };
+    let (_, client) = state.nodes.client(Some(node)).map_err(|e| e.message)?;
+    let notes = state.nodes.route(id);
+    client
+        .call::<XcodeBuild>(XcodeBuildParams {
+            job_id: id.to_owned(),
+            project: report.project,
+            dir,
+            build: params.build,
+        })
+        .await
+        .map_err(|e| format!("node {node}: {e}"))?;
+    follow(state, id, node, root, &client, notes, cancel).await
+}
+
+/// Syncs `root` to `node` as a job's first step, logging it; `None` when
+/// the job was cancelled meanwhile.
+pub(crate) async fn sync_for_job(
+    state: &Arc<ServerState>,
+    id: &str,
+    node: &str,
+    root: &Path,
+    cancel: &mut oneshot::Receiver<()>,
+) -> Result<Option<rig_proto::methods::SyncReport>, String> {
     let jobs = &state.jobs;
     jobs.log(id, format!("rig: syncing {} to {node}\n", root.display()));
     let report = tokio::select! {
         report = sync_to(state, root, node) => report.map_err(|e| e.message)?,
-        _ = &mut cancel => return Ok(JobStatus::Cancelled),
+        _ = cancel => return Ok(None),
     };
     jobs.log(
         id,
@@ -154,19 +186,20 @@ async fn run(
             report.files
         ),
     );
+    Ok(Some(report))
+}
 
-    let (_, client) = state.nodes.client(Some(node)).map_err(|e| e.message)?;
-    let mut notes = state.nodes.route(id);
-    client
-        .call::<XcodeBuild>(XcodeBuildParams {
-            job_id: id.to_owned(),
-            project: report.project,
-            dir,
-            build: params.build,
-        })
-        .await
-        .map_err(|e| format!("node {node}: {e}"))?;
-
+/// Relays a node job's notifications until `job.done`, passing a cancel on.
+pub(crate) async fn follow(
+    state: &Arc<ServerState>,
+    id: &str,
+    node: &str,
+    root: &Path,
+    client: &rig_core::client::Client,
+    mut notes: mpsc::UnboundedReceiver<Notification>,
+    mut cancel: oneshot::Receiver<()>,
+) -> Result<JobStatus, String> {
+    let jobs = &state.jobs;
     let mut cancelled_at: Option<Instant> = None;
     loop {
         let wait =
@@ -174,14 +207,14 @@ async fn run(
         tokio::select! {
             note = notes.recv() => {
                 let Some(note) = note else {
-                    return Err("lost track of the build".to_owned());
+                    return Err("lost track of the job".to_owned());
                 };
                 if let Some(done) = relay(state, id, root, note) {
                     return Ok(done);
                 }
             }
             () = client.closed() => {
-                return Err(format!("lost the link to {node} during the build"));
+                return Err(format!("lost the link to {node}"));
             }
             _ = &mut cancel, if cancelled_at.is_none() => {
                 cancelled_at = Some(Instant::now());
@@ -244,7 +277,7 @@ fn to_local(mut diagnostic: Diagnostic, root: &Path) -> Diagnostic {
 #[derive(Default)]
 pub struct Busy(Mutex<HashSet<PathBuf>>);
 
-struct BusyGuard {
+pub(crate) struct BusyGuard {
     state: Arc<ServerState>,
     tree: PathBuf,
 }
@@ -260,7 +293,7 @@ impl Drop for BusyGuard {
     }
 }
 
-fn xcode(state: &ServerState) -> Result<&rig_apple::Xcode, RpcError> {
+pub(crate) fn xcode(state: &ServerState) -> Result<&rig_apple::Xcode, RpcError> {
     state
         .xcode
         .as_ref()
@@ -268,7 +301,7 @@ fn xcode(state: &ServerState) -> Result<&rig_apple::Xcode, RpcError> {
 }
 
 /// The synced copy of `project` and the folder `dir` inside it.
-fn synced(
+pub(crate) fn synced(
     state: &ServerState,
     peer: &str,
     project: &str,
@@ -308,6 +341,28 @@ pub async fn node_list(
         .map_err(|e| RpcError::failed(e.to_string()))
 }
 
+/// Marks a synced copy as being built, until the guard drops.
+pub(crate) fn claim(
+    state: &Arc<ServerState>,
+    tree: &Path,
+    project: &str,
+) -> Result<BusyGuard, RpcError> {
+    let mut busy = state
+        .node_builds
+        .0
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    if !busy.insert(tree.to_owned()) {
+        return Err(RpcError::failed(format!(
+            "{project} is already being built"
+        )));
+    }
+    Ok(BusyGuard {
+        state: Arc::clone(state),
+        tree: tree.to_owned(),
+    })
+}
+
 /// `xcode.build` on the node: starts the build and returns its cancel
 /// handle. Dropping the handle (the PC disconnected) cancels too.
 pub fn node_build(
@@ -318,23 +373,7 @@ pub fn node_build(
 ) -> Result<oneshot::Sender<()>, RpcError> {
     let xcode = xcode(state)?.clone();
     let (dirs, folder) = synced(state, peer, &params.project, &params.dir)?;
-    {
-        let mut busy = state
-            .node_builds
-            .0
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        if !busy.insert(dirs.tree.clone()) {
-            return Err(RpcError::failed(format!(
-                "{} is already being built",
-                params.project
-            )));
-        }
-    }
-    let guard = BusyGuard {
-        state: Arc::clone(state),
-        tree: dirs.tree.clone(),
-    };
+    let guard = claim(state, &dirs.tree, &params.project)?;
     let request = BuildRequest {
         root: dirs.tree,
         dir: folder,
@@ -352,66 +391,12 @@ pub fn node_build(
     tokio::spawn(async move {
         let _guard = guard;
         let started = Instant::now();
-        let (log, mut lines) = mpsc::unbounded_channel::<String>();
-        let build = xcode.build(request, log, cancelled);
-        tokio::pin!(build);
-        let send = |text: String| {
-            let _ = out.send(text);
-        };
-        let flush = |batch: &mut Vec<String>| {
-            if batch.is_empty() {
-                return;
-            }
-            let mut text = batch.join("\n");
-            text.push('\n');
-            batch.clear();
-            send(notification::<JobLog>(JobLogParams {
-                job_id: job_id.clone(),
-                text,
-            }));
-        };
-        let mut batch = Vec::new();
-        let mut open = true;
-        let outcome = loop {
-            tokio::select! {
-                // Log lines first, so none arrive after `job.done`.
-                biased;
-                line = lines.recv(), if open => {
-                    if let Some(line) = line {
-                        batch.push(line);
-                        while batch.len() < LINES_PER_NOTE {
-                            match lines.try_recv() {
-                                Ok(line) => batch.push(line),
-                                Err(_) => break,
-                            }
-                        }
-                        flush(&mut batch);
-                    } else {
-                        open = false;
-                    }
-                }
-                outcome = &mut build => break outcome,
-            }
-        };
-        while let Ok(line) = lines.try_recv() {
-            batch.push(line);
-            if batch.len() >= LINES_PER_NOTE {
-                flush(&mut batch);
-            }
-        }
-        flush(&mut batch);
-
-        let errors = count(&outcome.diagnostics, Severity::Error);
-        let warnings = count(&outcome.diagnostics, Severity::Warning);
-        for diagnostic in outcome.diagnostics {
-            send(notification::<JobDiagnostic>(JobDiagnosticParams {
-                job_id: job_id.clone(),
-                diagnostic,
-            }));
-        }
-        let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let (log, lines) = mpsc::unbounded_channel::<String>();
+        let outcome = pump(&out, &job_id, lines, xcode.build(request, log, cancelled)).await;
+        let (errors, warnings) = send_diagnostics(&out, &job_id, outcome.diagnostics);
+        let duration_ms = millis(started);
         tracing::info!(job = job_id, status = ?outcome.status, errors, warnings, ms = duration_ms, "build finished");
-        send(notification::<JobDone>(JobDoneParams {
+        let _ = out.send(notification::<JobDone>(JobDoneParams {
             job_id,
             status: outcome.status,
             duration_ms,
@@ -421,6 +406,81 @@ pub fn node_build(
         }));
     });
     Ok(cancel)
+}
+
+pub(crate) fn millis(since: Instant) -> u64 {
+    u64::try_from(since.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
+/// Runs `work` while sending the lines it logs as `job.log`, in batches;
+/// every line is sent before this returns.
+pub(crate) async fn pump<T>(
+    out: &mpsc::UnboundedSender<String>,
+    job_id: &str,
+    mut lines: mpsc::UnboundedReceiver<String>,
+    work: impl std::future::Future<Output = T>,
+) -> T {
+    let flush = |batch: &mut Vec<String>| {
+        if batch.is_empty() {
+            return;
+        }
+        let mut text = batch.join("\n");
+        text.push('\n');
+        batch.clear();
+        let _ = out.send(notification::<JobLog>(JobLogParams {
+            job_id: job_id.to_owned(),
+            text,
+        }));
+    };
+    tokio::pin!(work);
+    let mut batch = Vec::new();
+    let mut open = true;
+    let result = loop {
+        tokio::select! {
+            // Log lines first, so none arrive after `job.done`.
+            biased;
+            line = lines.recv(), if open => {
+                if let Some(line) = line {
+                    batch.push(line);
+                    while batch.len() < LINES_PER_NOTE {
+                        match lines.try_recv() {
+                            Ok(line) => batch.push(line),
+                            Err(_) => break,
+                        }
+                    }
+                    flush(&mut batch);
+                } else {
+                    open = false;
+                }
+            }
+            result = &mut work => break result,
+        }
+    };
+    while let Ok(line) = lines.try_recv() {
+        batch.push(line);
+        if batch.len() >= LINES_PER_NOTE {
+            flush(&mut batch);
+        }
+    }
+    flush(&mut batch);
+    result
+}
+
+/// Sends each diagnostic; returns the error and warning counts.
+pub(crate) fn send_diagnostics(
+    out: &mpsc::UnboundedSender<String>,
+    job_id: &str,
+    diagnostics: Vec<Diagnostic>,
+) -> (u32, u32) {
+    let errors = count(&diagnostics, Severity::Error);
+    let warnings = count(&diagnostics, Severity::Warning);
+    for diagnostic in diagnostics {
+        let _ = out.send(notification::<JobDiagnostic>(JobDiagnosticParams {
+            job_id: job_id.to_owned(),
+            diagnostic,
+        }));
+    }
+    (errors, warnings)
 }
 
 fn count(diagnostics: &[Diagnostic], severity: Severity) -> u32 {

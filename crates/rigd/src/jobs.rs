@@ -12,7 +12,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use rig_proto::methods::{
     Diagnostic, JobDetail, JobDiagnostic, JobDiagnosticParams, JobDone, JobDoneParams, JobInfo,
-    JobLog, JobLogParams, JobStarted, JobStatus, NotificationMethod, Severity,
+    JobLog, JobLogParams, JobStarted, JobStatus, NotificationMethod, Severity, Simulator,
 };
 use rig_proto::rpc::{Notification, RpcError};
 use tokio::sync::{broadcast, oneshot};
@@ -86,6 +86,7 @@ impl Jobs {
         project: String,
         node: String,
         title: String,
+        simulator: Option<Simulator>,
     ) -> (JobInfo, oneshot::Receiver<()>) {
         let id = self.next.fetch_add(1, Ordering::Relaxed).to_string();
         let info = JobInfo {
@@ -99,6 +100,7 @@ impl Jobs {
             duration_ms: None,
             errors: 0,
             warnings: 0,
+            simulator,
         };
         let (cancel, cancelled) = oneshot::channel();
         {
@@ -277,7 +279,8 @@ mod tests {
     fn a_job_from_start_to_done() {
         let jobs = Jobs::default();
         let mut events = jobs.subscribe();
-        let (info, mut cancelled) = jobs.create("build", "/p".into(), "mac".into(), "App".into());
+        let (info, mut cancelled) =
+            jobs.create("build", "/p".into(), "mac".into(), "App".into(), None);
         jobs.log(&info.id, "one\ntwo\n".into());
         jobs.diagnostic(&info.id, error());
         jobs.cancel(&info.id).unwrap();
@@ -305,9 +308,9 @@ mod tests {
     #[test]
     fn keeps_recent_jobs_and_all_running_ones() {
         let jobs = Jobs::default();
-        let (running, _c) = jobs.create("build", "/p".into(), "mac".into(), "first".into());
+        let (running, _c) = jobs.create("build", "/p".into(), "mac".into(), "first".into(), None);
         for _ in 0..KEEP + 5 {
-            let (info, _c) = jobs.create("build", "/p".into(), "mac".into(), "x".into());
+            let (info, _c) = jobs.create("build", "/p".into(), "mac".into(), "x".into(), None);
             jobs.finish(&info.id, JobStatus::Succeeded, None);
         }
         let list = jobs.list();
@@ -319,7 +322,7 @@ mod tests {
     #[test]
     fn long_logs_keep_their_tail() {
         let jobs = Jobs::default();
-        let (info, _c) = jobs.create("build", "/p".into(), "mac".into(), "x".into());
+        let (info, _c) = jobs.create("build", "/p".into(), "mac".into(), "x".into(), None);
         let line = "x".repeat(99) + "\n";
         for _ in 0..(LOG_CAP / 100 + 10) {
             jobs.log(&info.id, line.clone());
