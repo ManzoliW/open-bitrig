@@ -114,6 +114,27 @@ In the app, **Build** under a project starts the same thing; each build opens
 in a tab with its diagnostics (click one to copy `path:line:col`) above the
 log. Builds started from the CLI or by agents show up in the list too.
 
+## Running on a simulator
+
+```sh
+rig sim list                            # the Mac's iOS simulators
+rig run examples/HelloRig               # build, install, launch; stream its output
+rig run . -d "iPhone 17" --detach       # pick a simulator; return once it launches
+rig shot -o screen.png                  # PNG of the running simulator
+rig logs -f                             # the newest build or run's log
+```
+
+`rig run` builds for an iOS simulator while booting it, then installs and
+launches the app. The app's `print` output follows the build log. Ctrl-C
+stops the app; running the project again replaces the earlier run. Left
+out, the simulator is a booted iPhone, else the newest iPhone. The Mac needs
+the iOS platform: Xcode › Settings › Components, or
+`xcodebuild -downloadPlatform iOS`.
+
+In the app, **Run on a simulator** under a project shows the simulator's
+screen live (a few frames a second, when it changes) beside the log, with
+**Save PNG**.
+
 ## Agents
 
 Each agent runs in a real terminal inside its own git worktree, so several
