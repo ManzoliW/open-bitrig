@@ -10,6 +10,10 @@
 //! On the node, `simctl.run` builds for the simulator while it boots, then
 //! launches the app and sends its output as the job's log until it exits or
 //! is stopped; `simctl.stream.start` takes screenshots in a loop.
+//!
+//! When the simulator named is one of this machine's Android devices, or the
+//! run's target is Android, the work stays on this machine (`android.rs`),
+//! with the same jobs, run bookkeeping and screen loop.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -23,10 +27,10 @@ use rig_apple::{BuildOutcome, BuildRequest, ImageType, LaunchRequest, sim};
 use rig_core::client::Client;
 use rig_proto::frame::{FrameHeader, FrameKind, encode_frame};
 use rig_proto::methods::{
-    BuildOptions, JobDone, JobDoneParams, JobInfo, JobStatus, NodeParams, RunStartParams,
-    Screenshot, SimParams, SimStream, SimctlBoot, SimctlList, SimctlRun, SimctlRunParams,
-    SimctlScreenshot, SimctlStreamParams, SimctlStreamStart, SimctlStreamStop, Simulator,
-    StreamParams, UdidParams,
+    BuildOptions, JobDone, JobDoneParams, JobInfo, JobStatus, NodeParams, PLATFORM_ANDROID,
+    PLATFORM_IOS, RunStartParams, Screenshot, SimParams, SimStream, SimctlBoot, SimctlList,
+    SimctlRun, SimctlRunParams, SimctlScreenshot, SimctlStreamParams, SimctlStreamStart,
+    SimctlStreamStop, Simulator, StreamParams, TARGET_IOS_SIM, UdidParams,
 };
 use rig_proto::rpc::RpcError;
 use tokio::sync::{mpsc, oneshot};
@@ -34,7 +38,7 @@ use tokio::task::JoinHandle;
 
 use crate::build::{self, millis, pump, send_diagnostics};
 use crate::nodes::Nodes;
-use crate::{ServerState, notification};
+use crate::{ServerState, android, notification};
 
 /// Time between screenshots: 5 frames a second at best.
 const FRAME_INTERVAL: Duration = Duration::from_millis(200);
@@ -69,14 +73,39 @@ async fn node_sims(node: &str, client: &Client) -> Result<Vec<Simulator>, RpcErr
         .map_err(|e| failed(format!("node {node}: {e}")))
 }
 
-/// `sim.list`.
+/// `sim.list`: the node's iOS simulators, then this machine's Android
+/// devices, as `params.platform` and what is there allow.
 pub async fn list(state: &ServerState, params: NodeParams) -> Result<Vec<Simulator>, RpcError> {
-    let (node, client) = state.nodes.client(params.node.as_deref())?;
-    node_sims(&node, &client).await
+    let platform = params.platform.as_deref();
+    if let Some(other) = platform.filter(|p| ![PLATFORM_IOS, PLATFORM_ANDROID].contains(p)) {
+        return Err(RpcError::invalid_params(format!(
+            "unknown platform {other}; use {PLATFORM_IOS} or {PLATFORM_ANDROID}"
+        )));
+    }
+    let this_machine = params.node.as_deref() == Some(state.name());
+    let android = platform != Some(PLATFORM_IOS)
+        && state.android.is_some()
+        && (params.node.is_none() || this_machine);
+    let ios = platform != Some(PLATFORM_ANDROID)
+        && !(this_machine && state.android.is_some())
+        // Without a Mac or an SDK, say how to pair a Mac.
+        && (params.node.is_some() || !state.nodes.is_empty() || !android);
+    let mut sims = Vec::new();
+    if ios {
+        let (node, client) = state.nodes.client(params.node.as_deref())?;
+        sims = node_sims(&node, &client).await?;
+    }
+    if android || platform == Some(PLATFORM_ANDROID) {
+        sims.extend(android::list(state).await?);
+    }
+    Ok(sims)
 }
 
 /// `sim.boot`: the simulator named, or the one `run.start` would pick.
 pub async fn boot(state: &ServerState, params: SimParams) -> Result<Simulator, RpcError> {
+    if android::is_local(state, params.node.as_deref(), params.simulator.as_deref()).await {
+        return android::boot(state, params.simulator.as_deref()).await;
+    }
     let (node, client) = state.nodes.client(params.node.as_deref())?;
     let sims = node_sims(&node, &client).await?;
     let mut chosen = sim::choose_for_run(&sims, params.simulator.as_deref()).map_err(failed)?;
@@ -102,6 +131,9 @@ async fn looked_at(
 
 /// `sim.screenshot`.
 pub async fn screenshot(state: &ServerState, params: SimParams) -> Result<Screenshot, RpcError> {
+    if android::is_local(state, params.node.as_deref(), params.simulator.as_deref()).await {
+        return android::screenshot(state, params.simulator.as_deref()).await;
+    }
     let (node, client, simulator) = looked_at(state, &params).await?;
     let png = client
         .call::<SimctlScreenshot>(UdidParams {
@@ -144,6 +176,9 @@ pub async fn stream_start(
     frames: mpsc::Sender<Vec<u8>>,
     local_id: u32,
 ) -> Result<(SimStream, JoinHandle<()>), RpcError> {
+    if android::is_local(state, params.node.as_deref(), params.simulator.as_deref()).await {
+        return android::stream_start(state, params.simulator.as_deref(), frames, local_id).await;
+    }
     let (node, client) = state.nodes.client(params.node.as_deref())?;
     let sims = node_sims(&node, &client).await?;
     // A stream may start while the app's simulator is still booting, so
@@ -200,6 +235,10 @@ pub async fn run_start(
     state: &Arc<ServerState>,
     params: RunStartParams,
 ) -> Result<JobInfo, RpcError> {
+    let target = android::run_target(state, &params).await?;
+    if target != TARGET_IOS_SIM {
+        return android::run_start(state, params, target).await;
+    }
     let (node, client) = state.nodes.client(params.node.as_deref())?;
     let (root, dir) = build::locate(&params.path).await?;
     let sims = node_sims(&node, &client).await?;
@@ -217,6 +256,34 @@ pub async fn run_start(
         Some(simulator.clone()),
     );
     let key = (root.clone(), node.clone());
+    let mut build = params.build;
+    build.destination = None;
+    spawn_run(
+        state,
+        &info,
+        key,
+        cancel,
+        move |state, id, cancel| async move {
+            run(&state, &id, &node, &root, dir, &simulator, build, cancel).await
+        },
+    );
+    Ok(info)
+}
+
+/// Makes job `info` the run of its project on its node (the `key`), then
+/// does `work` in a task, once the earlier run of that project has
+/// stopped, and finishes the job with what `work` returns. iOS and Android
+/// runs share this.
+pub(crate) fn spawn_run<W, F>(
+    state: &Arc<ServerState>,
+    info: &JobInfo,
+    key: (PathBuf, String),
+    cancel: oneshot::Receiver<()>,
+    work: W,
+) where
+    W: FnOnce(Arc<ServerState>, String, oneshot::Receiver<()>) -> F + Send + 'static,
+    F: std::future::Future<Output = Result<JobStatus, String>> + Send + 'static,
+{
     let previous = state.runs.lock().insert(key.clone(), info.id.clone());
     let state = Arc::clone(state);
     let id = info.id.clone();
@@ -224,9 +291,7 @@ pub async fn run_start(
         if let Some(previous) = previous {
             replace(&state, &id, &previous).await;
         }
-        let mut build = params.build;
-        build.destination = None;
-        let result = run(&state, &id, &node, &root, dir, &simulator, build, cancel).await;
+        let result = work(Arc::clone(&state), id.clone(), cancel).await;
         let (status, error) = match result {
             Ok(status) => (status, None),
             Err(error) => (JobStatus::Failed, Some(error)),
@@ -238,7 +303,6 @@ pub async fn run_start(
             runs.remove(&key);
         }
     });
-    Ok(info)
 }
 
 /// Stops the earlier run of the same project and waits for it to end.
@@ -329,13 +393,46 @@ pub fn node_stream(
     params: SimctlStreamParams,
 ) -> Result<JoinHandle<()>, RpcError> {
     let xcode = build::xcode(state)?.clone();
-    Ok(tokio::spawn(async move {
+    let udid = params.udid;
+    Ok(screen_loop(
+        frames,
+        params.stream,
+        udid.clone(),
+        move || {
+            let xcode = xcode.clone();
+            let udid = udid.clone();
+            async move {
+                xcode
+                    .screenshot(&udid, ImageType::Jpeg)
+                    .await
+                    .map_err(|e| e.to_string())
+            }
+        },
+    ))
+}
+
+/// Takes screenshots with `shoot` in a loop and sends each one whose image
+/// changed (or every [`REFRESH`] anyway) to `frames` as a `SimFrame` of
+/// `stream`. Waits for `frames` to take a frame before taking the next, so
+/// a slow link gets fewer frames, not old ones. Ends when `frames` closes.
+/// Used for iOS simulators (on the node) and Android devices (locally).
+pub(crate) fn screen_loop<S, F>(
+    frames: mpsc::Sender<Vec<u8>>,
+    stream: u32,
+    what: String,
+    mut shoot: S,
+) -> JoinHandle<()>
+where
+    S: FnMut() -> F + Send + 'static,
+    F: std::future::Future<Output = Result<Vec<u8>, String>> + Send,
+{
+    tokio::spawn(async move {
         let mut sequence = 0;
         let mut last: Option<(Vec<u8>, Instant)> = None;
         let mut failing = false;
         loop {
             let started = Instant::now();
-            match xcode.screenshot(&params.udid, ImageType::Jpeg).await {
+            match shoot().await {
                 Ok(image) => {
                     failing = false;
                     let fresh = last.as_ref().is_none_or(|(previous, sent)| {
@@ -344,7 +441,7 @@ pub fn node_stream(
                     if fresh {
                         let header = FrameHeader {
                             kind: FrameKind::SimFrame,
-                            stream_id: params.stream,
+                            stream_id: stream,
                             sequence,
                         };
                         sequence += 1;
@@ -356,7 +453,7 @@ pub fn node_stream(
                 }
                 Err(e) => {
                     if !failing {
-                        tracing::info!(udid = params.udid, "no screenshot yet: {e}");
+                        tracing::info!(device = what, "no screenshot yet: {e}");
                         failing = true;
                     }
                     tokio::time::sleep(RETRY).await;
@@ -364,7 +461,7 @@ pub fn node_stream(
             }
             tokio::time::sleep(FRAME_INTERVAL.saturating_sub(started.elapsed())).await;
         }
-    }))
+    })
 }
 
 /// Runs one step of a job with its own cancel, fired when `cancel` does.

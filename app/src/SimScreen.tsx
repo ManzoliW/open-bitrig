@@ -1,7 +1,9 @@
-// A simulator's screen, streamed from the Mac as JPEG frames while `live`;
-// the last frame stays when it stops.
+// A simulator's screen, streamed while `live`: JPEG frames from an iOS
+// simulator on the Mac, PNG frames from an Android device here. The last
+// frame stays when it stops.
 
 import { useEffect, useRef, useState } from "react";
+import { imageType } from "./lib/frame";
 import type { RigClient } from "./lib/rpc";
 
 type Props = {
@@ -28,9 +30,14 @@ export function SimScreen({ client, udid, name, live }: Props) {
       (started) => {
         if (ended) return stop(started.stream);
         stream = started.stream;
-        setNote("Waiting for the simulator…");
+        setNote(
+          started.simulator.platform === "android"
+            ? "Waiting for the emulator…"
+            : "Waiting for the simulator…",
+        );
         off = client.onFrame(started.stream, (frame) => {
-          const next = URL.createObjectURL(new Blob([frame.payload], { type: "image/jpeg" }));
+          const type = imageType(frame.payload);
+          const next = URL.createObjectURL(new Blob([frame.payload], { type }));
           if (url.current) URL.revokeObjectURL(url.current);
           url.current = next;
           setSrc(next);

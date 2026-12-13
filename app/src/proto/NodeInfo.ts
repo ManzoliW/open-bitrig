@@ -20,4 +20,9 @@ arch: string,
 /**
  * Milliseconds since this `rigd` started.
  */
-uptime_ms: number, };
+uptime_ms: number, 
+/**
+ * What this `rigd` can run apps on: `ios-sim` (a Mac with Xcode),
+ * `android-emu` and `android-device` (an Android SDK is installed).
+ */
+targets: Array<string>, };

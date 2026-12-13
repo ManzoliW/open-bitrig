@@ -50,6 +50,7 @@ use tokio::sync::{broadcast, mpsc};
 use tokio::task::JoinHandle;
 
 pub mod agents;
+pub mod android;
 pub mod build;
 pub mod discovery;
 pub mod env;
@@ -94,6 +95,8 @@ pub struct ServerState {
     jobs: Jobs,
     // Node side: who builds, and which synced copies are being built.
     xcode: Option<rig_apple::Xcode>,
+    // This machine's Android SDK, when it has one: runs Android itself.
+    android: Option<Arc<rig_android::Android>>,
     node_builds: build::Busy,
     runs: sim::Runs,
 }
@@ -129,6 +132,7 @@ impl ServerState {
             discovery: Discovery::off(),
             jobs: Jobs::default(),
             xcode: rig_apple::Xcode::system(),
+            android: rig_android::Android::system().map(Arc::new),
             node_builds: build::Busy::default(),
             runs: sim::Runs::default(),
             name,
@@ -157,6 +161,14 @@ impl ServerState {
     #[must_use]
     pub fn with_xcode(mut self, xcode: Option<rig_apple::Xcode>) -> Self {
         self.xcode = xcode;
+        self
+    }
+
+    /// Who runs Android apps here: the Android SDK found on this machine
+    /// by default, if any; tests pass `Android::Replay`, or `None`.
+    #[must_use]
+    pub fn with_android(mut self, android: Option<rig_android::Android>) -> Self {
+        self.android = android.map(Arc::new);
         self
     }
 
@@ -230,6 +242,7 @@ impl ServerState {
             os: std::env::consts::OS.to_owned(),
             arch: std::env::consts::ARCH.to_owned(),
             uptime_ms: u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            targets: android::targets(self),
         }
     }
 }

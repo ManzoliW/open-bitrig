@@ -1,8 +1,9 @@
 //! MCP stdio server: rig's tools for coding agents. An agent on any OS
 //! builds the Apple app it is editing on the paired Mac (`build`), runs it on
 //! a simulator (`run`), looks at it (`screenshot`), reads its output
-//! (`logs`) and stops it (`stop`). Each tool call is a short connection to
-//! the local `rigd`, which does the work.
+//! (`logs`) and stops it (`stop`). `run` also runs an Android app on an
+//! emulator on this machine. Each tool call is a short connection to the
+//! local `rigd`, which does the work.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -38,17 +39,21 @@ const DARK_SHARE: f64 = 0.995;
 const DARK_HINT: &str = ": the screen is entirely black. The app may still be \
 starting (try again in a few seconds), or this Mac cannot draw the simulator's screen (older \
 Macs run the iOS 26 simulator but draw it black); `logs` shows whether the app is running.";
+const DARK_HINT_ANDROID: &str = ": the screen is entirely black. The app (or the emulator) may \
+still be starting: try again in a few seconds; `logs` shows whether the app is running.";
 /// Log lines shown when a build fails without diagnostics.
 const LOG_TAIL: usize = 40;
 /// Default for `logs`.
 const LOGS_DEFAULT: usize = 100;
 
-const INSTRUCTIONS: &str = "rig builds and runs this project's Apple app on a paired Mac. \
-After editing Swift code, call `build` to compile it there: errors come back as \
-path:line:col, relative to the working folder. Call `run` to build, install and launch the \
-app on an iOS simulator, then `screenshot` to see its screen and `logs` for its output \
-(`print`). Running again replaces the earlier run; call `stop` when you are done with the \
-app (it also stops when this session ends). Builds on the Mac can take minutes.";
+const INSTRUCTIONS: &str = "rig builds and runs this project's Apple app on a paired Mac, \
+and Android apps on an emulator on this machine. After editing Swift code, call `build` to \
+compile it there: errors come back as path:line:col, relative to the working folder. Call \
+`run` to build, install and launch the app on an iOS simulator (or, with target \
+`android-emu`, on an Android emulator: the build errors come back the same way), then \
+`screenshot` to see its screen and `logs` for its output (`print`, or logcat on Android). \
+Running again replaces the earlier run; call `stop` when you are done with the app (it also \
+stops when this session ends). Builds on the Mac, and Gradle builds, can take minutes.";
 
 /// The MCP server. Each tool call connects to `rigd` at `url` with `token`.
 #[derive(Clone)]
@@ -104,19 +109,28 @@ pub struct BuildArgs {
 
 #[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
 pub struct RunArgs {
-    /// The project folder, as for `build`. Default: the working folder.
+    /// The project folder, as for `build` (for Android, the folder with
+    /// `gradlew`). Default: the working folder.
     #[serde(default)]
     pub path: Option<String>,
-    /// The scheme. Default: as for `build`.
+    /// The scheme. Default: as for `build`. For Android, the Gradle module
+    /// (default: the app module).
     #[serde(default)]
     pub scheme: Option<String>,
     /// `Debug` (the default) or `Release`.
     #[serde(default)]
     pub configuration: Option<String>,
-    /// The simulator's name (such as `iPhone 17`) or UDID. Default: a
-    /// booted iPhone, else the newest iPhone.
+    /// The simulator's name (such as `iPhone 17`) or UDID, or an Android
+    /// device's name or id (such as `emulator-5554`). Default: a booted
+    /// iPhone, else the newest iPhone; for Android, a booted emulator.
     #[serde(default)]
     pub simulator: Option<String>,
+    /// `ios-sim` (an iOS simulator on the paired Mac), `android-emu` (an
+    /// Android emulator on this machine) or `android-device` (an Android
+    /// device connected to this machine). Default: `ios-sim` when a Mac is
+    /// paired, else `android-emu`.
+    #[serde(default)]
+    pub target: Option<String>,
     /// The paired Mac's name. Default: the only paired Mac.
     #[serde(default)]
     pub node: Option<String>,
@@ -124,7 +138,8 @@ pub struct RunArgs {
 
 #[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
 pub struct ScreenshotArgs {
-    /// The simulator's name or UDID. Default: the booted one.
+    /// The simulator's or Android device's name or id. Default: the one the
+    /// newest `run` used, else the booted one.
     #[serde(default)]
     pub simulator: Option<String>,
     /// The paired Mac's name. Default: the only paired Mac.
@@ -195,9 +210,10 @@ first) and wait for the result: success, or the errors and warnings as path:line
     }
 
     #[tool(
-        description = "Build the app for an iOS simulator on the paired Mac, install it and \
-launch it. Returns once the app is running (with its first output) or the build failed \
-(with the errors). The app keeps running until `stop` or the next `run`."
+        description = "Build the app for an iOS simulator on the paired Mac (or, with target \
+`android-emu`, for an Android emulator on this machine), install it and launch it. Returns \
+once the app is running (with its first output) or the build failed (with the errors). The \
+app keeps running until `stop` or the next `run`."
     )]
     async fn run(&self, Parameters(args): Parameters<RunArgs>) -> ToolResult {
         let client = match self.connect().await {
@@ -210,8 +226,9 @@ launch it. Returns once the app is running (with its first output) or the build 
     }
 
     #[tool(
-        description = "A PNG of an iOS simulator's screen on the paired Mac: by default, \
-the simulator the newest `run` used."
+        description = "A PNG of an iOS simulator's screen on the paired Mac, or of an \
+Android emulator's or device's screen on this machine: by default, the one the newest `run` \
+used."
     )]
     async fn screenshot(&self, Parameters(args): Parameters<ScreenshotArgs>) -> ToolResult {
         let client = match self.connect().await {
@@ -244,7 +261,11 @@ the simulator the newest `run` used."
                     .and_then(|png| dark_share(&png))
                     .is_some_and(|share| share >= DARK_SHARE)
                 {
-                    caption.push_str(DARK_HINT);
+                    caption.push_str(if shot.simulator.is_android() {
+                        DARK_HINT_ANDROID
+                    } else {
+                        DARK_HINT
+                    });
                 }
                 Ok(CallToolResult::success(vec![
                     ContentBlock::text(caption),
@@ -255,18 +276,27 @@ the simulator the newest `run` used."
         }
     }
 
-    #[tool(description = "The iOS simulators on the paired Mac, and which are booted.")]
+    #[tool(
+        description = "The iOS simulators on the paired Mac and the Android emulators and \
+devices on this machine, and which are booted."
+    )]
     async fn simulators(&self, Parameters(args): Parameters<NodeArgs>) -> ToolResult {
         let client = match self.connect().await {
             Ok(client) => client,
             Err(e) => return failed(e),
         };
-        let list = client.call::<SimList>(NodeParams { node: args.node }).await;
+        let list = client
+            .call::<SimList>(NodeParams {
+                node: args.node,
+                platform: None,
+            })
+            .await;
         client.close().await;
         match list {
             Ok(list) if list.is_empty() => text(
-                "No iOS simulators. Install the iOS platform on the Mac: Xcode › Settings › \
-Components, or `xcodebuild -downloadPlatform iOS`.",
+                "No simulators or Android devices. For iOS, install the iOS platform on the \
+Mac: Xcode › Settings › Components, or `xcodebuild -downloadPlatform iOS`. For Android, create \
+an emulator in Android Studio › Device Manager.",
             ),
             Ok(list) => text(format_simulators(&list)),
             Err(e) => failed(e.to_string()),
@@ -403,6 +433,7 @@ impl RigMcp {
                 path: self.project(args.path),
                 node: args.node,
                 simulator: args.simulator,
+                target: args.target,
                 build: BuildOptions {
                     scheme: args.scheme,
                     configuration: args.configuration,
@@ -713,7 +744,12 @@ fn format_simulators(list: &[Simulator]) -> String {
     list.iter()
         .map(|s| {
             let booted = if s.is_booted() { ", booted" } else { "" };
-            format!("{} ({}{booted}) {}", s.name, s.runtime, s.udid)
+            let runtime = if s.runtime.is_empty() {
+                s.platform.as_str()
+            } else {
+                s.runtime.as_str()
+            };
+            format!("{} ({runtime}{booted}) {}", s.name, s.udid)
         })
         .collect::<Vec<_>>()
         .join("\n")

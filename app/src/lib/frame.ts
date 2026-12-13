@@ -26,3 +26,13 @@ export function decodeFrame(data: ArrayBuffer): Frame | null {
     payload: new Uint8Array(data, HEADER_LEN),
   };
 }
+
+const PNG_MAGIC = [0x89, 0x50, 0x4e, 0x47];
+
+/**
+ * The image type of a screen frame, from its first bytes: iOS simulators
+ * send JPEG frames (FF D8), Android devices PNG ones (89 50 4E 47).
+ */
+export function imageType(payload: Uint8Array): "image/png" | "image/jpeg" {
+  return PNG_MAGIC.every((byte, i) => payload[i] === byte) ? "image/png" : "image/jpeg";
+}

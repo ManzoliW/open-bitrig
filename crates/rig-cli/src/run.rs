@@ -17,6 +17,8 @@ use crate::build::{follow, report};
 pub struct RunOptions {
     pub node: Option<String>,
     pub simulator: Option<String>,
+    /// `ios-sim`, `android-emu` or `android-device`; rigd picks by default.
+    pub target: Option<String>,
     pub build: BuildOptions,
     /// Return once the app is launching, leaving it running.
     pub detach: bool,
@@ -33,6 +35,7 @@ pub async fn run(client: &Client, path: &Path, options: RunOptions) -> anyhow::R
             path: path.to_string_lossy().into_owned(),
             node: options.node,
             simulator: options.simulator,
+            target: options.target,
             build: options.build,
         })
         .await?;
@@ -59,6 +62,17 @@ pub async fn shot(
     node: Option<String>,
     simulator: Option<String>,
 ) -> anyhow::Result<()> {
+    // Left out: the simulator (or Android device) of the run still going,
+    // which may be on another platform than the booted default.
+    let simulator = match simulator {
+        Some(simulator) => Some(simulator),
+        None => client.call::<JobList>(()).await.ok().and_then(|jobs| {
+            jobs.into_iter()
+                .filter(|job| !job.status.is_finished())
+                .filter(|job| node.as_ref().is_none_or(|node| *node == job.node))
+                .find_map(|job| job.simulator.map(|s| s.udid))
+        }),
+    };
     let shot = client
         .call::<SimScreenshot>(SimParams { node, simulator })
         .await?;
@@ -77,22 +91,32 @@ pub async fn shot(
 
 pub fn format_simulators(sims: &[Simulator]) -> String {
     if sims.is_empty() {
-        return "No iOS simulators; install the iOS platform in Xcode › Settings › Components.\n"
+        return "No simulators or Android devices. For iOS, install the iOS platform in Xcode › \
+Settings › Components on the Mac; for Android, create an emulator in Android Studio › Device \
+Manager.\n"
             .to_owned();
     }
-    let width = sims.iter().map(|s| s.name.len()).max().unwrap_or(0);
+    let width = |field: fn(&Simulator) -> &str| sims.iter().map(|s| field(s).len()).max();
+    let name = width(|s| &s.name).unwrap_or(0);
+    let runtime = width(|s| &s.runtime).unwrap_or(0).max(9);
     let mut out = String::new();
     for s in sims {
         out.push_str(&format!(
-            "{:width$}  {:9}  {:8}  {}\n",
-            s.name, s.runtime, s.state, s.udid
+            "{:7}  {:name$}  {:runtime$}  {:8}  {}\n",
+            s.platform, s.name, s.runtime, s.state, s.udid
         ));
     }
     out
 }
 
-pub async fn sim_list(client: &Client, node: Option<String>) -> anyhow::Result<()> {
-    let sims = client.call::<SimList>(NodeParams { node }).await?;
+pub async fn sim_list(
+    client: &Client,
+    node: Option<String>,
+    platform: Option<String>,
+) -> anyhow::Result<()> {
+    let sims = client
+        .call::<SimList>(NodeParams { node, platform })
+        .await?;
     print!("{}", format_simulators(&sims));
     Ok(())
 }
@@ -189,17 +213,20 @@ mod tests {
                 name: "iPhone 17 Pro".into(),
                 runtime: "iOS 26.2".into(),
                 state: "Booted".into(),
+                platform: "ios".into(),
             },
             Simulator {
-                udid: "B".into(),
-                name: "iPhone 16".into(),
-                runtime: "iOS 18.6".into(),
+                udid: "emulator-5554".into(),
+                name: "Medium_Phone".into(),
+                runtime: "Android 17 (API 37)".into(),
                 state: "Shutdown".into(),
+                platform: "android".into(),
             },
         ];
         assert_eq!(
             format_simulators(&sims),
-            "iPhone 17 Pro  iOS 26.2   Booted    A\niPhone 16      iOS 18.6   Shutdown  B\n"
+            "ios      iPhone 17 Pro  iOS 26.2             Booted    A\n\
+             android  Medium_Phone   Android 17 (API 37)  Shutdown  emulator-5554\n"
         );
         assert!(format_simulators(&[]).contains("Components"));
     }

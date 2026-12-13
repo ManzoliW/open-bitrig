@@ -36,8 +36,12 @@ pub async fn start_with(adjust: impl FnOnce(ServerState) -> ServerState) -> Serv
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("ws://{}/rpc", listener.local_addr().unwrap());
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    // No Android SDK unless a test brings one: the tests must not depend on
+    // the machine's own SDK and emulators.
     let state = Arc::new(adjust(
-        ServerState::new(tokens, home.path().to_owned()).unwrap(),
+        ServerState::new(tokens, home.path().to_owned())
+            .unwrap()
+            .with_android(None),
     ));
     state.start().await.unwrap();
     tokio::spawn(rigd::serve(listener, state, async {

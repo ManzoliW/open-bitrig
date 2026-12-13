@@ -417,6 +417,27 @@ pub(crate) fn millis(since: Instant) -> u64 {
 pub(crate) async fn pump<T>(
     out: &mpsc::UnboundedSender<String>,
     job_id: &str,
+    lines: mpsc::UnboundedReceiver<String>,
+    work: impl std::future::Future<Output = T>,
+) -> T {
+    pump_into(
+        |text| {
+            let _ = out.send(notification::<JobLog>(JobLogParams {
+                job_id: job_id.to_owned(),
+                text,
+            }));
+        },
+        lines,
+        work,
+    )
+    .await
+}
+
+/// Runs `work` while passing the lines it logs to `sink`, in batches of
+/// whole lines (each ending in `\n`); every line is passed on before this
+/// returns.
+pub(crate) async fn pump_into<T>(
+    sink: impl Fn(String),
     mut lines: mpsc::UnboundedReceiver<String>,
     work: impl std::future::Future<Output = T>,
 ) -> T {
@@ -427,10 +448,7 @@ pub(crate) async fn pump<T>(
         let mut text = batch.join("\n");
         text.push('\n');
         batch.clear();
-        let _ = out.send(notification::<JobLog>(JobLogParams {
-            job_id: job_id.to_owned(),
-            text,
-        }));
+        sink(text);
     };
     tokio::pin!(work);
     let mut batch = Vec::new();

@@ -49,22 +49,25 @@ enum Command {
     },
     /// Build a scheme on a build node.
     Build(BuildArgs),
-    /// Build, install and launch the app on an iOS simulator, and stream
-    /// its output. Ctrl-C stops the app.
+    /// Build, install and launch the app on an iOS simulator (on the Mac)
+    /// or an Android emulator (here), and stream its output. Ctrl-C stops
+    /// the app.
     Run(RunArgs),
-    /// Save a PNG screenshot of a running simulator.
+    /// Save a PNG screenshot of a running simulator or Android device.
     Shot {
         /// Output file.
         #[arg(short, long, default_value = "shot.png")]
         output: PathBuf,
-        /// Simulator name or UDID [default: the booted one].
+        /// Simulator or Android device: name or id [default: the one the
+        /// running run uses, else the booted one].
         #[arg(long)]
         simulator: Option<String>,
         /// Node [default: the only paired node].
         #[arg(long)]
         node: Option<String>,
     },
-    /// List or boot the node's iOS simulators.
+    /// List or boot iOS simulators (on the Mac) and Android emulators and
+    /// devices (here).
     #[command(subcommand)]
     Sim(SimCommand),
     /// Stop a run, or cancel a build.
@@ -168,20 +171,25 @@ struct BuildArgs {
 
 #[derive(Debug, clap::Args)]
 struct RunArgs {
-    /// Folder holding the .xcodeproj or .xcworkspace.
+    /// Folder holding the .xcodeproj or .xcworkspace, or the Android
+    /// project's gradlew.
     #[arg(default_value = ".")]
     path: PathBuf,
     /// Scheme to build [default: the only one, or the one named like the
-    /// project].
+    /// project]; for Android, the Gradle module [default: the app's].
     #[arg(short, long)]
     scheme: Option<String>,
     /// Build configuration [default: Debug].
     #[arg(short = 'c', long)]
     configuration: Option<String>,
-    /// Simulator name or UDID [default: a booted iPhone, else the newest
-    /// iPhone].
+    /// Simulator or Android device: name or id [default: a booted iPhone,
+    /// else the newest iPhone; for Android, a booted emulator].
     #[arg(short = 'd', long, visible_alias = "destination")]
     simulator: Option<String>,
+    /// What to run on [default: an Android device named with -d; else
+    /// ios-sim when a Mac is paired; else android-emu].
+    #[arg(short, long, value_parser = rig_proto::methods::TARGETS)]
+    target: Option<String>,
     /// Node to run on [default: the only paired node].
     #[arg(long)]
     node: Option<String>,
@@ -193,10 +201,13 @@ struct RunArgs {
 
 #[derive(Debug, Subcommand)]
 enum SimCommand {
-    /// List the iOS simulators.
+    /// List the iOS simulators and Android emulators and devices.
     List {
         #[arg(long)]
         node: Option<String>,
+        /// Only `ios` or only `android` [default: both].
+        #[arg(long, value_parser = [rig_proto::methods::PLATFORM_IOS, rig_proto::methods::PLATFORM_ANDROID])]
+        platform: Option<String>,
     },
     /// Boot a simulator and wait until it is ready.
     Boot {
@@ -320,6 +331,7 @@ async fn main() -> anyhow::Result<()> {
             let options = run::RunOptions {
                 node: args.node,
                 simulator: args.simulator,
+                target: args.target,
                 build: rig_proto::methods::BuildOptions {
                     scheme: args.scheme,
                     destination: None,
@@ -344,7 +356,7 @@ async fn main() -> anyhow::Result<()> {
         Command::Sim(command) => {
             let client = connect_local(&config).await?;
             let result = match command {
-                SimCommand::List { node } => run::sim_list(&client, node).await,
+                SimCommand::List { node, platform } => run::sim_list(&client, node, platform).await,
                 SimCommand::Boot { simulator, node } => {
                     run::sim_boot(&client, node, simulator).await
                 }
@@ -464,17 +476,33 @@ async fn status(config: &Config) -> anyhow::Result<()> {
     println!("  system    {} {}", info.os, info.arch);
     println!("  protocol  {}", info.protocol_version);
     println!("  uptime    {}", format_uptime(info.uptime_ms));
+    println!("  targets   {}", targets_text(&info.targets));
     if nodes.paired.is_empty() {
         println!("  nodes     none paired (`rig pair` on the Mac, then `rig node add`)");
     }
     for node in &nodes.paired {
+        let targets = match &node.link {
+            rig_proto::methods::NodeLink::Connected { info } => {
+                format!(", targets: {}", targets_text(&info.targets))
+            }
+            _ => String::new(),
+        };
         println!(
-            "  node      {} {}",
+            "  node      {} {}{targets}",
             node.entry.name,
             node::link_text(&node.link)
         );
     }
     Ok(())
+}
+
+/// `ios-sim, android-emu`, or why there are none.
+fn targets_text(targets: &[String]) -> String {
+    if targets.is_empty() {
+        "none (no Xcode, no Android SDK)".to_owned()
+    } else {
+        targets.join(", ")
+    }
 }
 
 fn format_uptime(ms: u64) -> String {
@@ -540,6 +568,17 @@ mod tests {
             &["rig", "shot", "-o", "out.png"],
             &["rig", "shot", "--simulator", "iPhone 17", "--node", "mac"],
             &["rig", "sim", "list"],
+            &["rig", "sim", "list", "--platform", "android"],
+            &["rig", "run", "--target", "android-emu"],
+            &[
+                "rig",
+                "run",
+                "examples/HelloRigAndroid",
+                "-t",
+                "android-device",
+                "-d",
+                "emulator-5554",
+            ],
             &["rig", "sim", "boot", "iPhone 17"],
             &["rig", "logs", "--follow"],
             &["rig", "logs", "3"],

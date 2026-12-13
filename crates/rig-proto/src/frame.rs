@@ -1,5 +1,5 @@
 //! Binary frames: a 16-byte header followed by the payload (a file chunk or
-//! one JPEG frame).
+//! one screen image: a JPEG from an iOS simulator, a PNG from Android).
 //!
 //! Header layout, all integers big-endian:
 //!
@@ -23,7 +23,8 @@ pub const FRAME_VERSION: u8 = 1;
 pub enum FrameKind {
     /// A chunk of a file being synced (`sync.put`).
     FileChunk = 1,
-    /// One JPEG image of a simulator screen (`sim.frame`).
+    /// One image of a simulator or Android screen (`sim.frame`): a JPEG or
+    /// a PNG, told apart by its first bytes.
     SimFrame = 2,
 }
 

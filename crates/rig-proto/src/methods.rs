@@ -61,7 +61,20 @@ pub struct NodeInfo {
     /// Milliseconds since this `rigd` started.
     #[ts(type = "number")]
     pub uptime_ms: u64,
+    /// What this `rigd` can run apps on: `ios-sim` (a Mac with Xcode),
+    /// `android-emu` and `android-device` (an Android SDK is installed).
+    #[serde(default)]
+    pub targets: Vec<String>,
 }
+
+/// Run target: an iOS simulator on a Mac.
+pub const TARGET_IOS_SIM: &str = "ios-sim";
+/// Run target: an Android emulator on the machine whose `rigd` runs it.
+pub const TARGET_ANDROID_EMU: &str = "android-emu";
+/// Run target: an Android device `adb` sees on that machine.
+pub const TARGET_ANDROID_DEVICE: &str = "android-device";
+/// Every run target, in the order a client should offer them.
+pub const TARGETS: [&str; 3] = [TARGET_IOS_SIM, TARGET_ANDROID_EMU, TARGET_ANDROID_DEVICE];
 
 /// A message `rigd` pushes without being asked: its name and payload.
 pub trait NotificationMethod {
@@ -926,26 +939,50 @@ impl Method for XcodeCancel {
 // ------------------------------------------------------- simulators, run
 //
 // On the PC, `sim.*` and `run.*` take an optional node, like `build.start`;
-// rigd passes them on as `simctl.*` over the node link. Screen frames are
-// binary frames (`FrameKind::SimFrame`) tagged with the stream's id, each
-// one a whole JPEG image.
+// rigd passes them on as `simctl.*` over the node link. Android emulators
+// and devices on this machine are reported as simulators too (platform
+// `android`) and handled here, with no node. Screen frames are binary
+// frames (`FrameKind::SimFrame`) tagged with the stream's id, each one a
+// whole image: a JPEG (iOS simulators) or a PNG (Android). Read the
+// payload's first bytes to tell which.
 
-/// An iOS simulator on a node, from `simctl list devices`.
+/// An iOS simulator on a node, from `simctl list devices`, or an Android
+/// emulator or device on this machine.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct Simulator {
+    /// The simulator's UDID. For Android, the device's id: its adb serial
+    /// (`emulator-5554`), or `avd:<name>` for an emulator not running yet.
     pub udid: String,
-    /// Such as `iPhone 17`.
+    /// Such as `iPhone 17` or `Medium_Phone_API_37.0`.
     pub name: String,
-    /// Such as `iOS 26.2`.
+    /// Such as `iOS 26.2` or `Android 17 (API 37)`; may be empty for an
+    /// Android emulator that is not running.
     pub runtime: String,
-    /// simctl's word for it: `Booted`, `Shutdown`, `Booting`...
+    /// simctl's word for it: `Booted`, `Shutdown`, `Booting`... (Android
+    /// uses the same words, and `Offline` or `Unauthorized` as adb does.)
     pub state: String,
+    /// `ios` or `android`.
+    #[serde(default = "ios_platform")]
+    pub platform: String,
+}
+
+/// [`Simulator::platform`] of an iOS simulator.
+pub const PLATFORM_IOS: &str = "ios";
+/// [`Simulator::platform`] of an Android emulator or device.
+pub const PLATFORM_ANDROID: &str = "android";
+
+fn ios_platform() -> String {
+    PLATFORM_IOS.to_owned()
 }
 
 impl Simulator {
     pub fn is_booted(&self) -> bool {
         self.state == "Booted"
+    }
+
+    pub fn is_android(&self) -> bool {
+        self.platform == PLATFORM_ANDROID
     }
 }
 
@@ -957,6 +994,12 @@ pub struct NodeParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub node: Option<String>,
+    /// For `sim.list`: only `ios` (the node's simulators) or only `android`
+    /// (this machine's emulators and devices). Default: both, as far as a
+    /// Mac is paired and this machine has an Android SDK.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub platform: Option<String>,
 }
 
 /// Params naming a simulator on a node.
@@ -972,7 +1015,8 @@ pub struct SimParams {
     pub simulator: Option<String>,
 }
 
-/// `sim.list` (local): the node's iOS simulators.
+/// `sim.list` (local): the node's iOS simulators, then this machine's
+/// Android emulators and devices.
 pub struct SimList;
 
 impl Method for SimList {
@@ -1045,6 +1089,10 @@ pub struct StreamParams {
 /// app there. Returns the job at once; its log carries the build and then
 /// the app's output. The job ends when the app exits or with `run.stop`.
 /// Starting a project again stops its earlier run first.
+///
+/// With an Android target the work happens on this machine instead, with
+/// no node and no sync: Gradle builds, `adb` installs and launches, and the
+/// app's logcat is the job's output.
 pub struct RunStart;
 
 impl Method for RunStart {
@@ -1054,23 +1102,34 @@ impl Method for RunStart {
 }
 
 /// A run's log line that starts with this comes just before the app is
-/// launched (the rest of the line is its bundle id): the build and install
+/// launched (the rest of the line is its bundle id or Android package): the
+/// build and install
 /// are done, and the app's own output follows.
 pub const LAUNCH_MARK: &str = "rig: launching ";
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct RunStartParams {
-    /// The folder holding the Xcode project, inside a git repository.
+    /// The folder holding the Xcode project, inside a git repository; for
+    /// Android, the folder holding the Gradle project (`gradlew`).
     pub path: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub node: Option<String>,
-    /// A simulator's UDID or name. Default: a booted iPhone, else the
-    /// newest iPhone.
+    /// A simulator's UDID or name, or an Android device's id
+    /// (`emulator-5554`, `avd:<name>`) or name. Default: a booted iPhone,
+    /// else the newest iPhone; for Android, a booted emulator, else the
+    /// first one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub simulator: Option<String>,
+    /// `ios-sim`, `android-emu` or `android-device`. Default: Android when
+    /// `simulator` names an Android device; else `ios-sim` when a Mac is
+    /// paired; else `android-emu` when this machine has an Android SDK.
+    /// For Android, `scheme` names the Gradle module (default: the app's).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub target: Option<String>,
     /// `destination` is ignored: the simulator decides it.
     #[serde(flatten)]
     pub build: BuildOptions,
@@ -1194,6 +1253,25 @@ mod tests {
             serde_json::to_value(&params).unwrap(),
             json!({"path": "/src/app", "scheme": "App"})
         );
+    }
+
+    #[test]
+    fn older_json_still_reads() {
+        let sim: Simulator = serde_json::from_value(
+            json!({"udid": "A", "name": "iPhone 17", "runtime": "iOS 26.2", "state": "Booted"}),
+        )
+        .unwrap();
+        assert_eq!(sim.platform, PLATFORM_IOS);
+        assert!(!sim.is_android());
+        assert_eq!(serde_json::to_value(&sim).unwrap()["platform"], "ios");
+        let info: NodeInfo = serde_json::from_value(json!({
+            "name": "mac", "version": "0.1.0", "protocol_version": 1,
+            "os": "macos", "arch": "aarch64", "uptime_ms": 5
+        }))
+        .unwrap();
+        assert!(info.targets.is_empty());
+        let run: RunStartParams = serde_json::from_value(json!({"path": "/src/app"})).unwrap();
+        assert_eq!(run.target, None);
     }
 
     #[test]

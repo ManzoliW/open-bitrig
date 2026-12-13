@@ -19,6 +19,7 @@ futures-util.workspace = true
 gethostname.workspace = true
 mdns-sd.workspace = true
 rig-agent.workspace = true
+rig-android.workspace = true
 rig-apple.workspace = true
 rig-core.workspace = true
 rig-proto.workspace = true

@@ -1707,6 +1707,7 @@ dependencies = [
  "gethostname",
  "mdns-sd",
  "rig-agent",
+ "rig-android",
  "rig-apple",
  "rig-core",
  "rig-mcp",

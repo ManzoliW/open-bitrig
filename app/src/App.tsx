@@ -218,6 +218,7 @@ function Workspace({ client }: { client: RigClient }) {
         path,
         scheme: options.scheme.trim() || undefined,
         configuration: options.configuration,
+        target: options.target || undefined,
       });
       setError(null);
       openTab(BUILD_TAB + job.id);
@@ -244,6 +245,7 @@ function Workspace({ client }: { client: RigClient }) {
   };
 
   const byId = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
+  const targets = useMemo(() => availableTargets(node, nodes), [node, nodes]);
   const listed = new Set(projects.map((p) => p.path));
   const others = agents.filter((a) => !listed.has(a.repo));
 
@@ -261,6 +263,7 @@ function Workspace({ client }: { client: RigClient }) {
               key={project.path}
               project={project}
               agents={agents.filter((a) => a.repo === project.path)}
+              targets={targets}
               active={active}
               onSelect={openTab}
               onSpawn={(cmd, branch, args) => spawn(project.path, cmd, branch, args)}
@@ -397,6 +400,8 @@ function AddProject({ onOpen }: { onOpen: (path: string) => Promise<void> }) {
 type SectionProps = {
   project: Project;
   agents: AgentInfo[];
+  /** Run targets some node (or this machine) advertises. */
+  targets: string[];
   active: string | null;
   onSelect: (id: string) => void;
   onSpawn: (cmd: string, branch: string, args: string) => Promise<boolean>;
@@ -405,7 +410,33 @@ type SectionProps = {
   onClose: () => void;
 };
 
-type BuildChoice = { scheme: string; destination: string; configuration: string };
+type BuildChoice = {
+  scheme: string;
+  destination: string;
+  configuration: string;
+  /** A run target, or "" to let rigd pick. */
+  target: string;
+};
+
+/** Run targets, in the order rig-proto lists them, with names for people. */
+const TARGET_NAMES: [string, string][] = [
+  ["ios-sim", "iOS Simulator (Mac)"],
+  ["android-emu", "Android emulator (this machine)"],
+  ["android-device", "Android device (this machine)"],
+];
+
+/** The targets this machine and the connected nodes advertise. */
+export function availableTargets(node: NodeInfo | null, nodes: NodeListResult | null): string[] {
+  const all = new Set(node?.targets ?? []);
+  for (const paired of nodes?.paired ?? []) {
+    if (paired.link.state === "connected") paired.link.info.targets.forEach((t) => all.add(t));
+  }
+  return TARGET_NAMES.map(([target]) => target).filter((target) => all.has(target));
+}
+
+function targetName(target: string): string {
+  return TARGET_NAMES.find(([t]) => t === target)?.[1] ?? target;
+}
 
 /** `folder` (relative, `/` separators) inside `root`, in the root's style. */
 function joinPath(root: string, folder: string): string {
@@ -418,6 +449,7 @@ function joinPath(root: string, folder: string): string {
 function ProjectSection({
   project,
   agents,
+  targets,
   active,
   onSelect,
   onSpawn,
@@ -489,7 +521,12 @@ function ProjectSection({
         </form>
       )}
       {buildForm && (
-        <BuildForm onBuild={onBuild} onRun={onRun} onDone={() => setBuildForm(false)} />
+        <BuildForm
+          targets={targets}
+          onBuild={onBuild}
+          onRun={onRun}
+          onDone={() => setBuildForm(false)}
+        />
       )}
       <AgentList agents={agents} active={active} onSelect={onSelect} />
     </section>
@@ -497,10 +534,12 @@ function ProjectSection({
 }
 
 function BuildForm({
+  targets,
   onBuild,
   onRun,
   onDone,
 }: {
+  targets: string[];
   onBuild: (folder: string, options: BuildChoice) => Promise<boolean>;
   onRun: (folder: string, options: BuildChoice) => Promise<boolean>;
   onDone: () => void;
@@ -509,10 +548,16 @@ function BuildForm({
   const [scheme, setScheme] = useState("");
   const [destination, setDestination] = useState("");
   const [configuration, setConfiguration] = useState("Debug");
+  const [target, setTarget] = useState("");
   const [busy, setBusy] = useState(false);
   const start = async (action: typeof onBuild) => {
     setBusy(true);
-    const ok = await action(folder, { scheme, destination, configuration });
+    const ok = await action(folder, {
+      scheme,
+      destination,
+      configuration,
+      target: targets.includes(target) ? target : "",
+    });
     setBusy(false);
     if (ok) onDone();
   };
@@ -526,7 +571,7 @@ function BuildForm({
         Folder
         <input
           value={folder}
-          placeholder="with the .xcodeproj, e.g. examples/HelloRig"
+          placeholder="with the .xcodeproj or gradlew, e.g. examples/HelloRig"
           onChange={(e) => setFolder(e.target.value)}
           spellCheck={false}
         />
@@ -555,6 +600,17 @@ function BuildForm({
           <option>Release</option>
         </select>
       </label>
+      <label>
+        Target
+        <select value={target} onChange={(e) => setTarget(e.target.value)}>
+          <option value="">Automatic</option>
+          {targets.map((t) => (
+            <option key={t} value={t}>
+              {targetName(t)}
+            </option>
+          ))}
+        </select>
+      </label>
       <div className="form-actions">
         <button type="submit" disabled={busy}>
           {busy ? "Starting…" : "Build on the Mac"}
@@ -562,10 +618,10 @@ function BuildForm({
         <button
           type="button"
           disabled={busy}
-          title="Build for an iOS simulator, install and launch, and show its screen"
+          title="Build for the target (an iOS simulator or an Android emulator), install and launch, and show its screen"
           onClick={() => void start(onRun)}
         >
-          Run on a simulator
+          Run
         </button>
       </div>
     </form>
@@ -671,6 +727,9 @@ function NodePanel({ node, nodes }: { node: NodeInfo | null; nodes: NodeListResu
             {node.os}/{node.arch} · rigd {node.version} · up {formatUptime(node.uptime_ms)}
           </div>
         )}
+        {node && node.targets.length > 0 && (
+          <div className="muted small">Runs: {node.targets.map(targetName).join(", ")}</div>
+        )}
       </div>
       {nodes?.paired.map((paired) => {
         const link = paired.link;
@@ -688,6 +747,11 @@ function NodePanel({ node, nodes }: { node: NodeInfo | null; nodes: NodeListResu
                   ? "connecting…"
                   : `offline: ${link.error}`}
             </div>
+            {link.state === "connected" && link.info.targets.length > 0 && (
+              <div className="muted small">
+                Runs: {link.info.targets.map(targetName).join(", ")}
+              </div>
+            )}
           </div>
         );
       })}

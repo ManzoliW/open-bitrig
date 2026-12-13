@@ -6,7 +6,7 @@ use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use rig_proto::methods::Simulator;
+use rig_proto::methods::{PLATFORM_IOS, Simulator};
 use serde::Deserialize;
 
 use crate::AppleError;
@@ -60,6 +60,7 @@ pub fn parse_devices(json: &str) -> Result<Vec<Simulator>, AppleError> {
                     name: d.name,
                     runtime: runtime.clone(),
                     state: d.state,
+                    platform: PLATFORM_IOS.to_owned(),
                 })
         })
         .collect();
