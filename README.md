@@ -192,6 +192,8 @@ out, the simulator is a booted iPhone, else the newest iPhone. The Mac needs
 the iOS platform: Xcode › Settings › Components, or
 `xcodebuild -downloadPlatform iOS`.
 
+For Android, `examples/HelloRigAndroid` is the matching sample app (see its README).
+
 In the app, **Run on a simulator** under a project shows the simulator's
 screen live (a few frames a second, when it changes) beside the log, with
 **Save PNG**.

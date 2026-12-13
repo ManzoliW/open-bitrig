@@ -1,0 +1,11 @@
+--- a/examples/HelloRigAndroid/app/src/main/java/dev/rig/hellorig/MainActivity.kt
++++ b/examples/HelloRigAndroid/app/src/main/java/dev/rig/hellorig/MainActivity.kt
+@@ -5,7 +5,7 @@ import android.os.Bundle
+ import android.widget.*
+
+ class MainActivity : Activity() {
+-    private val title by lazy<TextView> { TextView(this).apply { text = "Hello, rig!"; textSize = 34f } }
++    private val title by lazy<TextView> { Txt(this).apply { text = "Hello, rig!"; textSize = 34f } }
+     private val subtitle by lazy { TextView(this).apply { text = "Built anywhere, driven from anywhere." } }
+     private val button by lazy { Button(this) }
+     private var taps = 0

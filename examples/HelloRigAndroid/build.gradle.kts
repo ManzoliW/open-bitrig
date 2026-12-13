@@ -1,0 +1,4 @@
+// AGP 9 compiles Kotlin itself (built-in Kotlin), so no separate Kotlin plugin.
+plugins {
+    id("com.android.application") version "9.5.3" apply false
+}
