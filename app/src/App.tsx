@@ -404,16 +404,21 @@ function Workspace({ client }: { client: RigClient }) {
             label={panel === "preview" ? "Runs" : "Builds"}
             onSelect={(id) => openTab(BUILD_TAB + id)}
           />
-          {selectedJob ? (
-            <BuildView
-              key={selectedJob.info.id}
-              client={client}
-              job={selectedJob}
-              visible
-              onCancel={() => void cancelBuild(selectedJob.info.id)}
-              onLoad={() => void load(selectedJob.info.id).catch(report)}
-            />
-          ) : (
+          {(["preview", "build"] as const).map((kind) => {
+            const id = selectedJobs[kind];
+            const job = id ? jobs[id] : undefined;
+            return job ? (
+              <BuildView
+                key={`${kind}:${job.info.id}`}
+                client={client}
+                job={job}
+                visible={kind === panel}
+                onCancel={() => void cancelBuild(job.info.id)}
+                onLoad={() => void load(job.info.id).catch(report)}
+              />
+            ) : null;
+          })}
+          {!selectedJob && (
             <div className="inspector-empty">
               <span className="inspector-empty-icon" aria-hidden="true">{panel === "preview" ? "▣" : "⌁"}</span>
               <strong>{panel === "preview" ? "No preview selected" : "No build selected"}</strong>
