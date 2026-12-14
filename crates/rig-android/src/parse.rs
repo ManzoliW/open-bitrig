@@ -200,9 +200,18 @@ fn framework_noise(priority: u8, tag: &str, package: &str) -> bool {
     if !matches!(priority, b'V' | b'D' | b'I') {
         return false;
     }
-    FRAMEWORK_TAGS.contains(&tag)
-        || tag.starts_with("VRI[")
-        || (tag.len() >= 8 && package.ends_with(tag))
+    FRAMEWORK_TAGS.contains(&tag) || tag.starts_with("VRI[") || tag == runtime_tag(package)
+}
+
+/// The tag Android's runtime logs under for a process: its name, cut to
+/// the last 15 characters (`dev.rig.hellorig` gives `ev.rig.hellorig`).
+fn runtime_tag(package: &str) -> &str {
+    // Package names are ASCII, so this is a character boundary.
+    package
+        .char_indices()
+        .rev()
+        .nth(14)
+        .map_or(package, |(i, _)| &package[i..])
 }
 
 /// One `logcat -v brief` line (`I/Tag(  123): message`) as the text rig
@@ -625,6 +634,11 @@ launchable-activity: name='dev.rig.hellorig.MainActivity'  label='' icon=''\n";
                 "I/Choreographer2(14906): an app tag that only looks alike",
                 "Choreographer2: an app tag that only looks alike",
             ),
+            // The app's own tag, though the package name ends with it.
+            (
+                "I/hellorig(14906): tapped 1 times",
+                "hellorig: tapped 1 times",
+            ),
         ];
         for (line, shown) in kept {
             assert_eq!(logcat_line(line, q).as_deref(), Some(shown), "{line}");
@@ -642,6 +656,13 @@ launchable-activity: name='dev.rig.hellorig.MainActivity'  label='' icon=''\n";
             assert_eq!(logcat_line(line, q), None, "{line}");
             assert!(logcat_line(line, None).is_some(), "{line} without quiet");
         }
+    }
+
+    #[test]
+    fn runtime_tag_is_the_last_15_characters() {
+        assert_eq!(runtime_tag("dev.rig.hellorig"), "ev.rig.hellorig");
+        assert_eq!(runtime_tag("com.example"), "com.example");
+        assert_eq!(runtime_tag("abcdefghijklmno"), "abcdefghijklmno");
     }
 
     fn lines(s: &str) -> Vec<String> {
