@@ -98,16 +98,23 @@ From a terminal this is harmless, since `rigd`'s output is the console
 itself. Anything that pipes or redirects `rigd`'s output (a service
 wrapper, `rigd > rigd.log`, CI, a test harness) waits for that daemon, or
 finds the log file locked, until it exits or `gradlew --stop` ends it.
-Fixes, none taken yet:
+The fix, taken (William agreed to the exception): at `rigd`'s start on
+Windows, `crates/rigd/src/std_handles.rs` clears `HANDLE_FLAG_INHERIT` on
+its three std handles with `SetHandleInformation` (`windows-sys`, already in
+the dependency tree through tokio). Children that share `rigd`'s console
+still get it, since `Stdio::inherit` makes its own inheritable duplicate per
+spawn. It is the workspace's one `unsafe`: the lint went from `forbid` to
+`deny`, and the module has the only `#[allow(unsafe_code)]`, with SAFETY
+notes. Measured again, same harness and build: with the Gradle daemon still
+running, `rigd`'s stdout and stderr reached end of file 20 ms after the
+kill (before: still open 10 s later).
 
-- at `rigd`'s start on Windows, `SetHandleInformation` on its three std
-  handles to clear `HANDLE_FLAG_INHERIT` (a few lines of `windows-sys`, but
-  `unsafe`, which the workspace forbids outright: it would need `deny`
-  instead of `forbid` and one documented `allow`);
-- or spawn children with an explicit handle list
-  (`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`), which std only offers on nightly;
-- or a shorter idle timeout for the daemon (`org.gradle.daemon.idletimeout`),
-  which only shortens the wait.
+Not taken: spawning with an explicit handle list
+(`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`, nightly-only in std), or a shorter
+daemon idle timeout (`org.gradle.daemon.idletimeout`, which only shortens
+the wait). The emulator's PowerShell `Start-Process` stays: `rig-android`
+also runs outside `rigd` (its own tests), where the caller's handles are
+not cleared.
 
 ## The JDK, and the console's code page
 

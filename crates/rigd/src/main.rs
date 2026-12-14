@@ -11,6 +11,8 @@ use rig_core::{Config, auth, config};
 use rigd::ServerState;
 use tokio::net::TcpListener;
 
+mod std_handles;
+
 /// rig daemon: serves clients and drives Mac build nodes.
 #[derive(Debug, Parser)]
 #[command(name = "rigd", version)]
@@ -22,6 +24,9 @@ struct Args {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    // Before anything is spawned: on Windows, children must not hold rigd's
+    // own stdio open after it exits.
+    std_handles::keep_out_of_children();
     let args = Args::parse();
     let config = match &args.config {
         Some(path) => Config::load_from(path),

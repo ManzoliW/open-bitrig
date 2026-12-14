@@ -1723,6 +1723,7 @@ dependencies = [
  "tokio-tungstenite 0.30.0",
  "toml",
  "tracing",
+ "windows-sys 0.61.2",
  "zstd",
 ]
 
