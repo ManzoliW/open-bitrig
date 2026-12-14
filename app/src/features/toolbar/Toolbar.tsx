@@ -1,0 +1,494 @@
+// The top bar: project, folder, scheme (or Gradle module), run target and
+// configuration, then Run / Build / Stop and the newest job's status. It
+// also owns the command palette and the global shortcuts.
+
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Bot,
+  CircleCheck,
+  CircleSlash,
+  CircleX,
+  Folder,
+  Hammer,
+  LoaderCircle,
+  Moon,
+  Play,
+  Plus,
+  RefreshCw,
+  Search,
+  Square,
+  Sun,
+  X,
+} from "lucide-react";
+import { sortedJobs, type JobState } from "../../lib/jobs";
+import { joinPath, targetName } from "../../lib/targets";
+import { BUILD_TAB, useWorkspace } from "../../shell/store";
+import type { Command } from "../palette/Palette";
+import { Palette } from "../../shell/lazy";
+import { notificationsCommand } from "../palette/notifications";
+// Packaging (decision 011): desktop-app commands.
+import { desktopCommands } from "../desktop/DesktopItems";
+import { addProject } from "../sidebar/folders";
+import {
+  chooseSource,
+  isAndroid,
+  loadProject,
+  loadSelection,
+  pickProject,
+  projectAgents,
+  projectJobs,
+  runningJob,
+  saveProject,
+  saveSelection,
+  sourceRoot,
+  type Selection,
+  type SourcePick,
+} from "./selection";
+import { isMac, keyLabel, shortcutFor } from "./shortcuts";
+import { currentTheme, toggleTheme, type Theme } from "./theme";
+import { useSchemes } from "./useSchemes";
+import "./toolbar.css";
+
+// The saved theme is applied in main.tsx, before the connection screen paints.
+
+const ICON = 15;
+
+export function Toolbar() {
+  const ws = useWorkspace();
+  const mac = useMemo(() => isMac(), []);
+
+  // --- The selection, remembered per project ---
+  const paths = ws.projects.map((p) => p.path);
+  const [wanted, setWanted] = useState(loadProject);
+  const project = pickProject(paths, wanted);
+  const [edits, setEdits] = useState<Record<string, Selection>>({});
+  const sel: Selection | null = project ? (edits[project] ?? loadSelection(project)) : null;
+  const update = (patch: Partial<Selection>) => {
+    if (!project || !sel) return;
+    const next = { ...sel, ...patch };
+    setEdits((e) => ({ ...e, [project]: next }));
+    saveSelection(project, next);
+  };
+  const chooseProject = useCallback((path: string) => {
+    setWanted(path);
+    saveProject(path);
+  }, []);
+
+  // --- Source: the main checkout or an agent's worktree ---
+  // By default the worktree of the agent whose tab was shown last, so Run
+  // after an agent's fix builds that fix.
+  const [lastAgent, setLastAgent] = useState<string | null>(null);
+  useEffect(() => {
+    if (ws.active && !ws.active.startsWith(BUILD_TAB)) setLastAgent(ws.active);
+  }, [ws.active]);
+  const [sourcePick, setSourcePick] = useState<SourcePick | null>(null);
+  const agents = projectAgents(ws.agents, project);
+  const source = chooseSource(ws.agents, project, lastAgent, sourcePick);
+  const root = project ? sourceRoot(ws.agents, project, source) : null;
+
+  const target = sel && ws.targets.includes(sel.target) ? sel.target : "";
+  // With no target picked rigd prefers a Mac, else this machine's Android SDK.
+  const android =
+    isAndroid(target) ||
+    (target === "" && !ws.targets.includes("ios-sim") && ws.targets.some(isAndroid));
+  // Build is xcodebuild on the Mac; only an Android target rules it out.
+  const canBuild = !isAndroid(target);
+  const path = root && sel ? joinPath(root, sel.folder) : null;
+  const schemes = useSchemes(ws.client, android ? null : path, ws.targets.includes("ios-sim"));
+
+  // --- Actions ---
+  const [starting, setStarting] = useState<"run" | "build" | null>(null);
+  const running = runningJob(ws.jobs, project, ws.agents);
+  const newest: JobState | null = projectJobs(ws.jobs, project, ws.agents)[0] ?? null;
+
+  const start = useCallback(
+    async (kind: "run" | "build") => {
+      if (!path || !sel || starting) return;
+      setStarting(kind);
+      const options = {
+        scheme: sel.scheme,
+        destination: "",
+        configuration: sel.configuration,
+        target,
+      };
+      await (kind === "run" ? ws.run(path, options) : ws.build(path, options));
+      setStarting(null);
+    },
+    [path, sel, starting, target, ws],
+  );
+  const run = () => void start("run");
+  const build = () => {
+    if (canBuild) void start("build");
+  };
+  const stop = () => {
+    if (running) void ws.cancelJob(running.info.id);
+  };
+
+  // --- Theme and palette ---
+  const [theme, setThemeState] = useState<Theme>(currentTheme);
+  const flipTheme = () => setThemeState(toggleTheme());
+  const [palette, setPalette] = useState(false);
+
+  // Shortcuts, in the capture phase so a terminal does not see Ctrl+K.
+  const actions = useRef({ run, build, stop });
+  actions.current = { run, build, stop };
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const inTerminal = e.target instanceof Element && e.target.closest(".xterm") !== null;
+      const hit = shortcutFor(e, mac, inTerminal);
+      if (!hit) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (hit === "palette") setPalette((p) => !p);
+      else actions.current[hit]();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [mac]);
+
+  // Built only while the palette is open.
+  const commands = (): Command[] => {
+    const list: Command[] = [];
+    if (project) {
+      list.push({ id: "run", label: "Run", hint: keyLabel("r", mac), icon: <Play size={14} />, run });
+      if (canBuild)
+        list.push({ id: "build", label: "Build", hint: keyLabel("b", mac), icon: <Hammer size={14} />, run: build });
+    }
+    if (running)
+      list.push({ id: "stop", label: `Stop ${running.info.title}`, hint: keyLabel(".", mac), icon: <Square size={14} />, run: stop });
+    for (const p of ws.projects) {
+      if (p.path === project) continue;
+      list.push({
+        id: "project:" + p.path,
+        label: `Switch to project ${p.name}`,
+        hint: "Project",
+        icon: <Folder size={14} />,
+        run: () => chooseProject(p.path),
+      });
+    }
+    for (const a of ws.agents) {
+      list.push({
+        id: "agent:" + a.id,
+        label: `Open agent ${a.cmd} · ${a.branch}`,
+        hint: a.status.state === "running" ? "Agent · running" : "Agent",
+        icon: <Bot size={14} />,
+        run: () => ws.openTab(a.id),
+      });
+    }
+    for (const j of sortedJobs(ws.jobs).slice(0, 20)) {
+      list.push({
+        id: "job:" + j.info.id,
+        label: `Open ${j.info.kind} ${j.info.title}`,
+        hint: statusLabel(j),
+        icon: <Hammer size={14} />,
+        run: () => ws.openTab(BUILD_TAB + j.info.id),
+      });
+    }
+    if (ws.active) {
+      const active = ws.active;
+      list.push({ id: "close-tab", label: "Close tab", icon: <X size={14} />, run: () => ws.closeTab(active) });
+    }
+    list.push({
+      id: "add-project",
+      label: "Add project…",
+      icon: <Plus size={14} />,
+      // The folder picker in the desktop app, the path input in a browser.
+      run: () => void addProject(ws.openProject),
+    });
+    if (!android && schemes.list !== null)
+      list.push({ id: "schemes", label: "Refresh schemes", icon: <RefreshCw size={14} />, run: schemes.reload });
+    list.push({
+      id: "theme",
+      label: `Toggle theme (${theme === "dark" ? "light" : "dark"})`,
+      icon: theme === "dark" ? <Sun size={14} /> : <Moon size={14} />,
+      run: flipTheme,
+    });
+    list.push(notificationsCommand());
+    // Packaging (decision 011): updates and start at login, desktop app only.
+    list.push(...desktopCommands());
+    return list;
+  };
+
+  const noProject = !project || !sel;
+  return (
+    <header className="toolbar">
+      <span className="brand">rig</span>
+
+      <div className="tb-group" role="group" aria-label="What to run">
+        <select
+          className="tb-select tb-project"
+          aria-label="Project"
+          title={project ?? "Add a project in the sidebar"}
+          value={project ?? ""}
+          disabled={ws.projects.length === 0}
+          onChange={(e) => chooseProject(e.target.value)}
+        >
+          {ws.projects.length === 0 && <option value="">No project</option>}
+          {ws.projects.map((p) => (
+            <option key={p.path} value={p.path}>
+              {p.name}
+            </option>
+          ))}
+        </select>
+        {agents.length > 0 && project && (
+          <select
+            className="tb-select tb-source"
+            aria-label="Source"
+            title={`What Run and Build use: ${root}`}
+            value={source}
+            onChange={(e) => setSourcePick({ project, agent: e.target.value, context: lastAgent })}
+          >
+            <option value="">Main checkout</option>
+            {agents.map((a) => (
+              <option key={a.id} value={a.id}>
+                {`${a.cmd} · ${a.branch}`}
+              </option>
+            ))}
+          </select>
+        )}
+        <FolderField
+          key={project ?? ""}
+          value={sel?.folder ?? ""}
+          disabled={noProject}
+          onCommit={(folder) => update({ folder, scheme: "" })}
+        />
+        {android ? (
+          <input
+            className="tb-input tb-module"
+            aria-label="Module"
+            title="The Gradle module to run (automatic: the app module)"
+            placeholder="app module"
+            value={sel?.scheme ?? ""}
+            disabled={noProject}
+            spellCheck={false}
+            onChange={(e) => update({ scheme: e.target.value })}
+          />
+        ) : (
+          <SchemePicker
+            value={sel?.scheme ?? ""}
+            schemes={schemes.list?.schemes ?? []}
+            error={schemes.error}
+            loading={schemes.loading}
+            disabled={noProject}
+            onChange={(scheme) => update({ scheme })}
+            onReload={schemes.reload}
+          />
+        )}
+        <select
+          className="tb-select"
+          aria-label="Run target"
+          title="Where Run installs and launches the app"
+          value={target}
+          disabled={noProject}
+          onChange={(e) => update({ target: e.target.value })}
+        >
+          <option value="">Automatic target</option>
+          {ws.targets.map((t) => (
+            <option key={t} value={t}>
+              {targetName(t)}
+            </option>
+          ))}
+        </select>
+        <select
+          className="tb-select"
+          aria-label="Configuration"
+          value={sel?.configuration ?? "Debug"}
+          disabled={noProject}
+          onChange={(e) => update({ configuration: e.target.value === "Release" ? "Release" : "Debug" })}
+        >
+          <option>Debug</option>
+          <option>Release</option>
+        </select>
+      </div>
+
+      <div className="tb-group" role="group" aria-label="Actions">
+        <button
+          className="tb-button tb-run"
+          aria-label="Run"
+          title={`Build, install and launch on the target (${keyLabel("r", mac)})`}
+          disabled={noProject || starting !== null}
+          onClick={run}
+        >
+          {starting === "run" ? <LoaderCircle size={ICON} className="tb-spin" /> : <Play size={ICON} />}
+          <span>Run</span>
+        </button>
+        <button
+          className="tb-button"
+          aria-label="Build"
+          title={canBuild ? `Build on the Mac (${keyLabel("b", mac)})` : "Android builds as part of Run"}
+          disabled={noProject || !canBuild || starting !== null}
+          onClick={build}
+        >
+          {starting === "build" ? <LoaderCircle size={ICON} className="tb-spin" /> : <Hammer size={ICON} />}
+          <span>Build</span>
+        </button>
+        <button
+          className="tb-button tb-stop"
+          aria-label="Stop"
+          title={running ? `Stop ${running.info.title} (${keyLabel(".", mac)})` : "Nothing running in this project"}
+          disabled={!running}
+          onClick={stop}
+        >
+          <Square size={ICON - 2} fill="currentColor" />
+        </button>
+      </div>
+
+      {newest && <JobBadge job={newest} onOpen={() => ws.openTab(BUILD_TAB + newest.info.id)} />}
+
+      <span className="spacer" />
+
+      <button
+        className="tb-button tb-palette"
+        aria-label="Open palette"
+        aria-keyshortcuts={mac ? "Meta+K" : "Control+K"}
+        title="Commands, projects, agents and builds"
+        onClick={() => setPalette(true)}
+      >
+        <Search size={ICON - 1} />
+        <kbd>{keyLabel("k", mac)}</kbd>
+      </button>
+      <button
+        className="tb-button tb-icon"
+        aria-label={theme === "dark" ? "Switch to the light theme" : "Switch to the dark theme"}
+        title={theme === "dark" ? "Light theme" : "Dark theme"}
+        onClick={flipTheme}
+      >
+        {theme === "dark" ? <Sun size={ICON} /> : <Moon size={ICON} />}
+      </button>
+
+      {/* Loaded on first open; the shortcut above lives in this chunk. */}
+      {palette && (
+        <Suspense fallback={null}>
+          <Palette open commands={commands()} onClose={() => setPalette(false)} />
+        </Suspense>
+      )}
+    </header>
+  );
+}
+
+/** The folder inside the project, saved on Enter or when it loses focus. */
+function FolderField({
+  value,
+  disabled,
+  onCommit,
+}: {
+  value: string;
+  disabled: boolean;
+  onCommit: (folder: string) => void;
+}) {
+  const [draft, setDraft] = useState(value);
+  const commit = () => {
+    const folder = draft.trim().replace(/^[\\/.]+|[\\/]+$/g, "");
+    setDraft(folder);
+    if (folder !== value) onCommit(folder);
+  };
+  return (
+    <label className="tb-folder" title="Folder inside the project with the .xcodeproj, Package.swift or gradlew">
+      <Folder size={13} aria-hidden="true" />
+      <input
+        className="tb-input"
+        aria-label="Folder"
+        placeholder="project root"
+        value={draft}
+        disabled={disabled}
+        spellCheck={false}
+        onChange={(e) => setDraft(e.target.value)}
+        onBlur={commit}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") commit();
+          if (e.key === "Escape") setDraft(value);
+        }}
+      />
+    </label>
+  );
+}
+
+function SchemePicker({
+  value,
+  schemes,
+  error,
+  loading,
+  disabled,
+  onChange,
+  onReload,
+}: {
+  value: string;
+  schemes: string[];
+  error: string | null;
+  loading: boolean;
+  disabled: boolean;
+  onChange: (scheme: string) => void;
+  onReload: () => void;
+}) {
+  // A remembered scheme stays selectable before the list comes back.
+  const options = value && !schemes.includes(value) ? [value, ...schemes] : schemes;
+  return (
+    <span className="tb-scheme">
+      <select
+        className="tb-select"
+        aria-label="Scheme"
+        title={error ? `Schemes not listed: ${error}` : "The Xcode scheme to build"}
+        value={value}
+        disabled={disabled}
+        onChange={(e) => onChange(e.target.value)}
+      >
+        <option value="">Automatic scheme</option>
+        {options.map((s) => (
+          <option key={s} value={s}>
+            {s}
+          </option>
+        ))}
+      </select>
+      <button
+        className="tb-button tb-icon tb-reload"
+        aria-label="List schemes"
+        title={error ? `Schemes not listed: ${error}. Try again` : "List the schemes on the Mac"}
+        disabled={disabled || loading}
+        onClick={onReload}
+      >
+        <RefreshCw size={12} className={loading ? "tb-spin" : undefined} />
+      </button>
+    </span>
+  );
+}
+
+function statusLabel(job: JobState): string {
+  const run = job.info.kind === "run";
+  switch (job.info.status) {
+    case "running":
+      return run ? "Running" : "Building";
+    case "succeeded":
+      return run ? "Exited" : "Succeeded";
+    case "failed":
+      return "Failed";
+    case "cancelled":
+      return run ? "Stopped" : "Cancelled";
+  }
+}
+
+function JobBadge({ job, onOpen }: { job: JobState; onOpen: () => void }) {
+  const { status, errors, warnings, title } = job.info;
+  const icon =
+    status === "running" ? (
+      <LoaderCircle size={14} className="tb-spin" />
+    ) : status === "succeeded" ? (
+      <CircleCheck size={14} />
+    ) : status === "failed" ? (
+      <CircleX size={14} />
+    ) : (
+      <CircleSlash size={14} />
+    );
+  return (
+    <button
+      className={`tb-status ${status}`}
+      title={`${title}: ${statusLabel(job)}. Open its tab`}
+      aria-label={`Newest job: ${title}, ${statusLabel(job)}${errors ? `, ${errors} errors` : ""}`}
+      onClick={onOpen}
+    >
+      {icon}
+      <span className="tb-status-text">{statusLabel(job)}</span>
+      {errors > 0 && <span className="tb-count error">{errors}</span>}
+      {warnings > 0 && <span className="tb-count warning">{warnings}</span>}
+    </button>
+  );
+}

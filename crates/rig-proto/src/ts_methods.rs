@@ -102,6 +102,13 @@ pub(crate) fn render(cfg: &Config) -> String {
         method::<AgentInput>(cfg, &mut imports),
         method::<AgentResize>(cfg, &mut imports),
         method::<AgentKill>(cfg, &mut imports),
+        method::<AgentDiff>(cfg, &mut imports),
+        method::<AgentShipInfo>(cfg, &mut imports),
+        method::<AgentCommit>(cfg, &mut imports),
+        method::<AgentMerge>(cfg, &mut imports),
+        method::<AgentDiscard>(cfg, &mut imports),
+        method::<AgentPr>(cfg, &mut imports),
+        method::<AgentSeen>(cfg, &mut imports),
     ]
     .concat();
     let notifications = [
@@ -111,6 +118,10 @@ pub(crate) fn render(cfg: &Config) -> String {
         notification::<JobLog>(cfg, &mut imports),
         notification::<JobDiagnostic>(cfg, &mut imports),
         notification::<JobDone>(cfg, &mut imports),
+        notification::<AgentChanged>(cfg, &mut imports),
+        notification::<AgentRemoved>(cfg, &mut imports),
+        notification::<ProjectChanged>(cfg, &mut imports),
+        notification::<NodeChanged>(cfg, &mut imports),
     ]
     .concat();
 

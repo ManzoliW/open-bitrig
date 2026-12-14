@@ -240,7 +240,7 @@ pub async fn run_start(
         return android::run_start(state, params, target).await;
     }
     let (node, client) = state.nodes.client(params.node.as_deref())?;
-    let (root, dir) = build::locate(&params.path).await?;
+    let (root, dir) = build::locate(state, &params.path).await?;
     let sims = node_sims(&node, &client).await?;
     let simulator = sim::choose_for_run(&sims, params.simulator.as_deref()).map_err(failed)?;
     let title = format!(

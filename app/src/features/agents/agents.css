@@ -1,0 +1,488 @@
+/* Agents: sidebar rows, status icons, the agent tab (terminal / changes)
+   and the new-agent dialog. Colours come from the tokens in styles.css. */
+
+/* Status icon. Also a `.dot` (for tests and the old selectors), so undo
+   the dot's disc. */
+svg.dot.agent-status,
+svg.dot.agent-status.running,
+svg.dot.agent-status.exited {
+  width: 14px;
+  height: 14px;
+  border-radius: 0;
+  background: none;
+  margin-right: 6px;
+  color: var(--muted);
+}
+svg.dot.agent-status.running {
+  color: var(--green);
+  animation: agent-pulse 1.6s ease-in-out infinite;
+}
+svg.dot.agent-status.failed {
+  color: var(--red);
+}
+@keyframes agent-pulse {
+  50% {
+    opacity: 0.55;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  svg.dot.agent-status.running {
+    animation: none;
+  }
+}
+
+/* Attention: the agent needs the user (rigd's `attention`). A bell beside
+   the row or tab label, separate from the status icon. */
+.attention-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin-left: var(--space-1);
+  border-radius: 50%;
+  color: var(--bg);
+  background: var(--yellow);
+}
+.attention-badge.done {
+  background: var(--green);
+}
+.attention-badge.failed {
+  background: var(--red);
+}
+.agent.attention .agent-branch {
+  font-weight: 600;
+}
+
+/* Sidebar rows */
+/* One line: status icon, branch, then "claude · 5m" on the right. */
+.agent {
+  align-items: center;
+}
+.agent-text {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  min-width: 0;
+  flex: 1;
+}
+.agent-branch {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.agent-meta {
+  flex: none;
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+/* The agent's tab */
+.agent-view {
+  position: absolute;
+  inset: 0;
+  flex-direction: column;
+  background: var(--bg);
+}
+.agent-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-1) var(--space-2);
+  border-bottom: 1px solid var(--line);
+  min-height: 34px;
+}
+.agent-bar-info {
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.agent-body {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+
+.segmented {
+  display: inline-flex;
+  padding: 2px;
+  gap: 2px;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  flex: none;
+}
+.segmented button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 10px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--muted);
+}
+.segmented button:hover {
+  color: var(--text);
+  border-color: transparent;
+}
+.segmented button.on {
+  background: var(--bg);
+  color: var(--text);
+  border-color: var(--line);
+}
+
+.agent-ui .icon-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.agent-ui .icon-button.quiet {
+  background: none;
+  border-color: transparent;
+  color: var(--muted);
+  padding: 4px;
+}
+.agent-ui .icon-button.quiet:hover {
+  color: var(--text);
+}
+.agent-ui .spin {
+  animation: agent-spin 0.8s linear infinite;
+}
+@keyframes agent-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* Changes */
+.changes {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.changes-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--line);
+  font-weight: 600;
+}
+.changes-head .muted {
+  font-weight: normal;
+}
+.changes-error,
+.changes-note {
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--line);
+}
+.changes-error {
+  background: var(--danger-bg);
+}
+.agent-ui .counts {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: normal;
+  white-space: nowrap;
+}
+.agent-ui .plus {
+  color: var(--green);
+}
+.agent-ui .minus {
+  color: var(--red);
+}
+.changes-body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+.change-files {
+  list-style: none;
+  margin: 0;
+  padding: var(--space-1);
+  width: 260px;
+  flex: none;
+  overflow-y: auto;
+  border-right: 1px solid var(--line);
+  background: var(--panel);
+}
+.change-file {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  text-align: left;
+  background: none;
+  border: 1px solid transparent;
+  padding: 3px 6px;
+}
+.change-file:hover {
+  background: var(--hover);
+  border-color: transparent;
+}
+.change-file.active {
+  background: var(--panel-2);
+  border-color: var(--line);
+}
+.change-status {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  width: 12px;
+  flex: none;
+  text-align: center;
+}
+.change-status.added {
+  color: var(--green);
+}
+.change-status.modified {
+  color: var(--yellow);
+}
+.change-status.deleted {
+  color: var(--red);
+}
+.change-status.renamed {
+  color: var(--accent);
+}
+.change-path {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+}
+.change-name,
+.change-dir {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.change-dir {
+  color: var(--muted);
+  font-size: 11px;
+  text-align: left;
+}
+.change-dir:empty {
+  display: none;
+}
+
+.file-diff {
+  flex: 1;
+  min-width: 0;
+  overflow: auto;
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+.file-diff-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 6px var(--space-3);
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+}
+.file-diff-empty {
+  padding: var(--space-3);
+  font-family: system-ui, sans-serif;
+}
+.diff-lines {
+  min-width: max-content;
+}
+.diff-line {
+  display: grid;
+  grid-template-columns: 44px 44px 16px auto;
+  line-height: 18px;
+  white-space: pre;
+}
+.diff-line .ln {
+  color: var(--muted);
+  text-align: right;
+  padding-right: 8px;
+  user-select: none;
+  opacity: 0.8;
+}
+.diff-line .sign {
+  user-select: none;
+  color: var(--muted);
+}
+.diff-line .code {
+  padding-right: var(--space-3);
+}
+.diff-line.add {
+  background: color-mix(in srgb, var(--green) 14%, transparent);
+}
+.diff-line.add .sign {
+  color: var(--green);
+}
+.diff-line.del {
+  background: color-mix(in srgb, var(--red) 14%, transparent);
+}
+.diff-line.del .sign {
+  color: var(--red);
+}
+.diff-line.hunk {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+.diff-line.hunk .code {
+  padding: 2px 0;
+}
+.diff-more {
+  margin: var(--space-2) var(--space-3);
+}
+
+/* New-agent dialog */
+dialog.new-agent {
+  width: min(440px, calc(100vw - 32px));
+  padding: 0;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow);
+}
+dialog.new-agent::backdrop {
+  background: color-mix(in srgb, var(--bg) 60%, transparent);
+}
+dialog.new-agent form {
+  display: grid;
+  gap: var(--space-3);
+  padding: var(--space-4);
+}
+dialog.new-agent header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+dialog.new-agent h2 {
+  margin: 0;
+  font-size: 15px;
+}
+dialog.new-agent p {
+  margin: -6px 0 0;
+}
+dialog.new-agent label {
+  display: grid;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 11px;
+}
+dialog.new-agent select {
+  width: 100%;
+  padding: 5px 8px;
+}
+.presets {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: var(--space-2);
+}
+.preset {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: var(--space-3) var(--space-2);
+  background: var(--bg);
+  border-radius: var(--radius);
+}
+.preset code {
+  font-size: 11px;
+  color: var(--muted);
+  background: none;
+}
+.preset.on {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.preset.on svg {
+  color: var(--accent);
+}
+dialog.new-agent footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  margin-top: var(--space-1);
+}
+.agent-ui button.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-text);
+}
+.agent-ui button.primary:hover {
+  filter: brightness(1.08);
+}
+
+/* Ship bar: commit, merge, PR, discard */
+.ship {
+  border-bottom: 1px solid var(--line);
+}
+.ship-bar {
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+}
+.ship-message {
+  flex: 1 1 220px;
+  min-width: 160px;
+  min-height: 28px;
+  max-height: 120px;
+  resize: vertical;
+  font: inherit;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  padding: 5px 8px;
+}
+.ship-message:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+.agent-ui button.danger {
+  color: var(--red);
+}
+.agent-ui button.danger:hover {
+  border-color: var(--red);
+}
+.agent-ui button.danger-solid {
+  background: var(--red);
+  border-color: var(--red);
+  color: var(--accent-text);
+}
+.ship-result {
+  padding: var(--space-2) var(--space-3);
+  border-top: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.ship-result.ok {
+  color: var(--green);
+}
+.ship-result.warn {
+  color: var(--yellow);
+}
+.ship-result.error {
+  color: var(--red);
+  background: var(--danger-bg);
+}
+.ship-result a {
+  color: var(--accent);
+}
+.ship-result ul {
+  margin: var(--space-1) 0 0;
+  padding-left: 20px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text);
+}
+dialog.discard-agent code {
+  font-family: var(--font-mono);
+}

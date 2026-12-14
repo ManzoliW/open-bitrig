@@ -70,6 +70,8 @@ pub struct Nodes {
     routes: Mutex<HashMap<String, mpsc::UnboundedSender<Notification>>>,
     /// Who waits for a node's binary frames, by node name and stream id.
     streams: Mutex<HashMap<StreamKey, mpsc::Sender<Vec<u8>>>>,
+    /// Signalled when a node is added or removed or its link changes.
+    changed: Arc<tokio::sync::Notify>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -113,12 +115,18 @@ impl Nodes {
             nodes: Mutex::new(nodes),
             routes: Mutex::default(),
             streams: Mutex::default(),
+            changed: Arc::default(),
         }))
     }
 
     /// The name this machine pairs under.
     pub fn set_name(&mut self, name: &str) {
         name.clone_into(&mut self.my_name);
+    }
+
+    /// Signalled (`notify_one`) whenever [`Nodes::list`] may have changed.
+    pub fn changes(&self) -> Arc<tokio::sync::Notify> {
+        Arc::clone(&self.changed)
     }
 
     pub fn start_links(self: &Arc<Self>) {
@@ -229,6 +237,7 @@ impl Nodes {
                 },
             );
         }
+        self.changed.notify_one();
         self.save()?;
         self.spawn_link(&result.name);
         tracing::info!(node = result.name, "paired");
@@ -239,6 +248,7 @@ impl Nodes {
         if lock(&self.nodes).remove(name).is_none() {
             return Err(RpcError::not_found(format!("no paired node called {name}")));
         }
+        self.changed.notify_one();
         self.save()
     }
 
@@ -354,6 +364,7 @@ impl Nodes {
             linked.link = link;
             linked.client = client;
         }
+        self.changed.notify_one();
     }
 }
 

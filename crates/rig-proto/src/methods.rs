@@ -114,6 +114,43 @@ pub struct AgentInfo {
     /// The repository the worktree belongs to.
     pub repo: String,
     pub status: AgentStatus,
+    /// When the session started, in milliseconds since the Unix epoch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(type = "number", optional)]
+    pub started_ms: Option<u64>,
+    /// Whether the agent needs the user. Cleared by `agent.input` and
+    /// `agent.seen`. See docs/decisions/010-ui-overhaul.md » Agent attention
+    /// and push.
+    #[serde(default)]
+    pub attention: AgentAttention,
+    /// The text of the notification the agent sent (OSC 9, OSC 777 or
+    /// OSC 99), when that is what asked for attention.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub attention_message: Option<String>,
+    /// When the agent last wrote to its terminal, in milliseconds since the
+    /// Unix epoch. Up to date in `agent.list`; `agent.changed` is not sent
+    /// for output alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(type = "number", optional)]
+    pub last_output_ms: Option<u64>,
+}
+
+/// Whether an agent needs the user, as `rigd` sees it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum AgentAttention {
+    /// Nothing to look at.
+    #[default]
+    None,
+    /// Running and waiting for the user: it rang the bell, sent a terminal
+    /// notification, or went quiet after a burst of output.
+    Waiting,
+    /// The process exited with code 0.
+    Done,
+    /// The process exited with another code (not when it was killed).
+    Failed,
 }
 
 /// `agent.spawn`: create a worktree and start a command in it.
@@ -246,6 +283,185 @@ impl Method for AgentKill {
     type Result = ();
 }
 
+/// `agent.diff`: what an agent changed in its worktree, compared with the
+/// commit its branch was at when the session started. Includes commits made
+/// since, uncommitted edits and untracked files (not ignored ones).
+pub struct AgentDiff;
+
+impl Method for AgentDiff {
+    const NAME: &'static str = "agent.diff";
+    type Params = AgentIdParams;
+    type Result = AgentDiffResult;
+}
+
+/// How a file changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum DiffStatus {
+    Added,
+    Modified,
+    Deleted,
+    Renamed,
+}
+
+/// One changed file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct DiffFile {
+    /// Path relative to the worktree, with `/` separators (as git prints it).
+    pub path: String,
+    /// The path before a rename.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub old_path: Option<String>,
+    pub status: DiffStatus,
+    pub additions: u32,
+    pub deletions: u32,
+    /// Binary files have no line counts and no text in the patch.
+    #[serde(default)]
+    pub binary: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct AgentDiffResult {
+    /// The commit compared against.
+    pub base: String,
+    pub files: Vec<DiffFile>,
+    /// Unified diff of every file, cut at a line boundary when `truncated`.
+    pub patch: String,
+    /// The patch was longer than [`AGENT_DIFF_MAX_PATCH`] bytes.
+    pub truncated: bool,
+}
+
+/// The most patch text `agent.diff` returns, in bytes.
+pub const AGENT_DIFF_MAX_PATCH: usize = 2 * 1024 * 1024;
+
+/// `agent.ship_info`: what the ship actions (commit, merge, PR) would work
+/// with, so the UI can label and enable them.
+pub struct AgentShipInfo;
+
+impl Method for AgentShipInfo {
+    const NAME: &'static str = "agent.ship_info";
+    type Params = AgentIdParams;
+    type Result = AgentShipInfoResult;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct AgentShipInfoResult {
+    /// The branch checked out in the repository's main checkout, which
+    /// `agent.merge` merges into; `null` when it is not on a branch.
+    pub into: Option<String>,
+    /// Files with uncommitted changes in the agent's worktree, untracked
+    /// files included: what `agent.commit` would commit.
+    pub uncommitted: u32,
+    /// Commits on the agent's branch that `into` does not have yet.
+    pub ahead: u32,
+    /// The GitHub CLI (`gh`) is on `PATH`, so `agent.pr` can work.
+    pub gh: bool,
+}
+
+/// `agent.commit`: stage everything in the agent's worktree (`git add -A`)
+/// and commit it with the user's git identity. Works while the agent runs.
+pub struct AgentCommit;
+
+impl Method for AgentCommit {
+    const NAME: &'static str = "agent.commit";
+    type Params = AgentCommitParams;
+    type Result = AgentCommitResult;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct AgentCommitParams {
+    pub id: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct AgentCommitResult {
+    /// The new commit's hash.
+    pub commit: String,
+}
+
+/// `agent.merge`: merge the agent's branch into the branch checked out in
+/// the repository's main checkout. Refuses when either checkout has
+/// uncommitted changes; never forces. A conflicting merge is aborted, which
+/// leaves the main checkout as it was, and reported as `conflict`.
+pub struct AgentMerge;
+
+impl Method for AgentMerge {
+    const NAME: &'static str = "agent.merge";
+    type Params = AgentIdParams;
+    type Result = AgentMergeResult;
+}
+
+/// What `agent.merge` did. `into` is the branch merged into.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+#[ts(export)]
+pub enum AgentMergeResult {
+    /// `into` already had every commit of the agent's branch.
+    UpToDate { into: String },
+    /// `into` moved forward to the agent's last commit.
+    FastForward { into: String, commit: String },
+    /// A merge commit joined the two branches.
+    MergeCommit { into: String, commit: String },
+    /// Both changed the same lines; the merge was aborted.
+    Conflict { into: String, paths: Vec<String> },
+}
+
+/// `agent.discard`: throw an agent's work away. Removes its worktree and
+/// deletes its branch, then drops it from `agent.list`.
+pub struct AgentDiscard;
+
+impl Method for AgentDiscard {
+    const NAME: &'static str = "agent.discard";
+    type Params = AgentDiscardParams;
+    type Result = ();
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct AgentDiscardParams {
+    pub id: String,
+    /// Stop the agent first if it is running; otherwise a running agent is
+    /// refused.
+    #[serde(default)]
+    #[ts(optional)]
+    pub kill: Option<bool>,
+}
+
+/// `agent.pr`: push the agent's branch to `origin` and open a pull request
+/// with the GitHub CLI (`gh pr create`).
+pub struct AgentPr;
+
+impl Method for AgentPr {
+    const NAME: &'static str = "agent.pr";
+    type Params = AgentPrParams;
+    type Result = AgentPrResult;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct AgentPrParams {
+    pub id: String,
+    /// Title of the pull request; by default `gh` takes it from the commits.
+    #[serde(default)]
+    #[ts(optional)]
+    pub title: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct AgentPrResult {
+    /// The pull request's web address.
+    pub url: String,
+}
+
 /// `agent.output` (pushed): new terminal output from an attached session.
 pub struct AgentOutput;
 
@@ -276,6 +492,58 @@ impl NotificationMethod for AgentExit {
 pub struct AgentExitParams {
     pub id: String,
     pub code: Option<i32>,
+}
+
+/// `agent.seen`: the user has looked at the agent; clears its attention.
+pub struct AgentSeen;
+
+impl Method for AgentSeen {
+    const NAME: &'static str = "agent.seen";
+    type Params = AgentIdParams;
+    type Result = ();
+}
+
+// Workspace notifications. Every authenticated local client receives them,
+// unasked, like `job.*`: a client fetches the lists once, then applies these.
+
+/// `agent.changed` (pushed): a session started, or its status or attention
+/// changed. Carries the whole, current [`AgentInfo`].
+pub struct AgentChanged;
+
+impl NotificationMethod for AgentChanged {
+    const NAME: &'static str = "agent.changed";
+    type Params = AgentInfo;
+}
+
+/// `agent.removed` (pushed): a session left `agent.list` (`agent.discard`).
+pub struct AgentRemoved;
+
+impl NotificationMethod for AgentRemoved {
+    const NAME: &'static str = "agent.removed";
+    type Params = AgentIdParams;
+}
+
+/// `project.changed` (pushed): the project list after an open or a close.
+pub struct ProjectChanged;
+
+impl NotificationMethod for ProjectChanged {
+    const NAME: &'static str = "project.changed";
+    type Params = ProjectChangedParams;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ProjectChangedParams {
+    pub projects: Vec<Project>,
+}
+
+/// `node.changed` (pushed): what `node.list` returns, after a node was
+/// paired or removed, a link went up or down, or discovery saw a change.
+pub struct NodeChanged;
+
+impl NotificationMethod for NodeChanged {
+    const NAME: &'static str = "node.changed";
+    type Params = NodeListResult;
 }
 
 // -------------------------------------------------------------- projects

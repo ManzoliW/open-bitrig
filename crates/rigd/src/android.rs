@@ -334,7 +334,7 @@ pub(crate) async fn run_start(
     // The job's project is the repository, as for iOS, and `prefix` the
     // Gradle project's folder in it; a Gradle project outside one is fine
     // too.
-    let (root, prefix) = build::locate(&params.path)
+    let (root, prefix) = build::locate(state, &params.path)
         .await
         .unwrap_or_else(|_| (dir.clone(), String::new()));
     let device = choose_for_run(

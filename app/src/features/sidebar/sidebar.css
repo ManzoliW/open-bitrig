@@ -1,0 +1,231 @@
+/* Sidebar: projects (folded by a chevron), their agents, recent builds. */
+
+.sb-header {
+  flex: none;
+  display: flex;
+  align-items: center;
+  height: 32px;
+  padding: 0 var(--space-2) 0 var(--space-3);
+}
+.sb-title {
+  flex: 1;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.icon-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--muted);
+}
+.icon-btn:hover {
+  color: var(--text);
+  background: var(--hover);
+  border-color: transparent;
+}
+.icon-btn:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+  color: var(--text);
+}
+.icon-btn.pressed {
+  color: var(--accent);
+  background: var(--hover);
+}
+
+/* Adding a project: a typed path in a browser, the folder picker in the app. */
+.sb-add-form {
+  flex: none;
+  position: relative;
+  padding: 0 var(--space-2) var(--space-2);
+}
+.sb-add-form input {
+  padding-left: 26px;
+  background: var(--bg);
+}
+.sb-add-icon {
+  position: absolute;
+  left: 16px;
+  top: 8px;
+  color: var(--muted);
+  pointer-events: none;
+}
+.sb-add {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0 var(--space-2) var(--space-2);
+  padding: 6px 10px;
+  color: var(--muted);
+  background: none;
+  border: 1px dashed var(--line);
+  border-radius: var(--radius);
+}
+.sb-add:hover {
+  color: var(--text);
+  border-color: var(--accent);
+}
+
+.sidebar .scroll {
+  padding: 0 var(--space-1) var(--space-2);
+}
+.sb-hint {
+  margin: var(--space-1) var(--space-2);
+}
+
+.sidebar .sb-project {
+  margin-bottom: 2px;
+}
+.sb-row {
+  display: flex;
+  align-items: center;
+  border-radius: var(--radius);
+  padding-right: 2px;
+}
+.sb-row:hover,
+.sb-row:focus-within,
+.sb-row.has-panel {
+  background: var(--hover);
+}
+.sb-toggle {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 4px 5px 4px;
+  background: none;
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  text-align: left;
+}
+.sb-toggle:hover {
+  border-color: transparent;
+}
+.sb-toggle:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+}
+.sb-chevron {
+  flex: none;
+  color: var(--muted);
+  transition: transform 0.12s ease;
+}
+.sb-chevron.open {
+  transform: rotate(90deg);
+}
+.sb-folder {
+  flex: none;
+  color: var(--accent);
+}
+.sb-name-static {
+  padding: 5px 8px;
+  color: var(--muted);
+  font-weight: 600;
+}
+.sb-count {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0 6px;
+  border-radius: 9px;
+  font-size: 11px;
+  line-height: 17px;
+  color: var(--muted);
+  background: var(--panel-2);
+}
+.sb-count.live {
+  color: var(--green);
+}
+
+/* Hover actions: hidden until the row is hovered or focused. */
+.sb-actions {
+  flex: none;
+  display: flex;
+  gap: 1px;
+  opacity: 0;
+}
+.sb-row:hover .sb-actions,
+.sb-row:focus-within .sb-actions,
+.sb-row.has-panel .sb-actions {
+  opacity: 1;
+}
+@media (hover: none) {
+  .sb-actions {
+    opacity: 1;
+  }
+}
+
+.sb-children {
+  padding-left: 18px;
+}
+.sb-children .agent {
+  border-radius: var(--radius-sm);
+}
+.sb-empty {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 3px 8px;
+  font-size: 11px;
+  color: var(--muted);
+  background: none;
+  border: none;
+}
+.sb-empty:hover {
+  color: var(--accent);
+}
+
+/* The new-agent and build forms under a project row. */
+.sb-project .spawn {
+  margin: 4px 4px 6px 22px;
+  padding: var(--space-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel-2);
+}
+.sb-panel-actions {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: var(--space-2);
+}
+.sidebar .primary {
+  color: var(--accent-text);
+  background: var(--accent);
+  border-color: var(--accent);
+  font-weight: 600;
+}
+.sidebar .primary:hover {
+  filter: brightness(1.08);
+}
+
+/* Section headings for builds (stream C's list) line up with projects. */
+.sidebar .project-head {
+  padding: 8px 8px 4px;
+}
+
+/* Stream E's "+ Agent" button, sized like the icon buttons beside it. */
+.sb-new-agent .link {
+  height: 22px;
+  padding: 0 6px;
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.sb-new-agent .link:hover {
+  color: var(--accent);
+  background: var(--hover);
+}
