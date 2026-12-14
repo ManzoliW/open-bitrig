@@ -5,7 +5,9 @@ use std::sync::Mutex;
 
 use rig_agent::{Session, SpawnOptions, Status};
 use rig_core::worktree;
-use rig_proto::methods::{AgentInfo, AgentSpawnParams, AgentStatus};
+use rig_proto::methods::{
+    AGENT_DIFF_MAX_PATCH, AgentDiffResult, AgentInfo, AgentSpawnParams, AgentStatus,
+};
 use rig_proto::rpc::RpcError;
 
 /// Every session started since `rigd` began, running or exited.
@@ -14,6 +16,9 @@ pub struct Agents {
     /// Variables of rigd's own that agents do not get.
     remove_env: Vec<String>,
     sessions: Mutex<Vec<(AgentInfo, Session)>>,
+    /// The commit each session's worktree was at when it started, by id:
+    /// what `agent.diff` compares against.
+    bases: Mutex<std::collections::HashMap<String, String>>,
     next_id: Mutex<u32>,
 }
 
@@ -24,6 +29,7 @@ impl Agents {
             worktrees_root,
             remove_env: crate::env::agent_env_denylist(),
             sessions: Mutex::new(Vec::new()),
+            bases: Mutex::new(Default::default()),
             next_id: Mutex::new(1),
         }
     }
@@ -55,6 +61,9 @@ impl Agents {
         )
         .await
         .map_err(|e| RpcError::failed(e.to_string()))?;
+        let base = worktree::head(&tree.path)
+            .await
+            .map_err(|e| RpcError::failed(e.to_string()))?;
 
         // Taken only now, so a failed spawn does not use up an id.
         let id = {
@@ -89,6 +98,10 @@ impl Agents {
             worktree: tree.path.to_string_lossy().into_owned(),
             repo: tree.repo.to_string_lossy().into_owned(),
             status: AgentStatus::Running,
+            started_ms: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .ok()
+                .map(|d| d.as_millis() as u64),
         };
         tracing::info!(
             id = info.id,
@@ -96,8 +109,34 @@ impl Agents {
             branch = info.branch,
             "agent started"
         );
+        self.bases
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(info.id.clone(), base);
         self.sessions().push((info.clone(), session));
         Ok(info)
+    }
+
+    /// What session `id` changed in its worktree since it started.
+    pub async fn diff(&self, id: &str) -> Result<AgentDiffResult, RpcError> {
+        let (info, _) = self.get(id)?;
+        let base = self
+            .bases
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(id)
+            .cloned()
+            .ok_or_else(|| RpcError::not_found(format!("no agent session `{id}`")))?;
+        let dir = PathBuf::from(&info.worktree);
+        if !dir.is_dir() {
+            return Err(RpcError::failed(format!(
+                "the worktree {} is gone",
+                dir.display()
+            )));
+        }
+        worktree::diff(&dir, &base, AGENT_DIFF_MAX_PATCH)
+            .await
+            .map_err(|e| RpcError::failed(e.to_string()))
     }
 
     pub fn list(&self) -> Vec<AgentInfo> {
