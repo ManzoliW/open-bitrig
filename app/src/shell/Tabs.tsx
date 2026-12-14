@@ -2,7 +2,7 @@
 // Every open tab stays mounted so terminals keep their state.
 
 import { useMemo } from "react";
-import { AgentTerminal } from "../features/agents/AgentTerminal";
+import { AgentView } from "../features/agents/AgentView";
 import { StatusDot } from "../features/agents/AgentList";
 import { BuildView } from "../features/build/BuildView";
 import { JobDot } from "../features/build/BuildList";
@@ -77,10 +77,11 @@ export function Tabs() {
         {tabs
           .filter((id) => !id.startsWith(BUILD_TAB))
           .map((id) => (
-            <AgentTerminal
+            <AgentView
               key={id}
               client={ws.client}
               id={id}
+              agent={byId.get(id)}
               visible={id === active}
               onExit={() => void ws.refresh()}
             />

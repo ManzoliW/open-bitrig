@@ -87,7 +87,7 @@ Every client and every node speaks JSON-RPC 2.0 over one WebSocket per connectio
 | Sync | `sync.manifest`, `sync.put` (binary), `sync.commit` | `job.progress` |
 | Build | `build.start { project, scheme, destination, config }`, `build.cancel` | `job.log`, `job.diagnostic`, `job.done` |
 | Simulator | `sim.list`, `sim.boot`, `sim.install`, `sim.launch`, `sim.screenshot`, `sim.stream.start`, `sim.stream.stop` | `sim.frame` (binary), `sim.log` |
-| Agent | `agent.spawn { cmd, worktree }`, `agent.input`, `agent.resize`, `agent.kill`, `agent.list` | `agent.output`, `agent.exit` |
+| Agent | `agent.spawn { cmd, worktree }`, `agent.input`, `agent.resize`, `agent.kill`, `agent.list`, `agent.diff { id } → { base, files, patch, truncated }` | `agent.output`, `agent.exit` |
 
 Diagnostics come from the result bundle (`xcodebuild -resultBundlePath`, read with `xcrun xcresulttool`), not from scraping log text; the live log is for people to watch.
 

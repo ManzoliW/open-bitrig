@@ -1,0 +1,393 @@
+/* Preview pane (stream B): header, run picker, the stage with a phone drawn
+   in CSS, and the empty state. Colours come from the tokens in styles.css;
+   the device's own black and glass are the only values of its own, as hardware is black
+   in either theme. */
+
+.preview {
+  position: relative;
+  --pv-bezel: #0b0c0f;
+  --pv-glass: #000;
+  --pv-shine: rgba(255, 255, 255, 0.14);
+  --pv-button: color-mix(in srgb, var(--pv-bezel) 75%, var(--muted));
+  --pv-bezel-edge: color-mix(in srgb, var(--muted) 45%, transparent);
+  --pv-screen-off: color-mix(in srgb, var(--panel-2) 70%, var(--bg));
+}
+
+/* Header: device name, live status, tools. */
+.pv-header {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 44px;
+  padding: var(--space-1) var(--space-2) var(--space-1) var(--space-3);
+  border-bottom: 1px solid var(--line);
+}
+.pv-title {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.pv-device-name {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pv-subline {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+}
+.pv-runtime {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pv-runtime::before {
+  content: "·";
+  margin-right: var(--space-2);
+}
+.pv-live {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-variant-numeric: tabular-nums;
+}
+.pv-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--muted);
+  flex: none;
+}
+.pv-live-live {
+  color: var(--green);
+}
+.pv-live-live .pv-dot {
+  background: var(--green);
+  animation: pv-pulse 1.6s ease-out infinite;
+}
+.pv-live-waiting .pv-dot {
+  background: var(--yellow);
+  animation: pv-blink 1s ease-in-out infinite;
+}
+@keyframes pv-pulse {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--green) 70%, transparent);
+  }
+  100% {
+    box-shadow: 0 0 0 6px color-mix(in srgb, var(--green) 0%, transparent);
+  }
+}
+@keyframes pv-blink {
+  50% {
+    opacity: 0.35;
+  }
+}
+
+.pv-tools {
+  flex: none;
+  display: flex;
+  gap: 2px;
+}
+.pv-tool {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  color: var(--muted);
+  background: none;
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+}
+.pv-tool:hover:not(:disabled) {
+  color: var(--text);
+  background: var(--hover);
+  border-color: transparent;
+}
+.pv-tool:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+.pv-tool[aria-pressed="true"] {
+  color: var(--accent);
+}
+.pv-tool:disabled {
+  opacity: 0.4;
+}
+
+/* Which run to show, when there are several. */
+.pv-picker {
+  flex: none;
+  padding: var(--space-2) var(--space-3) 0;
+}
+.pv-picker select {
+  width: 100%;
+  font-size: 12px;
+  padding: 3px 6px;
+}
+
+/* The stage: the device centred, scrolling at actual size. */
+.pv-stage {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  padding: 16px;
+  overflow: hidden;
+  background: radial-gradient(
+    ellipse at 50% 40%,
+    color-mix(in srgb, var(--panel-2) 80%, transparent),
+    transparent 70%
+  );
+}
+.pv-stage.pv-zoom-actual {
+  overflow: auto;
+}
+
+.pv-device {
+  /* margin: auto centres it and still lets an oversized device scroll. */
+  margin: auto;
+  flex: none;
+  position: relative;
+  box-sizing: border-box;
+}
+.pv-framed {
+  background: var(--pv-bezel);
+  box-shadow:
+    0 0 0 1px var(--pv-bezel-edge),
+    inset 0 0 0 calc(var(--pv-unit) * 0.006) var(--pv-shine),
+    var(--shadow);
+}
+/* Side buttons, in units of the screen's short side (--pv-unit): volume up
+   and down on the left of an iPhone (the second is the first's shadow),
+   power on the right of both. */
+.pv-ios.pv-framed::before,
+.pv-framed::after {
+  content: "";
+  position: absolute;
+  width: calc(var(--pv-unit) * 0.012 + 1px);
+  background: var(--pv-button);
+}
+.pv-ios.pv-framed::before {
+  left: calc(var(--pv-unit) * -0.012 - 1px);
+  top: calc(var(--pv-unit) * 0.55);
+  height: calc(var(--pv-unit) * 0.14);
+  border-radius: 2px 0 0 2px;
+  box-shadow: 0 calc(var(--pv-unit) * 0.19) 0 var(--pv-button);
+}
+.pv-framed::after {
+  right: calc(var(--pv-unit) * -0.012 - 1px);
+  top: calc(var(--pv-unit) * 0.6);
+  height: calc(var(--pv-unit) * 0.22);
+  border-radius: 0 2px 2px 0;
+}
+.pv-landscape.pv-framed::before,
+.pv-landscape.pv-framed::after {
+  display: none;
+}
+
+.pv-screen {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--pv-screen-off);
+}
+.pv-framed .pv-screen {
+  background: var(--pv-glass);
+}
+.pv-bare .pv-screen {
+  box-shadow:
+    0 0 0 1px var(--line),
+    var(--shadow);
+}
+.pv-screen img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: fill;
+  user-select: none;
+}
+
+/* Dynamic Island on iOS, a punch-hole camera on Android. */
+.pv-camera {
+  position: absolute;
+  background: var(--pv-glass);
+  pointer-events: none;
+}
+.pv-ios .pv-camera {
+  top: calc(var(--pv-unit) * 0.028);
+  left: 50%;
+  width: calc(var(--pv-unit) * 0.31);
+  height: calc(var(--pv-unit) * 0.09);
+  transform: translateX(-50%);
+  border-radius: 999px;
+}
+.pv-ios.pv-landscape .pv-camera {
+  top: 50%;
+  left: calc(var(--pv-unit) * 0.028);
+  width: calc(var(--pv-unit) * 0.09);
+  height: calc(var(--pv-unit) * 0.31);
+  transform: translateY(-50%);
+}
+.pv-android .pv-camera {
+  top: calc(var(--pv-unit) * 0.03);
+  left: 50%;
+  width: calc(var(--pv-unit) * 0.035);
+  height: calc(var(--pv-unit) * 0.035);
+  transform: translateX(-50%);
+  border-radius: 50%;
+}
+.pv-android.pv-landscape .pv-camera {
+  top: 50%;
+  left: calc(var(--pv-unit) * 0.03);
+  transform: translateY(-50%);
+}
+
+/* Skeleton: a device with no screen yet. */
+.pv-skeleton.pv-framed .pv-screen,
+.pv-skeleton .pv-screen {
+  background: var(--pv-screen-off);
+}
+.pv-busy .pv-screen::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    100deg,
+    transparent 30%,
+    color-mix(in srgb, var(--text) 7%, transparent) 50%,
+    transparent 70%
+  );
+  background-size: 250% 100%;
+  animation: pv-shimmer 1.8s linear infinite;
+}
+@keyframes pv-shimmer {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: -150% 0;
+  }
+}
+.pv-placeholder {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  text-align: center;
+  font-size: 12px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.pv-failed .pv-placeholder {
+  color: var(--red);
+}
+.pv-busy .pv-placeholder {
+  color: var(--text);
+}
+.pv-spin {
+  animation: pv-spin 0.9s linear infinite;
+  flex: none;
+}
+@keyframes pv-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* "Building…" over the last frame while a new build runs. */
+.pv-badge {
+  position: absolute;
+  left: 50%;
+  bottom: calc(var(--pv-unit) * 0.08);
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  font-size: 11px;
+  white-space: nowrap;
+  color: var(--text);
+  background: color-mix(in srgb, var(--panel) 88%, transparent);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  box-shadow: var(--shadow);
+}
+
+/* Short-lived messages: "Screenshot copied", errors. */
+.pv-note {
+  position: absolute;
+  left: var(--space-3);
+  right: var(--space-3);
+  bottom: var(--space-3);
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+}
+.pv-note span {
+  max-width: 100%;
+  padding: 5px 10px;
+  font-size: 12px;
+  color: var(--text);
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+}
+
+/* Nothing to show. */
+.pv-empty {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  padding: var(--space-4);
+  text-align: center;
+}
+.pv-empty-icon {
+  color: var(--muted);
+  opacity: 0.7;
+  margin-bottom: var(--space-1);
+}
+.pv-empty-title {
+  font-weight: 600;
+  font-size: 14px;
+}
+.pv-empty-hint {
+  max-width: 240px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.pv-empty-hint kbd {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  padding: 0 4px;
+  border: 1px solid var(--line);
+  border-bottom-width: 2px;
+  border-radius: var(--radius-sm);
+  background: var(--panel-2);
+  color: var(--text);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pv-dot,
+  .pv-spin,
+  .pv-busy .pv-screen::after {
+    animation: none;
+  }
+}

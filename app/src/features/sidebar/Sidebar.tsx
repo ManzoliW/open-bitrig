@@ -2,13 +2,14 @@
 
 import { useState } from "react";
 import type { FormEvent, ReactNode } from "react";
-import { ChevronRight, FolderGit2, FolderPlus, GitBranch, Hammer, Plus, X } from "lucide-react";
+import { ChevronRight, FolderGit2, FolderPlus, GitBranch, Hammer, X } from "lucide-react";
 import type { AgentInfo } from "../../proto/AgentInfo";
 import type { Project } from "../../proto/Project";
 import { sortedJobs } from "../../lib/jobs";
 import { joinPath } from "../../lib/targets";
 import { BUILD_TAB, useWorkspace } from "../../shell/store";
 import { AgentList } from "../agents/AgentList";
+import { NewAgentButton } from "../agents/NewAgentDialog";
 import { BuildForm } from "../build/BuildForm";
 import { BuildList } from "../build/BuildList";
 import { ADD_PROJECT_INPUT, addProject, inDesktopApp, readCollapsed, writeCollapsed } from "./folders";
@@ -126,8 +127,6 @@ function AddProjectInput({ onOpen }: { onOpen: (path: string) => Promise<void> }
   );
 }
 
-type Panel = "agent" | "build" | null;
-
 function ProjectSection({
   project,
   agents,
@@ -140,33 +139,13 @@ function ProjectSection({
   onToggle: () => void;
 }) {
   const ws = useWorkspace();
-  const [panel, setPanel] = useState<Panel>(null);
-  const [cmd, setCmd] = useState("claude");
-  const [branch, setBranch] = useState("");
-  const [args, setArgs] = useState("");
-  const [busy, setBusy] = useState(false);
-
-  const show = (which: Panel) => setPanel((p) => (p === which ? null : which));
-
-  const submit = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!cmd.trim()) return;
-    setBusy(true);
-    const ok = await ws.spawn(project.path, cmd.trim(), branch, args);
-    setBusy(false);
-    if (ok) {
-      setPanel(null);
-      setBranch("");
-      setArgs("");
-    }
-  };
-
+  const [building, setBuilding] = useState(false);
   const running = agents.filter((a) => a.status.state === "running").length;
-  const open = !collapsed || panel !== null;
+  const open = !collapsed || building;
 
   return (
-    <section className="sb-project">
-      <div className={`sb-row ${panel ? "has-panel" : ""}`} title={project.path}>
+    <section className="sb-project project">
+      <div className={`sb-row ${building ? "has-panel" : ""}`} title={project.path}>
         <button
           type="button"
           className="sb-toggle"
@@ -188,10 +167,11 @@ function ProjectSection({
           )}
         </button>
         <span className="sb-actions">
-          <IconButton label="New agent" pressed={panel === "agent"} onClick={() => show("agent")}>
-            <Plus size={14} />
-          </IconButton>
-          <IconButton label="Build" pressed={panel === "build"} onClick={() => show("build")}>
+          {/* Stream E's new-agent dialog; its button keeps the name "+ Agent". */}
+          <span className="sb-new-agent" title="New agent">
+            <NewAgentButton repo={project.path} />
+          </span>
+          <IconButton label="Build" pressed={building} onClick={() => setBuilding((b) => !b)}>
             <Hammer size={13} />
           </IconButton>
           <IconButton label="Remove" onClick={() => void ws.closeProject(project.path)}>
@@ -199,56 +179,17 @@ function ProjectSection({
           </IconButton>
         </span>
       </div>
-      {panel === "agent" && (
-        <form className="spawn" onSubmit={(e) => void submit(e)}>
-          <label>
-            Command
-            <input autoFocus value={cmd} onChange={(e) => setCmd(e.target.value)} spellCheck={false} />
-          </label>
-          <label>
-            Arguments
-            <input
-              value={args}
-              placeholder="optional"
-              onChange={(e) => setArgs(e.target.value)}
-              spellCheck={false}
-            />
-          </label>
-          <label>
-            Branch
-            <input
-              value={branch}
-              placeholder={`rig/${cmd || "cmd"}-N`}
-              onChange={(e) => setBranch(e.target.value)}
-              spellCheck={false}
-            />
-          </label>
-          <div className="sb-panel-actions">
-            <button type="button" className="link quiet" onClick={() => setPanel(null)}>
-              Cancel
-            </button>
-            <button type="submit" className="primary" disabled={busy}>
-              {busy ? "Starting…" : "Start agent"}
-            </button>
-          </div>
-        </form>
-      )}
-      {panel === "build" && (
+      {building && (
         <BuildForm
           targets={ws.targets}
           onBuild={(folder, o) => ws.build(joinPath(project.path, folder), o)}
           onRun={(folder, o) => ws.run(joinPath(project.path, folder), o)}
-          onDone={() => setPanel(null)}
+          onDone={() => setBuilding(false)}
         />
       )}
       {open && (
         <div className="sb-children">
           <AgentList agents={agents} active={ws.active} onSelect={ws.openTab} />
-          {agents.length === 0 && panel === null && (
-            <button type="button" className="sb-empty" onClick={() => show("agent")}>
-              No agents yet. Start one
-            </button>
-          )}
         </div>
       )}
     </section>

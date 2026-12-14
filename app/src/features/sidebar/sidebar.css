@@ -83,7 +83,7 @@
   margin: var(--space-1) var(--space-2);
 }
 
-.sb-project {
+.sidebar .sb-project {
   margin-bottom: 2px;
 }
 .sb-row {
@@ -214,4 +214,18 @@
 /* Section headings for builds (stream C's list) line up with projects. */
 .sidebar .project-head {
   padding: 8px 8px 4px;
+}
+
+/* Stream E's "+ Agent" button, sized like the icon buttons beside it. */
+.sb-new-agent .link {
+  height: 22px;
+  padding: 0 6px;
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.sb-new-agent .link:hover {
+  color: var(--accent);
+  background: var(--hover);
 }

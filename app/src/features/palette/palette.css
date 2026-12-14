@@ -1,0 +1,77 @@
+.palette-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  padding-top: 12vh;
+  background: color-mix(in srgb, var(--bg) 45%, transparent);
+}
+.palette {
+  width: min(560px, calc(100vw - 32px));
+  max-height: 60vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+.palette-input {
+  border: none;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  background: transparent;
+  padding: var(--space-3) var(--space-4);
+  font-size: 14px;
+}
+.palette-input:focus {
+  border-color: var(--line);
+}
+.palette-list {
+  list-style: none;
+  margin: 0;
+  padding: var(--space-1);
+  overflow-y: auto;
+}
+.palette-option {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 6px var(--space-3);
+  border-radius: var(--radius);
+  cursor: pointer;
+}
+.palette-option.selected {
+  background: var(--hover);
+}
+.palette-icon {
+  flex: none;
+  width: 16px;
+  display: inline-flex;
+  color: var(--muted);
+}
+.palette-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.palette-label mark {
+  background: none;
+  color: var(--accent);
+  font-weight: 600;
+}
+.palette-hint {
+  flex: none;
+  color: var(--muted);
+  font-size: 11px;
+}
+.palette-none {
+  padding: var(--space-3);
+  color: var(--muted);
+  text-align: center;
+}

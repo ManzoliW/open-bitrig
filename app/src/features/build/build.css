@@ -1,0 +1,438 @@
+/* Build output (stream C): the build tab, the log, the Issues list and the
+   sidebar's recent jobs. Colours come from the tokens in src/styles.css. */
+
+/* Small shared bits */
+.out-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 24px;
+  height: 24px;
+  padding: 0 5px;
+  background: none;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  color: var(--muted);
+}
+.out-btn:hover {
+  color: var(--text);
+  background: var(--hover);
+  border-color: transparent;
+}
+.out-btn.on {
+  color: var(--accent);
+}
+.out-btn:focus-visible {
+  outline: 1px solid var(--accent);
+}
+.out-err,
+.out-warn {
+  flex: none;
+  min-width: 18px;
+  padding: 0 5px;
+  border-radius: 9px;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 16px;
+  text-align: center;
+  color: var(--accent-text);
+}
+.out-err {
+  background: var(--red);
+}
+.out-warn {
+  background: var(--yellow);
+}
+.status-icon {
+  flex: none;
+}
+.status-icon.s-running {
+  color: var(--accent);
+  animation: out-spin 0.9s linear infinite;
+}
+.status-icon.s-succeeded {
+  color: var(--green);
+}
+.status-icon.s-failed {
+  color: var(--red);
+}
+.status-icon.s-cancelled {
+  color: var(--muted);
+}
+@keyframes out-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* The build tab */
+.bv-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 36px;
+  padding: 4px var(--space-2) 4px var(--space-3);
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+  white-space: nowrap;
+  overflow: hidden;
+}
+.bv-badge {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px 2px 6px;
+  border-radius: 10px;
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+}
+.bv-badge.s-running {
+  color: var(--accent);
+}
+.bv-badge.s-succeeded {
+  color: var(--green);
+}
+.bv-badge.s-failed {
+  color: var(--red);
+}
+.bv-badge.s-cancelled {
+  color: var(--muted);
+}
+.bv {
+  container-type: inline-size;
+}
+.bv-title {
+  flex: 0 1 auto;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 80px;
+}
+.bv-meta {
+  flex: 0 100 auto;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-3);
+  font-size: 12px;
+  overflow: hidden;
+}
+.bv-meta > span {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.bv-kind {
+  text-transform: uppercase;
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  padding: 0 5px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+}
+.bv-count {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  background: none;
+  border: 1px solid transparent;
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.bv-count:hover {
+  background: var(--hover);
+  border-color: transparent;
+}
+.bv-count.has-error {
+  color: var(--red);
+}
+.bv-count.has-warning {
+  color: var(--yellow);
+}
+.bv-sep {
+  width: 1px;
+  height: 16px;
+  background: var(--line);
+  margin: 0 2px;
+}
+.bv-stop {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  margin-left: 2px;
+}
+.bv-stop:hover {
+  border-color: var(--red);
+  color: var(--red);
+}
+.bv-progress {
+  flex: none;
+  height: 2px;
+  position: relative;
+  overflow: hidden;
+}
+.bv-progress.on::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 30%;
+  background: var(--accent);
+  border-radius: 2px;
+  animation: out-indeterminate 1.3s ease-in-out infinite;
+}
+@keyframes out-indeterminate {
+  from {
+    left: -30%;
+  }
+  to {
+    left: 100%;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .bv-progress.on::after {
+    animation: none;
+    left: 0;
+    width: 100%;
+    opacity: 0.5;
+  }
+  .status-icon.s-running {
+    animation: none;
+  }
+}
+
+@container (max-width: 680px) {
+  .bv-kind,
+  .bv-node {
+    display: none !important;
+  }
+}
+
+/* The log */
+.log-view {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+}
+.log-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 6px 0 10px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 17px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.log-scroll:focus {
+  outline: none;
+}
+.log-chunk {
+  content-visibility: auto;
+}
+.log-line {
+  padding: 0 var(--space-3);
+  border-left: 2px solid transparent;
+}
+.log-line.k-error {
+  color: var(--red);
+  background: color-mix(in srgb, var(--red) 9%, transparent);
+  border-left-color: var(--red);
+}
+.log-line.k-warning {
+  color: var(--yellow);
+  background: color-mix(in srgb, var(--yellow) 8%, transparent);
+  border-left-color: var(--yellow);
+}
+.log-line.k-success {
+  color: var(--green);
+}
+.log-line.k-rig {
+  color: var(--muted);
+}
+.log-line mark {
+  color: inherit;
+  background: color-mix(in srgb, var(--yellow) 35%, transparent);
+  border-radius: 2px;
+}
+.log-line mark.current {
+  color: var(--accent-text);
+  background: var(--accent);
+}
+.log-empty {
+  padding: var(--space-4) var(--space-3);
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+.log-find {
+  position: absolute;
+  top: 6px;
+  right: 18px;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px 4px 3px 8px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+}
+.log-find input {
+  width: 200px;
+  height: 24px;
+  padding: 2px 6px;
+  margin-left: 4px;
+  font-size: 12px;
+}
+.log-find-count {
+  min-width: 64px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+/* The Issues list */
+.issues {
+  list-style: none;
+  margin: 0;
+  padding: 2px 0 8px;
+}
+.issues ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.issues-empty {
+  padding: var(--space-4) var(--space-3);
+}
+.issue-file {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 3px var(--space-2);
+  background: none;
+  border: none;
+  border-radius: 0;
+  text-align: left;
+  white-space: nowrap;
+}
+.issue-file:hover {
+  background: var(--hover);
+}
+.issue-file-name {
+  font-weight: 600;
+}
+.issue-file-dir {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 12px;
+  min-width: 0;
+}
+.issue-file-counts {
+  margin-left: auto;
+  display: inline-flex;
+  gap: 4px;
+}
+.issue {
+  display: flex;
+  align-items: flex-start;
+  position: relative;
+}
+.issue:hover {
+  background: var(--hover);
+}
+.issue-row {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 3px var(--space-3) 3px 42px;
+  color: var(--text);
+  text-decoration: none;
+}
+a.issue-row {
+  cursor: pointer;
+}
+a.issue-row:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+.issue-icon {
+  flex: none;
+  margin-top: 1px;
+}
+.issue-icon.error {
+  color: var(--red);
+}
+.issue-icon.warning {
+  color: var(--yellow);
+}
+.issue-message {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.issue-at {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--muted);
+  margin-top: 1px;
+}
+a.issue-row:hover .issue-at {
+  color: var(--accent);
+}
+.issue-copy {
+  flex: none;
+  margin: 0 var(--space-2) 0 -4px;
+  height: 22px;
+  visibility: hidden;
+}
+.issue:hover .issue-copy,
+.issue-copy:focus-visible {
+  visibility: visible;
+}
+
+/* Recent jobs in the sidebar */
+.job-item {
+  gap: 8px;
+  padding: 4px 8px;
+  border-radius: var(--radius);
+}
+.job-item:hover {
+  background: var(--hover);
+  border-color: transparent;
+}
+.job-item-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  line-height: 1.3;
+}
+.job-item-title,
+.job-item-sub {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.job-item-sub {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+}

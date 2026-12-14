@@ -28,19 +28,19 @@ use rig_core::tls::Identity;
 use rig_core::worktree;
 use rig_proto::frame::{FrameKind, decode_frame};
 use rig_proto::methods::{
-    AgentAttach, AgentAttachResult, AgentDetach, AgentExit, AgentExitParams, AgentIdParams,
-    AgentInput, AgentInputParams, AgentKill, AgentList, AgentOutput, AgentOutputParams,
-    AgentResize, AgentResizeParams, AgentSpawn, AgentSpawnParams, Auth, AuthParams, AuthResult,
-    BuildCancel, BuildStart, BuildStartParams, JobGet, JobIdParams, JobList, Method, NodeAdd,
-    NodeAddParams, NodeInfo, NodeInfoMethod, NodeList, NodeListResult, NodeNameParams, NodeParams,
-    NodeRemove, NotificationMethod, PairClaim, PairClaimParams, PairStart, Project, ProjectClose,
-    ProjectList, ProjectOpen, ProjectPathParams, ProjectSchemes, ProjectSchemesParams, RunStart,
-    RunStartParams, RunStop, SimBoot, SimList, SimParams, SimScreenshot, SimStreamStart,
-    SimStreamStop, SimctlBoot, SimctlList, SimctlRun, SimctlRunParams, SimctlScreenshot,
-    SimctlStreamParams, SimctlStreamStart, SimctlStreamStop, StreamParams, SyncBegin,
-    SyncBeginResult, SyncCommit, SyncCommitParams, SyncCommitResult, SyncFilesParams, SyncManifest,
-    SyncManifestResult, SyncRun, SyncRunParams, UdidParams, XcodeBuild, XcodeBuildParams,
-    XcodeCancel, XcodeListMethod, XcodeListParams,
+    AgentAttach, AgentAttachResult, AgentDetach, AgentDiff, AgentExit, AgentExitParams,
+    AgentIdParams, AgentInput, AgentInputParams, AgentKill, AgentList, AgentOutput,
+    AgentOutputParams, AgentResize, AgentResizeParams, AgentSpawn, AgentSpawnParams, Auth,
+    AuthParams, AuthResult, BuildCancel, BuildStart, BuildStartParams, JobGet, JobIdParams,
+    JobList, Method, NodeAdd, NodeAddParams, NodeInfo, NodeInfoMethod, NodeList, NodeListResult,
+    NodeNameParams, NodeParams, NodeRemove, NotificationMethod, PairClaim, PairClaimParams,
+    PairStart, Project, ProjectClose, ProjectList, ProjectOpen, ProjectPathParams, ProjectSchemes,
+    ProjectSchemesParams, RunStart, RunStartParams, RunStop, SimBoot, SimList, SimParams,
+    SimScreenshot, SimStreamStart, SimStreamStop, SimctlBoot, SimctlList, SimctlRun,
+    SimctlRunParams, SimctlScreenshot, SimctlStreamParams, SimctlStreamStart, SimctlStreamStop,
+    StreamParams, SyncBegin, SyncBeginResult, SyncCommit, SyncCommitParams, SyncCommitResult,
+    SyncFilesParams, SyncManifest, SyncManifestResult, SyncRun, SyncRunParams, UdidParams,
+    XcodeBuild, XcodeBuildParams, XcodeCancel, XcodeListMethod, XcodeListParams,
 };
 use rig_proto::rpc::{Message, Notification, Request, Response, RpcError};
 use serde::Serialize;
@@ -535,6 +535,10 @@ async fn dispatch(state: &Arc<ServerState>, conn: &mut Connection, request: Requ
             Err(e) => Err(e),
         },
         AgentList::NAME => to_value(state.agents.list()),
+        AgentDiff::NAME => match parse_params::<AgentIdParams>(&request) {
+            Ok(p) => state.agents.diff(&p.id).await.and_then(to_value),
+            Err(e) => Err(e),
+        },
         AgentAttach::NAME => {
             parse_params::<AgentIdParams>(&request).and_then(|p| attach(state, conn, &p.id))
         }

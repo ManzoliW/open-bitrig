@@ -1,7 +1,7 @@
 // One agent's terminal: xterm.js attached to a rigd session.
 
 import { useEffect, useRef } from "react";
-import { Terminal } from "@xterm/xterm";
+import { Terminal, type ITheme } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
 import "@xterm/xterm/css/xterm.css";
@@ -13,6 +13,44 @@ const FONT =
 
 /** Resizing reflows the whole scrollback, so wait for the drag to settle. */
 const RESIZE_DEBOUNCE_MS = 120;
+
+/** xterm colours from the app's design tokens, so the terminal follows the theme. */
+function terminalTheme(): ITheme {
+  const css = getComputedStyle(document.documentElement);
+  const v = (name: string) => css.getPropertyValue(name).trim();
+  const light = css.colorScheme.includes("light");
+  const theme: ITheme = {
+    background: v("--bg"),
+    foreground: v("--text"),
+    cursor: v("--accent"),
+    cursorAccent: v("--bg"),
+    selectionBackground: v("--hover"),
+    red: v("--red"),
+    green: v("--green"),
+    yellow: v("--yellow"),
+    blue: v("--accent"),
+  };
+  if (light) {
+    // xterm's defaults assume a dark background: white text would vanish.
+    theme.white = v("--muted");
+    theme.brightWhite = v("--muted");
+    theme.black = v("--text");
+    theme.brightBlack = v("--muted");
+  }
+  return theme;
+}
+
+/** Calls `fn` when the OS theme or the page's `data-theme` changes. */
+function onThemeChange(fn: () => void): () => void {
+  const media = window.matchMedia("(prefers-color-scheme: light)");
+  media.addEventListener("change", fn);
+  const observer = new MutationObserver(fn);
+  observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+  return () => {
+    media.removeEventListener("change", fn);
+    observer.disconnect();
+  };
+}
 
 type Props = {
   client: RigClient;
@@ -39,9 +77,12 @@ export function AgentTerminal({ client, id, visible, onExit }: Props) {
       fontFamily: FONT,
       fontSize: 13,
       scrollback: 5000,
-      theme: { background: "#15171c", foreground: "#d8dce4" },
+      theme: terminalTheme(),
     });
     termRef.current = term;
+    const offTheme = onThemeChange(() => {
+      term.options.theme = terminalTheme();
+    });
     const fit = new FitAddon();
     term.loadAddon(fit);
     term.loadAddon(new Unicode11Addon());
@@ -135,6 +176,7 @@ export function AgentTerminal({ client, id, visible, onExit }: Props) {
 
     return () => {
       disposed = true;
+      offTheme();
       clearTimeout(timer);
       observer.disconnect();
       offOutput();

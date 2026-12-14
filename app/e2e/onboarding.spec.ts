@@ -60,14 +60,15 @@ test("the welcome card guides a first run", async ({ page }) => {
   await expect(welcome).toBeHidden();
 
   // The project row folds, and its actions have names.
+  const sidebar = page.getByRole("complementary");
   const toggle = page.getByRole("button", { name: /^demo, 0 branches/ });
   await expect(toggle).toHaveAttribute("aria-expanded", "true");
   await toggle.click();
   await expect(toggle).toHaveAttribute("aria-expanded", "false");
-  for (const name of ["New agent", "Build", "Remove"]) {
-    await expect(page.getByRole("button", { name, exact: true })).toHaveCount(1);
+  for (const name of ["+ Agent", "Build", "Remove"]) {
+    await expect(sidebar.getByRole("button", { name, exact: true })).toHaveCount(1);
   }
-  await page.getByRole("button", { name: "Remove", exact: true }).click();
+  await sidebar.getByRole("button", { name: "Remove", exact: true }).click();
   await expect(page.locator(".project-name", { hasText: "demo" })).toBeHidden();
 });
 

@@ -114,6 +114,10 @@ pub struct AgentInfo {
     /// The repository the worktree belongs to.
     pub repo: String,
     pub status: AgentStatus,
+    /// When the session started, in milliseconds since the Unix epoch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(type = "number", optional)]
+    pub started_ms: Option<u64>,
 }
 
 /// `agent.spawn`: create a worktree and start a command in it.
@@ -245,6 +249,61 @@ impl Method for AgentKill {
     type Params = AgentIdParams;
     type Result = ();
 }
+
+/// `agent.diff`: what an agent changed in its worktree, compared with the
+/// commit its branch was at when the session started. Includes commits made
+/// since, uncommitted edits and untracked files (not ignored ones).
+pub struct AgentDiff;
+
+impl Method for AgentDiff {
+    const NAME: &'static str = "agent.diff";
+    type Params = AgentIdParams;
+    type Result = AgentDiffResult;
+}
+
+/// How a file changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum DiffStatus {
+    Added,
+    Modified,
+    Deleted,
+    Renamed,
+}
+
+/// One changed file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct DiffFile {
+    /// Path relative to the worktree, with `/` separators (as git prints it).
+    pub path: String,
+    /// The path before a rename.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub old_path: Option<String>,
+    pub status: DiffStatus,
+    pub additions: u32,
+    pub deletions: u32,
+    /// Binary files have no line counts and no text in the patch.
+    #[serde(default)]
+    pub binary: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct AgentDiffResult {
+    /// The commit compared against.
+    pub base: String,
+    pub files: Vec<DiffFile>,
+    /// Unified diff of every file, cut at a line boundary when `truncated`.
+    pub patch: String,
+    /// The patch was longer than [`AGENT_DIFF_MAX_PATCH`] bytes.
+    pub truncated: bool,
+}
+
+/// The most patch text `agent.diff` returns, in bytes.
+pub const AGENT_DIFF_MAX_PATCH: usize = 2 * 1024 * 1024;
 
 /// `agent.output` (pushed): new terminal output from an attached session.
 pub struct AgentOutput;
