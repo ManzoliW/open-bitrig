@@ -1,11 +1,16 @@
 // What an agent changed in its worktree (`agent.diff`): the files with
-// their +/- counts, and the selected file's diff.
+// their +/- counts, the selected file's diff, and the ship bar to commit,
+// merge or discard the work.
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { RefreshCw } from "lucide-react";
 import type { RigClient } from "../../lib/rpc";
 import type { AgentDiffResult } from "../../proto/AgentDiffResult";
+import type { AgentInfo } from "../../proto/AgentInfo";
+import type { AgentShipInfoResult } from "../../proto/AgentShipInfoResult";
 import type { DiffFile } from "../../proto/DiffFile";
+import { useWorkspace } from "../../shell/store";
+import { ShipBar } from "./ShipBar";
 import { diffLines, splitPatch, type DiffLine } from "./diff";
 
 /** Lines drawn before "Show all": keeps huge files from stalling the UI. */
@@ -21,13 +26,17 @@ const STATUS_LETTER: Record<DiffFile["status"], string> = {
 export function ChangesView({
   client,
   id,
+  agent,
   visible,
 }: {
   client: RigClient;
   id: string;
+  agent?: AgentInfo;
   visible: boolean;
 }) {
+  const { ship } = useWorkspace();
   const [diff, setDiff] = useState<AgentDiffResult | null>(null);
+  const [info, setInfo] = useState<AgentShipInfoResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
@@ -35,14 +44,16 @@ export function ChangesView({
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      setDiff(await client.call("agent.diff", { id }));
+      const [d, i] = await Promise.all([client.call("agent.diff", { id }), ship.info(id)]);
+      setDiff(d);
+      setInfo(i);
       setError(null);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
       setLoading(false);
     }
-  }, [client, id]);
+  }, [client, id, ship]);
 
   // Fresh every time the view is shown.
   useEffect(() => {
@@ -84,6 +95,7 @@ export function ChangesView({
           <RefreshCw size={14} className={loading ? "spin" : ""} /> Refresh
         </button>
       </div>
+      <ShipBar id={id} agent={agent} info={info} onChanged={load} />
       {error && <div className="changes-error error">{error}</div>}
       {diff?.truncated && (
         <div className="changes-note muted small">

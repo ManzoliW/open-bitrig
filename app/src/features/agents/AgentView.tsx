@@ -56,7 +56,7 @@ export function AgentView({ client, id, agent, visible, onExit }: Props) {
           visible={visible && mode === "terminal"}
           onExit={onExit}
         />
-        {mode === "changes" && <ChangesView client={client} id={id} visible={visible} />}
+        {mode === "changes" && <ChangesView client={client} id={id} agent={agent} visible={visible} />}
       </div>
     </div>
   );

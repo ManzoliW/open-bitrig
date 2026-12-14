@@ -103,6 +103,11 @@ pub(crate) fn render(cfg: &Config) -> String {
         method::<AgentResize>(cfg, &mut imports),
         method::<AgentKill>(cfg, &mut imports),
         method::<AgentDiff>(cfg, &mut imports),
+        method::<AgentShipInfo>(cfg, &mut imports),
+        method::<AgentCommit>(cfg, &mut imports),
+        method::<AgentMerge>(cfg, &mut imports),
+        method::<AgentDiscard>(cfg, &mut imports),
+        method::<AgentPr>(cfg, &mut imports),
     ]
     .concat();
     let notifications = [

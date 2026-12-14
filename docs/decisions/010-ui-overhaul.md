@@ -93,3 +93,49 @@ Stream E, for reviewing what an agent did (Orca's "changes" view).
   shell would for words and quotes.
 - **Terminal colours** come from the design tokens (`--bg`, `--text`,
   `--accent`, …) and follow theme changes, so light mode has a light terminal.
+
+## Ship an agent's work (stream B)
+
+Orca's review-then-ship step: the Changes view can now act on what it shows.
+
+- **Five methods, all on the agent's id** (`crates/rigd/src/agents.rs`, git
+  work in `rig_core::worktree`):
+  - `agent.ship_info { id } → { into, uncommitted, ahead, gh }`: the main
+    checkout's branch (`null` if detached), uncommitted files in the
+    worktree, commits `into` lacks, and whether `gh` is on `PATH`. The UI
+    labels and enables its buttons from it.
+  - `agent.commit { id, message } → { commit }`: `git add -A` and `git commit`
+    in the worktree with the user's own identity and hooks. Allowed while
+    the agent runs (it is the user's call); "nothing to commit" is an error.
+  - `agent.merge { id } → { outcome, into, commit? | paths? }`, `outcome` one
+    of `up_to_date`, `fast_forward`, `merge_commit`, `conflict`. Runs in the
+    **main checkout** on whatever branch it has checked out: rig never
+    switches branches for the user.
+  - `agent.discard { id, kill? }`: `git worktree remove --force`, then
+    `git branch -D`, then the session leaves `agent.list`.
+  - `agent.pr { id, title? } → { url }`: `git push -u origin <branch>`, then
+    `gh pr create --head <branch> --fill` (or `--title`). Not tested against
+    GitHub; the button shows only when `gh` is found.
+- **Merge safety.** Refused when the main checkout has uncommitted changes to
+  tracked files (the error names up to three); untracked files are allowed,
+  since git itself refuses to overwrite one. Refused when the worktree has
+  any uncommitted change ("commit first"), so what merges is exactly what
+  was reviewed and committed. Fast-forward when `into` is an ancestor, else
+  `merge --no-ff` with `Merge branch '<b>' into <into>`. On failure rig
+  collects the unmerged paths, runs `git merge --abort` (the checkout was
+  clean, so this restores it exactly) and returns `conflict` with them. A
+  conflict is a result, not an error: nothing failed, and the UI lists the
+  files. Nothing is ever forced; the user resolves conflicts in their own
+  tools (or asks the agent to merge `into` first).
+- **Discard needs the agent stopped.** A running agent is refused unless
+  `kill: true`; the UI's confirm step names the branch and, when the agent
+  runs, says it will be stopped and sends `kill`. Windows keeps a folder busy
+  briefly after its process ends, so removal is retried for ~2 s.
+- **No new crates**: the user's `git` and `gh`, called like the rest of
+  `worktree.rs`; `gh` is found by walking `PATH` (`gh.exe` on Windows).
+- **UI** (`features/agents/ShipBar.tsx`, actions in `ship.ts`, exposed as
+  `ws.ship` in the store): under the Changes header, a commit message box
+  (Ctrl+Enter commits) with Commit, "Merge into <branch>", Open PR (only with
+  `gh`) and Discard… (a native `<dialog>` confirm). Results and errors show
+  inline under the bar; conflicts as a list of paths. After every action the
+  diff, ship info and agent list reload; a discarded agent's tab closes.

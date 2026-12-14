@@ -10,9 +10,10 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use common::{git, start, test_repo};
 use rig_core::client::{Client, ClientError};
 use rig_proto::methods::{
-    AgentAttach, AgentDiff, AgentExit, AgentIdParams, AgentInfo, AgentInput, AgentInputParams,
-    AgentKill, AgentList, AgentOutput, AgentOutputParams, AgentSpawn, AgentSpawnParams,
-    AgentStatus, DiffStatus, NotificationMethod,
+    AgentAttach, AgentCommit, AgentCommitParams, AgentDiff, AgentDiscard, AgentDiscardParams,
+    AgentExit, AgentIdParams, AgentInfo, AgentInput, AgentInputParams, AgentKill, AgentList,
+    AgentMerge, AgentMergeResult, AgentOutput, AgentOutputParams, AgentShipInfo, AgentSpawn,
+    AgentSpawnParams, AgentStatus, DiffStatus, NotificationMethod,
 };
 use rig_proto::rpc::{Notification, code};
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -254,4 +255,105 @@ async fn diff_shows_what_an_agent_changed() {
         .call::<AgentDiff>(AgentIdParams { id: "999".into() })
         .await;
     assert!(matches!(missing, Err(ClientError::Rpc(e)) if e.code == code::NOT_FOUND));
+}
+
+#[tokio::test]
+async fn ship_commit_merge_and_discard() {
+    let server = start().await;
+    let repo = test_repo();
+    // The user's identity, as `agent.commit` and `agent.merge` use it.
+    git(repo.path(), &["config", "user.name", "rig test"]);
+    git(
+        repo.path(),
+        &["config", "user.email", "test@example.invalid"],
+    );
+    let client = Client::connect(&server.url, &server.token).await.unwrap();
+
+    // A running agent: commit works while it runs.
+    let (cmd, args): (&str, &[&str]) = if cfg!(windows) {
+        ("ping", &["-n", "60", "127.0.0.1"])
+    } else {
+        ("sleep", &["60"])
+    };
+    let agent = client
+        .call::<AgentSpawn>(spawn_params(repo.path(), cmd, args))
+        .await
+        .unwrap();
+    let id = AgentIdParams {
+        id: agent.id.clone(),
+    };
+    let tree = std::path::Path::new(&agent.worktree);
+    let into = git(repo.path(), &["branch", "--show-current"]);
+
+    let nothing = client
+        .call::<AgentCommit>(AgentCommitParams {
+            id: agent.id.clone(),
+            message: "empty".into(),
+        })
+        .await;
+    assert!(
+        matches!(&nothing, Err(ClientError::Rpc(e))
+            if e.code == code::FAILED && e.message.contains("nothing to commit")),
+        "{nothing:?}"
+    );
+
+    std::fs::write(tree.join("shipped.txt"), "from the agent\n").unwrap();
+    let info = client.call::<AgentShipInfo>(id.clone()).await.unwrap();
+    assert_eq!(info.into.as_deref(), Some(into.as_str()));
+    assert_eq!((info.uncommitted, info.ahead), (1, 0));
+
+    // Uncommitted work blocks the merge.
+    let early = client.call::<AgentMerge>(id.clone()).await;
+    assert!(
+        matches!(&early, Err(ClientError::Rpc(e)) if e.message.contains("commit first")),
+        "{early:?}"
+    );
+
+    let committed = client
+        .call::<AgentCommit>(AgentCommitParams {
+            id: agent.id.clone(),
+            message: "Ship it".into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(committed.commit, git(tree, &["rev-parse", "HEAD"]));
+    let info = client.call::<AgentShipInfo>(id.clone()).await.unwrap();
+    assert_eq!((info.uncommitted, info.ahead), (0, 1));
+
+    let merged = client.call::<AgentMerge>(id.clone()).await.unwrap();
+    assert_eq!(
+        merged,
+        AgentMergeResult::FastForward {
+            into: into.clone(),
+            commit: committed.commit.clone()
+        }
+    );
+    assert!(repo.path().join("shipped.txt").exists());
+
+    // Discarding a running agent needs `kill`.
+    let running = client
+        .call::<AgentDiscard>(AgentDiscardParams {
+            id: agent.id.clone(),
+            kill: None,
+        })
+        .await;
+    assert!(
+        matches!(&running, Err(ClientError::Rpc(e)) if e.message.contains("running")),
+        "{running:?}"
+    );
+    client
+        .call::<AgentDiscard>(AgentDiscardParams {
+            id: agent.id.clone(),
+            kill: Some(true),
+        })
+        .await
+        .unwrap();
+    assert!(!tree.exists());
+    assert!(git(repo.path(), &["branch", "--list", &agent.branch]).is_empty());
+    assert!(client.call::<AgentList>(()).await.unwrap().is_empty());
+    // The merged work stays in the main checkout.
+    assert!(repo.path().join("shipped.txt").exists());
+
+    let gone = client.call::<AgentShipInfo>(id).await;
+    assert!(matches!(gone, Err(ClientError::Rpc(e)) if e.code == code::NOT_FOUND));
 }
