@@ -203,8 +203,9 @@ or `.rigignore` stay on your computer.
 - `rigd` does not start by itself yet: start it in a terminal.
 - The installers are not code-signed (see step 1).
 - Android: emulators on your own computer only (not on a paired machine,
-  no physical phones). The log includes Android's own lines from the app's
-  process (`HWUI: Davey!`, `Choreographer`). A cold boot can show "System
+  no physical phones). The log leaves out Android's own chatter from the
+  app's process (warnings and errors still show; `RIG_LOGCAT_ALL=1` before
+  starting `rigd` keeps everything). A cold boot can show "System
   UI isn't responding" over the app; **Wait** clears it. Gradle is slow
   while the emulator runs beside it (about 1–2 minutes a build).
 

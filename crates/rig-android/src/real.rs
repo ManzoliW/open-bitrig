@@ -519,11 +519,14 @@ async fn follow(
     package: String,
     pid: u32,
 ) {
+    // RIG_LOGCAT_ALL=1 in rigd's environment keeps the framework's lines.
+    let all = std::env::var_os("RIG_LOGCAT_ALL").is_some_and(|v| v == "1");
+    let quiet = (!all).then_some(package.as_str());
     let reader = async {
         if let Some(stdout) = stdout {
             let mut lines = BufReader::new(stdout).split(b'\n');
             while let Ok(Some(line)) = lines.next_segment().await {
-                if let Some(text) = parse::logcat_line(&String::from_utf8_lossy(&line))
+                if let Some(text) = parse::logcat_line(&String::from_utf8_lossy(&line), quiet)
                     && tx.send(text).await.is_err()
                 {
                     return;

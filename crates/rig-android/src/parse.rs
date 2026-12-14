@@ -163,10 +163,54 @@ fn quoted_attr(line: &str, name: &str) -> Option<String> {
     }
 }
 
+/// Tags the Android framework logs under from inside every app's process,
+/// about drawing, frames and process start-up rather than the app itself.
+/// Their lines below `W` are left out of a run's log (see [`logcat_line`]).
+const FRAMEWORK_TAGS: &[&str] = &[
+    "BLASTBufferQueue",
+    "Choreographer",
+    "CompatChangeReporter",
+    "DisplayManager",
+    "EGL_emulation",
+    "GFXSTREAM",
+    "GraphicsEnvironment",
+    "HWUI",
+    "HostConnection",
+    "ImeTracker",
+    "InputMethodManager",
+    "InsetsController",
+    "OpenGLRenderer",
+    "Surface",
+    "SurfaceSyncGroup",
+    "ViewRootImpl",
+    "WindowOnBackDispatcher",
+    "Zygote",
+    "libEGL",
+    "libprocessgroup",
+    "nativeloader",
+    "ziparchive",
+];
+
+/// Whether a line is the framework's chatter from inside the app's process:
+/// below `W`, and tagged with a [`FRAMEWORK_TAGS`] tag, a view root
+/// (`VRI[MainActivity]`), or the runtime's tag, which is the process name
+/// cut to its last 15 characters (`ev.rig.hellorig` for
+/// `dev.rig.hellorig`). Warnings, errors and crashes always show.
+fn framework_noise(priority: u8, tag: &str, package: &str) -> bool {
+    if !matches!(priority, b'V' | b'D' | b'I') {
+        return false;
+    }
+    FRAMEWORK_TAGS.contains(&tag)
+        || tag.starts_with("VRI[")
+        || (tag.len() >= 8 && package.ends_with(tag))
+}
+
 /// One `logcat -v brief` line (`I/Tag(  123): message`) as the text rig
 /// shows: the message, prefixed with the tag unless it is the app's own
-/// stdout/stderr. `None` for logcat's own `--------- beginning of` lines.
-pub(crate) fn logcat_line(line: &str) -> Option<String> {
+/// stdout/stderr. `None` for logcat's own `--------- beginning of` lines,
+/// and, when `quiet` names the app's package, for the framework's chatter
+/// from inside its process ([`framework_noise`]).
+pub(crate) fn logcat_line(line: &str, quiet: Option<&str>) -> Option<String> {
     let line = line.trim_end_matches(['\r', '\n']);
     if line.starts_with("--------- ") {
         return None;
@@ -174,6 +218,11 @@ pub(crate) fn logcat_line(line: &str) -> Option<String> {
     let Some((tag, message)) = brief(line) else {
         return Some(line.to_owned());
     };
+    if let Some(package) = quiet
+        && framework_noise(line.as_bytes()[0], tag, package)
+    {
+        return None;
+    }
     if tag == "System.out" || tag == "System.err" {
         Some(message.to_owned())
     } else {
@@ -537,19 +586,62 @@ launchable-activity: name='dev.rig.hellorig.MainActivity'  label='' icon=''\n";
     #[test]
     fn logcat_brief() {
         assert_eq!(
-            logcat_line("I/System.out( 4242): HelloRig started\r\n").as_deref(),
+            logcat_line("I/System.out( 4242): HelloRig started\r\n", None).as_deref(),
             Some("HelloRig started")
         );
         assert_eq!(
-            logcat_line("D/HelloRig( 4242): tapped (x, y): 3").as_deref(),
+            logcat_line("D/HelloRig( 4242): tapped (x, y): 3", None).as_deref(),
             Some("HelloRig: tapped (x, y): 3")
         );
         assert_eq!(
-            logcat_line("E/AndroidRuntime(12345): FATAL EXCEPTION: main").as_deref(),
+            logcat_line("E/AndroidRuntime(12345): FATAL EXCEPTION: main", None).as_deref(),
             Some("AndroidRuntime: FATAL EXCEPTION: main")
         );
-        assert_eq!(logcat_line("--------- beginning of main"), None);
-        assert_eq!(logcat_line("plain text").as_deref(), Some("plain text"));
+        assert_eq!(logcat_line("--------- beginning of main", None), None);
+        assert_eq!(
+            logcat_line("plain text", None).as_deref(),
+            Some("plain text")
+        );
+    }
+
+    #[test]
+    fn logcat_quiet_drops_framework_chatter_only() {
+        let q = Some("dev.rig.hellorig");
+        let kept = [
+            ("I/System.out(14906): HelloRig started", "HelloRig started"),
+            (
+                "I/HelloRig(14906): HelloRig started",
+                "HelloRig: HelloRig started",
+            ),
+            (
+                "E/AndroidRuntime(14906): FATAL EXCEPTION: main",
+                "AndroidRuntime: FATAL EXCEPTION: main",
+            ),
+            (
+                "W/HWUI    (14906): Failed to initialize 101010-2 format",
+                "HWUI: Failed to initialize 101010-2 format",
+            ),
+            (
+                "I/Choreographer2(14906): an app tag that only looks alike",
+                "Choreographer2: an app tag that only looks alike",
+            ),
+        ];
+        for (line, shown) in kept {
+            assert_eq!(logcat_line(line, q).as_deref(), Some(shown), "{line}");
+        }
+        let dropped = [
+            "I/HWUI    (14906): Davey! duration=1761ms; Flags=1",
+            "I/Choreographer(14906): Skipped 101 frames!  The application may be doing too much work",
+            "I/libprocessgroup(14906): Created cgroup /sys/fs/cgroup/apps/uid_10235/pid_14906",
+            "I/Zygote  (14906): Process 14906 created for dev.rig.hellorig",
+            "I/ev.rig.hellorig(14906): Late-enabling -Xcheck:jni",
+            "D/VRI[MainActivity](14906): WindowInsets changed",
+            "D/CompatChangeReporter(14906): Compat change id reported: 376561342",
+        ];
+        for line in dropped {
+            assert_eq!(logcat_line(line, q), None, "{line}");
+            assert!(logcat_line(line, None).is_some(), "{line} without quiet");
+        }
     }
 
     fn lines(s: &str) -> Vec<String> {

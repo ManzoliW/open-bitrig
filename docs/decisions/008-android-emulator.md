@@ -89,9 +89,25 @@ PowerShell `Start-Process -WindowStyle Hidden`, which inherits nothing.
 The cost: the emulator's own output is not kept on Windows (on Unix it goes
 to a file in the temp folder). Marking `rigd`'s std handles non-inheritable
 at startup would fix it at the root, but needs `unsafe` (forbidden here).
-Gradle's daemon, started by the wrapper, may have the same leak; that is
-not checked yet (it would show as rigd's output pipe staying open after
-rigd exits).
+Gradle's daemon has the same leak, and it cannot take the same way out,
+since rig reads Gradle's output. Measured on Windows 11: a test drove a
+`rigd` whose stdout and stderr were pipes through an Android build, then
+killed `rigd`. The build's Gradle daemon (`GradleDaemon`, which idles for
+3 hours) still held both pipes 10 s later, so neither reached end of file.
+From a terminal this is harmless, since `rigd`'s output is the console
+itself. Anything that pipes or redirects `rigd`'s output (a service
+wrapper, `rigd > rigd.log`, CI, a test harness) waits for that daemon, or
+finds the log file locked, until it exits or `gradlew --stop` ends it.
+Fixes, none taken yet:
+
+- at `rigd`'s start on Windows, `SetHandleInformation` on its three std
+  handles to clear `HANDLE_FLAG_INHERIT` (a few lines of `windows-sys`, but
+  `unsafe`, which the workspace forbids outright: it would need `deny`
+  instead of `forbid` and one documented `allow`);
+- or spawn children with an explicit handle list
+  (`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`), which std only offers on nightly;
+- or a shorter idle timeout for the daemon (`org.gradle.daemon.idletimeout`),
+  which only shortens the wait.
 
 ## The JDK, and the console's code page
 
@@ -126,9 +142,15 @@ Seen on the first real runs (Windows 11, `Medium_Phone_API_37.0`, API 37,
 JDK 21, AGP 9.5.3, Gradle 9.6.1); for the testers' "Known limits" once
 Android ships to them:
 
-- The log shows everything logcat has for the app's process, the framework's
-  lines included (`HWUI: Davey!`, `Choreographer: Skipped N frames`).
-  Filtering other tags below `W` would make it quieter.
+- The log showed everything logcat has for the app's process, the framework's
+  lines included (`HWUI: Davey!`, `Choreographer: Skipped N frames`). Now
+  the framework's lines below `W` are left out: a fixed list of its tags
+  (`HWUI`, `Choreographer`, `Zygote`, `libprocessgroup`, …), view roots
+  (`VRI[…]`) and the runtime's tag, which is the process name cut to its
+  last 15 characters. Warnings, errors and crashes always show, and so does
+  every other tag at any level. On the first run with the filter, the lines
+  after the launch went from 39 to 10. `RIG_LOGCAT_ALL=1` in `rigd`'s
+  environment keeps everything.
 - On a cold boot, Android can show "System UI isn't responding" over the
   app; "Wait" clears it.
 - Gradle is slow while the emulator runs on the same machine (48–100 s
