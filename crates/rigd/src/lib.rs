@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 use std::future::Future;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
@@ -882,7 +882,8 @@ async fn close_project(state: &ServerState, path: &str) -> Result<(), RpcError> 
         Err(_) => PathBuf::from(path),
     };
     let mut projects = state.projects.lock().await;
-    if !projects.remove(&root) {
+    // The resolved root, or the path as given (as listed by an older rigd).
+    if !projects.remove(&root) && !projects.remove(Path::new(path)) {
         return Err(RpcError::not_found(format!("no open project at {path}")));
     }
     projects

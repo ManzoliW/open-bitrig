@@ -79,7 +79,7 @@ impl ProjectStore {
     /// was new.
     pub fn add(&mut self, repo_root: &Path) -> (Project, bool) {
         let path = repo_root.to_string_lossy().into_owned();
-        if let Some(p) = self.projects.iter().find(|p| p.path == path) {
+        if let Some(p) = self.projects.iter().find(|p| same(&p.path, &path)) {
             let project = Project {
                 name: p.name.clone(),
                 path: p.path.clone(),
@@ -100,8 +100,32 @@ impl ProjectStore {
     pub fn remove(&mut self, repo_root: &Path) -> bool {
         let path = repo_root.to_string_lossy();
         let before = self.projects.len();
-        self.projects.retain(|p| p.path != path);
+        self.projects.retain(|p| !same(&p.path, &path));
         self.projects.len() != before
+    }
+}
+
+/// Whether two listed paths name the same folder. Early versions on
+/// Windows saved `C:/Users/me/app`, later ones `C:\Users\me\app`.
+fn same(a: &str, b: &str) -> bool {
+    key(a, cfg!(windows)) == key(b, cfg!(windows))
+}
+
+/// A path to compare: on Windows `/` is `\` and case does not matter
+/// (NTFS folders are case-insensitive); a trailing separator is dropped.
+fn key(path: &str, windows: bool) -> String {
+    if windows {
+        let path = path.replace('/', "\\").to_lowercase();
+        // `C:\` itself keeps its separator.
+        match path.strip_suffix('\\') {
+            Some(rest) if !rest.ends_with(':') => rest.to_owned(),
+            _ => path,
+        }
+    } else {
+        match path.strip_suffix('/') {
+            Some(rest) if !rest.is_empty() => rest.to_owned(),
+            _ => path.to_owned(),
+        }
     }
 }
 
@@ -129,6 +153,19 @@ mod tests {
         assert!(store.remove(&repo));
         assert!(!store.remove(&repo));
         assert_eq!(store.list().len(), 1);
+    }
+
+    #[test]
+    fn windows_paths_match_whatever_the_slashes_or_case() {
+        let saved = key("C:/Users/William/rig-demo", true);
+        assert_eq!(saved, key("C:\\Users\\William\\rig-demo", true));
+        assert_eq!(saved, key("c:\\users\\william\\RIG-DEMO\\", true));
+        assert_ne!(saved, key("C:\\Users\\William\\rig-demo2", true));
+        assert_eq!(key("C:\\", true), "c:\\");
+        // Elsewhere only a trailing slash is ignored: case matters.
+        assert_eq!(key("/src/App/", false), "/src/App");
+        assert_ne!(key("/src/App", false), key("/src/app", false));
+        assert_eq!(key("/", false), "/");
     }
 
     #[test]
