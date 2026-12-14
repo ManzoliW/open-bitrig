@@ -2,7 +2,7 @@
 // A row opens the file at the line in the editor (a `vscode://file` link);
 // "Copy path" copies `path:line:col` for any other editor.
 
-import { useMemo, useState } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { ChevronDown, ChevronRight, CircleX, Copy, FileCode, TriangleExclamationPoint } from "lucide-react";
 import type { Diagnostic } from "../../proto/Diagnostic";
 import { diagnosticLocation } from "../../lib/jobs";
@@ -12,11 +12,14 @@ export function IssuesList({
   diagnostics,
   filter,
   empty,
+  action,
 }: {
   diagnostics: Diagnostic[];
   filter: IssueFilter;
   /** Shown when nothing matches. */
   empty: string;
+  /** An extra button for a row, such as "Fix with agent". */
+  action?: (d: Diagnostic) => ReactNode;
 }) {
   const groups = useMemo(() => groupIssues(diagnostics, filter), [diagnostics, filter]);
   const [closed, setClosed] = useState<Set<string>>(() => new Set());
@@ -46,7 +49,7 @@ export function IssuesList({
             {open && (
               <ul role="group">
                 {g.items.map((d, i) => (
-                  <IssueRow key={i} d={d} />
+                  <IssueRow key={i} d={d} action={action} />
                 ))}
               </ul>
             )}
@@ -57,7 +60,7 @@ export function IssuesList({
   );
 }
 
-function IssueRow({ d }: { d: Diagnostic }) {
+function IssueRow({ d, action }: { d: Diagnostic; action?: (d: Diagnostic) => ReactNode }) {
   const [copied, setCopied] = useState(false);
   const href = editorLink(d);
   const location = diagnosticLocation(d);
@@ -91,6 +94,7 @@ function IssueRow({ d }: { d: Diagnostic }) {
           {body}
         </div>
       )}
+      {action?.(d)}
       {location && (
         <button
           className="out-btn issue-copy"

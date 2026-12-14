@@ -2,6 +2,7 @@
 // and the small pure helpers the toolbar and the palette share.
 
 import type { JobState, Jobs } from "../../lib/jobs";
+import type { AgentInfo } from "../../proto/AgentInfo";
 
 export type Selection = {
   /** Folder inside the project with the Xcode project or gradlew; "" for the root. */
@@ -92,14 +93,61 @@ export function samePath(a: string, b: string): boolean {
   return norm(a) === norm(b);
 }
 
-/** The project's jobs, newest first. */
-export function projectJobs(jobs: Jobs, project: string | null): JobState[] {
+/**
+ * The project's jobs, newest first: those of its main checkout and of its
+ * agents' worktrees (rigd names the worktree as such a job's project).
+ */
+export function projectJobs(
+  jobs: Jobs,
+  project: string | null,
+  agents: AgentInfo[] = [],
+): JobState[] {
+  if (project === null) return [];
+  const roots = [project, ...projectAgents(agents, project).map((a) => a.worktree)];
   return Object.values(jobs)
-    .filter((j) => project !== null && samePath(j.info.project, project))
+    .filter((j) => roots.some((r) => samePath(j.info.project, r)))
     .sort((a, b) => b.info.started_ms - a.info.started_ms);
 }
 
 /** The job Stop applies to: the project's newest running job. */
-export function runningJob(jobs: Jobs, project: string | null): JobState | null {
-  return projectJobs(jobs, project).find((j) => j.info.status === "running") ?? null;
+export function runningJob(
+  jobs: Jobs,
+  project: string | null,
+  agents: AgentInfo[] = [],
+): JobState | null {
+  return projectJobs(jobs, project, agents).find((j) => j.info.status === "running") ?? null;
+}
+
+// --- Source: the main checkout or an agent's worktree (fix loop) ---
+
+/** The project's agents, running or not (an exited agent's worktree stays). */
+export function projectAgents(agents: AgentInfo[], project: string | null): AgentInfo[] {
+  return project === null ? [] : agents.filter((a) => samePath(a.repo, project));
+}
+
+/** A source the user picked, and the agent tab that was last shown then. */
+export type SourcePick = { project: string; agent: string; context: string | null };
+
+/**
+ * The agent whose worktree Run and Build use, or "" for the main checkout.
+ * By default the agent whose tab was shown last; a pick holds until another
+ * agent's tab is shown.
+ */
+export function chooseSource(
+  agents: AgentInfo[],
+  project: string | null,
+  lastAgent: string | null,
+  pick: SourcePick | null,
+): string {
+  const mine = projectAgents(agents, project);
+  const known = (id: string | null) => id !== null && mine.some((a) => a.id === id);
+  if (pick && pick.project === project && pick.context === lastAgent) {
+    return pick.agent === "" || known(pick.agent) ? pick.agent : "";
+  }
+  return known(lastAgent) ? (lastAgent as string) : "";
+}
+
+/** The folder a source stands for: the project, or the agent's worktree. */
+export function sourceRoot(agents: AgentInfo[], project: string, source: string): string {
+  return (source && agents.find((a) => a.id === source)?.worktree) || project;
 }

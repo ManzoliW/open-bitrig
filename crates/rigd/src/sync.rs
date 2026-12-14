@@ -4,7 +4,6 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use rig_core::sync::{self as core_sync, project_id};
-use rig_core::worktree;
 use rig_proto::frame::{FrameHeader, FrameKind, encode_frame};
 use rig_proto::methods::{
     SyncBegin, SyncCommit, SyncCommitParams, SyncFilesParams, SyncManifest, SyncReport,
@@ -17,9 +16,9 @@ use crate::ServerState;
 pub async fn run(state: &Arc<ServerState>, params: SyncRunParams) -> Result<SyncReport, RpcError> {
     let started = Instant::now();
     let (node, client) = state.nodes.client(params.node.as_deref())?;
-    let root = worktree::repo_root(params.path.as_ref())
-        .await
-        .map_err(|e| RpcError::failed(e.to_string()))?;
+    let dir =
+        std::path::absolute(&params.path).map_err(|e| RpcError::invalid_params(e.to_string()))?;
+    let root = crate::build::checkout_root(state, &dir).await?;
     let project = project_id(&root);
     let cache = state
         .home

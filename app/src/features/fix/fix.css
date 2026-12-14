@@ -1,0 +1,99 @@
+/* "Fix with agent": the button and its agent picker. */
+
+.fix-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  height: 24px;
+  padding: 0 8px;
+  background: var(--accent);
+  color: var(--accent-text);
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.fix-btn:hover:not(:disabled) {
+  filter: brightness(1.1);
+}
+.fix-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.fix-btn:disabled {
+  opacity: 0.6;
+}
+.fix-btn.compact {
+  width: 24px;
+  padding: 0;
+  justify-content: center;
+  background: none;
+  color: var(--muted);
+}
+.fix-btn.compact:hover:not(:disabled) {
+  color: var(--accent);
+  background: var(--hover);
+  filter: none;
+}
+
+/* In an Issues row: shown on hover, like "Copy path". */
+.issue .fix-btn.compact {
+  flex: none;
+  height: 22px;
+  visibility: hidden;
+}
+.issue:hover .fix-btn.compact,
+.issue .fix-btn.compact:focus-visible,
+.issue .fix-btn.compact[aria-expanded="true"] {
+  visibility: visible;
+}
+
+.fix-menu {
+  position: fixed;
+  z-index: 50;
+  min-width: 220px;
+  max-width: min(360px, calc(100vw - 16px));
+  padding: var(--space-1);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+}
+.fix-menu-head {
+  padding: 4px 8px 6px;
+  font-size: 11px;
+}
+.fix-menu-item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  padding: 6px 8px;
+  background: none;
+  border: none;
+  border-radius: var(--radius-sm);
+  color: var(--text);
+  font-size: 12px;
+  text-align: left;
+}
+.fix-menu-item:hover,
+.fix-menu-item:focus-visible {
+  background: var(--hover);
+  outline: none;
+}
+.fix-menu-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fix-menu-tag {
+  flex: none;
+  padding: 0 6px;
+  border-radius: 9px;
+  background: var(--panel-2);
+  color: var(--muted);
+  font-size: 10px;
+}

@@ -93,3 +93,44 @@ Stream E, for reviewing what an agent did (Orca's "changes" view).
   shell would for words and quotes.
 - **Terminal colours** come from the design tokens (`--bg`, `--text`,
   `--accent`, …) and follow theme changes, so light mode has a light terminal.
+
+## Fix loop (stream A)
+
+Closes the loop agent edits → build/run → errors back to the agent → rebuild.
+
+- **"Fix with agent"** on a failed job's tab, "Send N issues to agent" in
+  the drawer's Issues (the issues the filter shows), and a per-row action.
+  The message (`features/fix/fix.ts`, pure and tested) is one instruction
+  line, then `file:line:col: severity: message` per issue, errors first,
+  using the diagnostic's repository-relative `file`: the agent works in its
+  own worktree, so the built checkout's absolute `path` would point it at
+  the wrong files. At most 30 issues, then "… and N more not listed". A
+  failure with no parsed issue sends the last 60 log lines instead.
+- **Typed as one bracketed paste** (`ESC[200~ … ESC[201~`, newlines as
+  `\r` like a terminal's paste) and then Enter, through `agent.input`, so a
+  TUI such as Claude Code takes the lines as one message. The text cannot
+  close the paste early (paste markers in it are dropped).
+- **Which agent:** the running agents of the job's repository. One gets it
+  at once; several get a small menu with the one whose worktree was built
+  first, else the newest; none offers "Start Claude Code with these errors"
+  (`spawnAgent` with the message as Claude's prompt argument). The agent's
+  tab is shown after sending.
+- **Source in the toolbar:** the main checkout or one of the project's
+  agents' worktrees. It defaults to the worktree of the agent whose tab was
+  shown last (build tabs do not change it), and a pick holds until another
+  agent's tab is shown. Run, Build and their shortcuts use it plus the
+  sub-folder field. Jobs of the project's worktrees count as the project's
+  (toolbar status, Stop).
+- **The job → agent link is rigd's job `project`**: for a worktree build it
+  is the worktree, so the UI finds the agent whose worktree was built from
+  the job itself (also after a reload) instead of keeping its own map.
+- **Daemon change:** `build.start`, `run.start`, `project.schemes` and
+  `sync.run` resolved a path to its repository with `git
+  --git-common-dir`, i.e. the *main* checkout, and then refused a worktree
+  folder as "not inside" it (worktrees live under rigd's home). They now
+  use `build::checkout_root`: a path inside a known agent worktree (any
+  session since rigd started, running or exited) is built as that
+  worktree, synced to the node as its own project; any other path behaves
+  as before. Only worktrees rigd made are accepted this way, so this opens
+  no new folders to builds. Tests: `worktree_holding` unit test and
+  `tests/build.rs::a_folder_in_an_agent_worktree_builds_the_agents_checkout`.

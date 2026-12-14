@@ -34,13 +34,36 @@ const LINES_PER_NOTE: usize = 200;
 
 // ------------------------------------------------------------------- PC
 
-/// The repository holding `path`, and `path` relative to it (`/`-joined,
-/// empty for the root).
-pub(crate) async fn locate(path: &str) -> Result<(PathBuf, String), RpcError> {
-    let dir = std::path::absolute(path).map_err(|e| RpcError::invalid_params(e.to_string()))?;
-    let root = worktree::repo_root(&dir)
+/// The checkout a job uses for `dir`: the agent worktree holding it, so an
+/// agent's edits are what gets built, else the repository (its main
+/// checkout, as `project.open` lists it).
+pub(crate) async fn checkout_root(state: &ServerState, dir: &Path) -> Result<PathBuf, RpcError> {
+    if let Some(tree) = worktree_holding(&state.agents.worktrees(), dir) {
+        return Ok(tree);
+    }
+    worktree::repo_root(dir)
         .await
-        .map_err(|e| RpcError::failed(e.to_string()))?;
+        .map_err(|e| RpcError::failed(e.to_string()))
+}
+
+/// The worktree in `trees` that `dir` is in (or is), comparing real paths
+/// when the spelling differs.
+fn worktree_holding(trees: &[PathBuf], dir: &Path) -> Option<PathBuf> {
+    if let Some(tree) = trees.iter().find(|t| dir.starts_with(t)) {
+        return Some(tree.clone());
+    }
+    let real_dir = std::fs::canonicalize(dir).ok()?;
+    trees
+        .iter()
+        .find(|t| std::fs::canonicalize(t).is_ok_and(|real| real_dir.starts_with(real)))
+        .cloned()
+}
+
+/// The checkout holding `path` (see [`checkout_root`]), and `path` relative
+/// to it (`/`-joined, empty for the root).
+pub(crate) async fn locate(state: &ServerState, path: &str) -> Result<(PathBuf, String), RpcError> {
+    let dir = std::path::absolute(path).map_err(|e| RpcError::invalid_params(e.to_string()))?;
+    let root = checkout_root(state, &dir).await?;
     let relative = dir.strip_prefix(&root).map(Path::to_owned).or_else(|_| {
         // Spelled differently (a symlink, a drive letter's case): compare
         // the real paths.
@@ -91,7 +114,7 @@ pub async fn schemes(
     params: ProjectSchemesParams,
 ) -> Result<XcodeList, RpcError> {
     let (node, client) = state.nodes.client(params.node.as_deref())?;
-    let (root, dir) = locate(&params.path).await?;
+    let (root, dir) = locate(state, &params.path).await?;
     let report = sync_to(state, &root, &node).await?;
     client
         .call::<XcodeListMethod>(XcodeListParams {
@@ -109,7 +132,7 @@ pub async fn start(
 ) -> Result<JobInfo, RpcError> {
     // Fail now, not in the job, when there is no node or no repository.
     let (node, _) = state.nodes.client(params.node.as_deref())?;
-    let (root, dir) = locate(&params.path).await?;
+    let (root, dir) = locate(state, &params.path).await?;
     let title = format!(
         "{} ({})",
         job_name(&params.build, &root, &dir),
@@ -512,6 +535,24 @@ fn count(diagnostics: &[Diagnostic], severity: Severity) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_folder_in_an_agent_worktree_builds_that_worktree() {
+        let base = tempfile::tempdir().unwrap();
+        let a = base.path().join("repo-1").join("rig").join("claude-1");
+        let b = base.path().join("repo-1").join("rig").join("claude-10");
+        std::fs::create_dir_all(a.join("ios")).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        let trees = [a.clone(), b.clone()];
+        assert_eq!(worktree_holding(&trees, &a.join("ios")), Some(a.clone()));
+        assert_eq!(worktree_holding(&trees, &a), Some(a.clone()));
+        // Whole components only: `claude-10` is not inside `claude-1`.
+        assert_eq!(worktree_holding(&trees, &b), Some(b.clone()));
+        assert_eq!(worktree_holding(&trees, base.path()), None);
+        // The same folder spelled with `..` still matches.
+        let spelled = a.join("ios").join("..").join("ios");
+        assert_eq!(worktree_holding(&trees, &spelled), Some(a));
+    }
 
     #[test]
     fn project_paths_become_local_paths() {

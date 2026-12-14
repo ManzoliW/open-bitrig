@@ -45,6 +45,9 @@
   font-weight: 600;
   max-width: 150px;
 }
+.tb-source {
+  max-width: 170px;
+}
 .tb-input {
   padding: 0 6px;
 }

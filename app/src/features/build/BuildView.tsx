@@ -7,6 +7,7 @@ import { useEffect } from "react";
 import { Clock, CircleX, Server, Square, TriangleExclamationPoint } from "lucide-react";
 import type { JobState } from "../../lib/jobs";
 import { showDrawer } from "../drawer/drawerState";
+import { FixButton } from "../fix/FixButton";
 import { LogActions, LogView, useLogControls } from "./LogView";
 import { StatusIcon, formatDuration, statusText, useNow } from "./status";
 import "./build.css";
@@ -54,6 +55,7 @@ export function BuildView({ job, visible, onCancel, onLoad }: Props) {
           )}
         </span>
         <span className="spacer" />
+        {info.status === "failed" && job.complete && <FixButton job={job} label="Fix with agent" />}
         <button
           className={`bv-count ${info.errors ? "has-error" : ""}`}
           title="Show the errors in the Issues list (Ctrl+J toggles the drawer)"

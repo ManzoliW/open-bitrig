@@ -146,6 +146,15 @@ impl Agents {
             .collect()
     }
 
+    /// Every session's worktree, running or exited: the folders `build.start`
+    /// and `run.start` build as their own checkout.
+    pub fn worktrees(&self) -> Vec<PathBuf> {
+        self.sessions()
+            .iter()
+            .map(|(info, _)| PathBuf::from(&info.worktree))
+            .collect()
+    }
+
     /// The session called `id`, with its current info.
     pub fn get(&self, id: &str) -> Result<(AgentInfo, Session), RpcError> {
         self.sessions()

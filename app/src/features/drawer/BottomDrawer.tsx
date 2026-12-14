@@ -10,9 +10,10 @@ import { BUILD_TAB, useWorkspace } from "../../shell/store";
 import { Splitter, usePaneSize } from "../../ui/Splitter";
 import { IssuesList } from "../build/IssuesList";
 import { LogActions, LogView, useLogControls } from "../build/LogView";
-import { countIssues, type IssueFilter } from "../build/issues";
+import { countIssues, matchesFilter, type IssueFilter } from "../build/issues";
 import { splitLog } from "../build/logText";
 import { StatusIcon } from "../build/status";
+import { FixButton } from "../fix/FixButton";
 import { showDrawer, toggleDrawer, useDrawer, type DrawerTab } from "./drawerState";
 import "../build/build.css";
 import "./drawer.css";
@@ -72,6 +73,12 @@ export function BottomDrawer() {
   const hasApp = split?.app != null;
   const tab: DrawerTab = drawer.tab === "app" && !hasApp ? "build" : drawer.tab;
   const running = job?.info.status === "running";
+  // What "Send N issues to agent" sends: the issues the filter shows.
+  const shownIssues = useMemo(
+    () => (job?.diagnostics ?? []).filter((d) => matchesFilter(d, filter)),
+    [job?.diagnostics, filter],
+  );
+  const fixable = shownIssues.length;
 
   const tabs: { id: DrawerTab; label: string }[] = [
     { id: "issues", label: `Issues (${counts.errors + counts.warnings})` },
@@ -128,6 +135,13 @@ export function BottomDrawer() {
           ))}
         </div>
       )}
+      {drawer.open && tab === "issues" && job && !running && fixable > 0 && (
+        <FixButton
+          job={job}
+          issues={fixable === job.diagnostics.length ? undefined : shownIssues}
+          label={`Send ${fixable} ${fixable === 1 ? "issue" : "issues"} to agent`}
+        />
+      )}
       {drawer.open && tab === "build" && <LogActions controls={buildControls} />}
       {drawer.open && tab === "app" && <LogActions controls={appControls} />}
       <button
@@ -159,6 +173,11 @@ export function BottomDrawer() {
       <IssuesList
         diagnostics={job.diagnostics}
         filter={filter}
+        action={
+          running
+            ? undefined
+            : (d) => <FixButton job={job} issues={[d]} label="Fix this issue with an agent" compact />
+        }
         empty={
           !job.complete
             ? "Loading…"

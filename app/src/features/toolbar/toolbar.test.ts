@@ -1,14 +1,19 @@
 import { describe, expect, it } from "vitest";
 import type { Jobs, JobState } from "../../lib/jobs";
 import type { JobInfo } from "../../proto/JobInfo";
+import type { AgentInfo } from "../../proto/AgentInfo";
 import {
   DEFAULT_SELECTION,
+  chooseSource,
   loadSelection,
   pickProject,
+  projectAgents,
   projectJobs,
   runningJob,
   samePath,
   saveSelection,
+  sourceRoot,
+  type SourcePick,
   type Store,
 } from "./selection";
 import { keyLabel, shortcutFor, type KeyLike } from "./shortcuts";
@@ -85,6 +90,43 @@ describe("projects and jobs", () => {
   it("stops the newest running job of the project", () => {
     expect(runningJob(jobs, "C:\\p")?.info.id).toBe("3");
     expect(runningJob(jobs, "C:\\none")).toBeNull();
+  });
+
+  // --- Source (fix loop) ---
+  const agent = (id: string, repo: string): AgentInfo => ({
+    id,
+    cmd: "cmd",
+    args: [],
+    branch: `rig/cmd-${id}`,
+    worktree: `C:\\rig\\wt\\cmd-${id}`,
+    repo,
+    status: { state: "running" },
+  });
+  const agents = [agent("1", "C:\\p"), agent("2", "C:\\p"), agent("9", "C:\\q")];
+
+  it("counts jobs of the project's agent worktrees as the project's", () => {
+    const withTree: Jobs = { ...jobs, 5: job("5", "C:/rig/wt/cmd-2", 9, "running"), 6: job("6", "C:\\rig\\wt\\cmd-9", 10, "running") };
+    expect(projectJobs(withTree, "C:\\p", agents).map((j) => j.info.id)).toEqual(["5", "2", "3", "1"]);
+    expect(runningJob(withTree, "C:\\p", agents)?.info.id).toBe("5");
+    expect(projectJobs(withTree, "C:\\p").map((j) => j.info.id)).toEqual(["2", "3", "1"]);
+  });
+
+  it("builds the worktree of the agent shown last, unless another source was picked", () => {
+    expect(projectAgents(agents, "c:/p").map((a) => a.id)).toEqual(["1", "2"]);
+    expect(chooseSource(agents, "C:\\p", null, null)).toBe("");
+    expect(chooseSource(agents, "C:\\p", "2", null)).toBe("2");
+    // Another project's agent does not count.
+    expect(chooseSource(agents, "C:\\p", "9", null)).toBe("");
+    // A pick holds while the same agent tab was the last one shown...
+    const pick: SourcePick = { project: "C:\\p", agent: "", context: "2" };
+    expect(chooseSource(agents, "C:\\p", "2", pick)).toBe("");
+    expect(chooseSource(agents, "C:\\p", "2", { ...pick, agent: "1" })).toBe("1");
+    // ...and gives way when another agent's tab is shown.
+    expect(chooseSource(agents, "C:\\p", "1", pick)).toBe("1");
+    // A picked agent that is gone falls back to the main checkout.
+    expect(chooseSource(agents, "C:\\p", "2", { ...pick, agent: "7" })).toBe("");
+    expect(sourceRoot(agents, "C:\\p", "2")).toBe("C:\\rig\\wt\\cmd-2");
+    expect(sourceRoot(agents, "C:\\p", "")).toBe("C:\\p");
   });
 });
 

@@ -14,6 +14,8 @@ import type { Project } from "../proto/Project";
 import type { RigClient } from "../lib/rpc";
 import { useJobs, type Jobs } from "../lib/jobs";
 import { availableTargets } from "../lib/targets";
+import { toBase64, utf8 } from "../lib/bytes"; // fix loop (stream A)
+import { pasteAndSubmit } from "../features/fix/fix"; // fix loop (stream A)
 
 /** Tabs show agents by id and builds as `build:<job id>`. */
 export const BUILD_TAB = "build:";
@@ -71,6 +73,10 @@ export type Workspace = {
   pairNode: (host: string, code: string, port?: number) => Promise<string | null>;
   /** Forgets a paired node (`node.remove`). */
   removeNode: (name: string) => Promise<void>;
+
+  // --- fix loop (stream A) ---
+  /** Types `text` into agent `id` as one bracketed paste plus Enter, then shows its tab. */
+  sendToAgent: (id: string, text: string) => Promise<boolean>;
 };
 
 const Context = createContext<Workspace | null>(null);
@@ -269,6 +275,19 @@ export function WorkspaceProvider({ client, children }: { client: RigClient; chi
         await refresh();
       } catch (e) {
         report(e);
+      }
+    },
+
+    // --- fix loop (stream A) ---
+    sendToAgent: async (id, text) => {
+      try {
+        await client.call("agent.input", { id, data: toBase64(utf8(pasteAndSubmit(text))) });
+        setError(null);
+        openTab(id);
+        return true;
+      } catch (e) {
+        report(e);
+        return false;
       }
     },
   };

@@ -26,15 +26,19 @@ import { BUILD_TAB, useWorkspace } from "../../shell/store";
 import { Palette, type Command } from "../palette/Palette";
 import { addProject } from "../sidebar/folders";
 import {
+  chooseSource,
   isAndroid,
   loadProject,
   loadSelection,
   pickProject,
+  projectAgents,
   projectJobs,
   runningJob,
   saveProject,
   saveSelection,
+  sourceRoot,
   type Selection,
+  type SourcePick,
 } from "./selection";
 import { isMac, keyLabel, shortcutFor } from "./shortcuts";
 import { applySavedTheme, currentTheme, toggleTheme, type Theme } from "./theme";
@@ -66,6 +70,18 @@ export function Toolbar() {
     saveProject(path);
   }, []);
 
+  // --- Source: the main checkout or an agent's worktree ---
+  // By default the worktree of the agent whose tab was shown last, so Run
+  // after an agent's fix builds that fix.
+  const [lastAgent, setLastAgent] = useState<string | null>(null);
+  useEffect(() => {
+    if (ws.active && !ws.active.startsWith(BUILD_TAB)) setLastAgent(ws.active);
+  }, [ws.active]);
+  const [sourcePick, setSourcePick] = useState<SourcePick | null>(null);
+  const agents = projectAgents(ws.agents, project);
+  const source = chooseSource(ws.agents, project, lastAgent, sourcePick);
+  const root = project ? sourceRoot(ws.agents, project, source) : null;
+
   const target = sel && ws.targets.includes(sel.target) ? sel.target : "";
   // With no target picked rigd prefers a Mac, else this machine's Android SDK.
   const android =
@@ -73,13 +89,13 @@ export function Toolbar() {
     (target === "" && !ws.targets.includes("ios-sim") && ws.targets.some(isAndroid));
   // Build is xcodebuild on the Mac; only an Android target rules it out.
   const canBuild = !isAndroid(target);
-  const path = project && sel ? joinPath(project, sel.folder) : null;
+  const path = root && sel ? joinPath(root, sel.folder) : null;
   const schemes = useSchemes(ws.client, android ? null : path, ws.targets.includes("ios-sim"));
 
   // --- Actions ---
   const [starting, setStarting] = useState<"run" | "build" | null>(null);
-  const running = runningJob(ws.jobs, project);
-  const newest: JobState | null = projectJobs(ws.jobs, project)[0] ?? null;
+  const running = runningJob(ws.jobs, project, ws.agents);
+  const newest: JobState | null = projectJobs(ws.jobs, project, ws.agents)[0] ?? null;
 
   const start = useCallback(
     async (kind: "run" | "build") => {
@@ -207,6 +223,22 @@ export function Toolbar() {
             </option>
           ))}
         </select>
+        {agents.length > 0 && project && (
+          <select
+            className="tb-select tb-source"
+            aria-label="Source"
+            title={`What Run and Build use: ${root}`}
+            value={source}
+            onChange={(e) => setSourcePick({ project, agent: e.target.value, context: lastAgent })}
+          >
+            <option value="">Main checkout</option>
+            {agents.map((a) => (
+              <option key={a.id} value={a.id}>
+                {`${a.cmd} · ${a.branch}`}
+              </option>
+            ))}
+          </select>
+        )}
         <FolderField
           key={project ?? ""}
           value={sel?.folder ?? ""}
