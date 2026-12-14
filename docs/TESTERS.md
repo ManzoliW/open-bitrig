@@ -200,6 +200,11 @@ or `.rigignore` stay on your computer.
 - Older Macs (for example a 2012 MacBook Pro on a patched macOS) run the
   iOS 26 simulator but draw its screen black. Building and running still
   work.
+- On the Mac, each `rigd` start in rc.4 and earlier makes macOS rename
+  the Mac on the network (`my-mac-2.local`, `my-mac-3.local`, ...). It is
+  harmless for rig, which pairs by address, and fixed for the next
+  release. To get the name back: System Settings › General › Sharing ›
+  Local hostname › Edit.
 - `rigd` does not start by itself yet: start it in a terminal.
 - The installers are not code-signed (see step 1).
 - Android: emulators on your own computer only (not on a paired machine,
