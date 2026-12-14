@@ -1,7 +1,9 @@
 // Recent builds and runs in the sidebar.
 
-import { statusText } from "./BuildView";
+import { Hammer, Play } from "lucide-react";
 import type { JobState } from "../../lib/jobs";
+import { StatusIcon, formatDuration, statusText } from "./status";
+import "./build.css";
 
 export function BuildList({
   jobs,
@@ -19,23 +21,32 @@ export function BuildList({
       <div className="project-head">
         <span className="project-name">Builds and runs</span>
       </div>
-      <ul className="agents">
-        {jobs.map((job) => (
-          <li key={job.info.id}>
-            <button
-              className={`agent ${active === "build:" + job.info.id ? "active" : ""}`}
-              onClick={() => onSelect(job.info.id)}
-              title={job.info.project}
-            >
-              <JobDot job={job} />
-              <span className="agent-branch">{job.info.title}</span>
-              <span className="muted small">
-                {statusText(job.info.status, job.info.kind)}
-                {job.info.errors > 0 && ` · ${job.info.errors} ✕`}
-              </span>
-            </button>
-          </li>
-        ))}
+      <ul className="agents job-list">
+        {jobs.map((job) => {
+          const { info } = job;
+          const Kind = info.kind === "run" ? Play : Hammer;
+          const status = statusText(info.status, info.kind);
+          return (
+            <li key={info.id}>
+              <button
+                className={`agent job-item ${active === "build:" + info.id ? "active" : ""}`}
+                onClick={() => onSelect(info.id)}
+                title={`${status} · ${info.project} on ${info.node}`}
+              >
+                <StatusIcon status={info.status} size={14} />
+                <span className="job-item-text">
+                  <span className="job-item-title">{info.title}</span>
+                  <span className="job-item-sub muted">
+                    <Kind size={11} /> {status}
+                    {info.duration_ms !== undefined && ` · ${formatDuration(info.duration_ms)}`}
+                  </span>
+                </span>
+                {info.errors > 0 && <span className="out-err">{info.errors}</span>}
+                {info.warnings > 0 && <span className="out-warn">{info.warnings}</span>}
+              </button>
+            </li>
+          );
+        })}
       </ul>
     </section>
   );

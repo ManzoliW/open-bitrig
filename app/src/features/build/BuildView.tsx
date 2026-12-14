@@ -1,9 +1,17 @@
-// One build or run: status, diagnostics as clickable `file:line:col` and the
-// live log. A run's screen shows in the preview pane (features/preview).
+// One build or run in its tab: a header (status, title, node, duration,
+// issue counts, Cancel/Stop), a progress bar while it runs, and the log.
+// Issues are listed in the bottom drawer (features/drawer); a run's screen
+// shows in the preview pane (features/preview).
 
-import { useEffect, useRef, useState } from "react";
-import type { Diagnostic } from "../../proto/Diagnostic";
-import { diagnosticLocation, type JobState } from "../../lib/jobs";
+import { useEffect } from "react";
+import { Clock, CircleX, Server, Square, TriangleExclamationPoint } from "lucide-react";
+import type { JobState } from "../../lib/jobs";
+import { showDrawer } from "../drawer/drawerState";
+import { LogActions, LogView, useLogControls } from "./LogView";
+import { StatusIcon, formatDuration, statusText, useNow } from "./status";
+import "./build.css";
+
+export { statusText } from "./status";
 
 type Props = {
   job: JobState;
@@ -13,104 +21,70 @@ type Props = {
 };
 
 export function BuildView({ job, visible, onCancel, onLoad }: Props) {
-  const logRef = useRef<HTMLPreElement>(null);
-  const [follow, setFollow] = useState(true);
   const { info } = job;
+  const controls = useLogControls();
+  const running = info.status === "running";
+  const now = useNow(running && visible);
 
   useEffect(() => {
     if (!job.complete) onLoad();
     // Once per job: later changes arrive as notifications.
   }, [info.id]);
 
-  useEffect(() => {
-    const el = logRef.current;
-    if (el && follow && visible) el.scrollTop = el.scrollHeight;
-    // Diagnostics appearing above the log shrink it: stay at the tail.
-  }, [job.log, job.diagnostics.length, follow, visible]);
-
-  const onScroll = () => {
-    const el = logRef.current;
-    if (el) setFollow(el.scrollHeight - el.scrollTop - el.clientHeight < 40);
-  };
-
-  const running = info.status === "running";
-  const log = (
-    <pre className="build-log" ref={logRef} onScroll={onScroll}>
-      {job.log || (job.complete ? "" : "Loading the log…")}
-    </pre>
-  );
+  const duration = info.duration_ms ?? (running ? now - info.started_ms : undefined);
   return (
-    <div className="build-view" style={{ display: visible ? "flex" : "none" }}>
-      <header className="build-head">
-        <span className={`badge ${info.status}`}>{statusText(info.status, info.kind)}</span>
-        <span className="build-title">{info.title}</span>
-        <span className="muted small">
-          on {info.node}
-          {info.duration_ms !== undefined && ` · ${(info.duration_ms / 1000).toFixed(1)} s`}
-          {` · ${plural(info.errors, "error")}, ${plural(info.warnings, "warning")}`}
+    <div className="build-view bv" style={{ display: visible ? "flex" : "none" }}>
+      <header className="bv-head">
+        <span className={`bv-badge s-${info.status}`}>
+          <StatusIcon status={info.status} size={13} />
+          {statusText(info.status, info.kind)}
         </span>
+        <span className="bv-title" title={info.project}>
+          {info.title}
+        </span>
+        <span className="bv-meta muted">
+          <span className="bv-kind">{info.kind}</span>
+          <span className="bv-node" title="The node doing the work">
+            <Server size={12} /> {info.node}
+          </span>
+          {duration !== undefined && (
+            <span title={running ? "Elapsed" : "Duration"}>
+              <Clock size={12} /> {formatDuration(duration)}
+            </span>
+          )}
+        </span>
+        <span className="spacer" />
+        <button
+          className={`bv-count ${info.errors ? "has-error" : ""}`}
+          title="Show the errors in the Issues list (Ctrl+J toggles the drawer)"
+          onClick={() => showDrawer("issues")}
+        >
+          <CircleX size={13} /> {info.errors}
+        </button>
+        <button
+          className={`bv-count ${info.warnings ? "has-warning" : ""}`}
+          title="Show the warnings in the Issues list"
+          onClick={() => showDrawer("issues")}
+        >
+          <TriangleExclamationPoint size={13} /> {info.warnings}
+        </button>
+        <span className="bv-sep" />
+        <LogActions controls={controls} />
         {running && (
-          <button onClick={onCancel}>{info.kind === "run" ? "Stop" : "Cancel"}</button>
+          <button className="bv-stop" onClick={onCancel} title={info.kind === "run" ? "Stop the app" : "Cancel the build"}>
+            <Square size={11} fill="currentColor" />
+            {info.kind === "run" ? "Stop" : "Cancel"}
+          </button>
         )}
       </header>
-      {job.diagnostics.length > 0 && (
-        <ul className="diagnostics">
-          {job.diagnostics.map((d, i) => (
-            <DiagnosticRow key={i} d={d} />
-          ))}
-        </ul>
-      )}
-      {log}
+      <div className={`bv-progress ${running ? "on" : ""}`} role={running ? "progressbar" : undefined} aria-label={running ? "In progress" : undefined} />
+      <LogView
+        text={job.log}
+        controls={controls}
+        visible={visible}
+        globalFind
+        empty={job.complete ? (running ? "Waiting for output…" : "No output.") : "Loading the log…"}
+      />
     </div>
   );
-}
-
-function DiagnosticRow({ d }: { d: Diagnostic }) {
-  const [copied, setCopied] = useState(false);
-  const location = diagnosticLocation(d);
-  const shown = d.file
-    ? [d.file, d.line, d.column].filter((x) => x !== undefined).join(":")
-    : null;
-  const copy = async () => {
-    if (!location) return;
-    try {
-      await navigator.clipboard.writeText(location);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1200);
-    } catch {
-      // No clipboard (an insecure page): the title still shows the path.
-    }
-  };
-  return (
-    <li className={`diagnostic ${d.severity}`}>
-      <button
-        className="diagnostic-row"
-        onClick={() => void copy()}
-        title={location ? `Copy ${location}` : undefined}
-        disabled={!location}
-      >
-        <span className="severity">{d.severity}</span>
-        {shown && <span className="location">{shown}</span>}
-        <span className="message">{d.message}</span>
-        {copied && <span className="muted small">copied</span>}
-      </button>
-    </li>
-  );
-}
-
-export function statusText(status: JobState["info"]["status"], kind = "build"): string {
-  switch (status) {
-    case "running":
-      return kind === "run" ? "Running" : "Building";
-    case "succeeded":
-      return kind === "run" ? "Exited" : "Succeeded";
-    case "failed":
-      return "Failed";
-    case "cancelled":
-      return kind === "run" ? "Stopped" : "Cancelled";
-  }
-}
-
-function plural(n: number, noun: string) {
-  return `${n} ${noun}${n === 1 ? "" : "s"}`;
 }
