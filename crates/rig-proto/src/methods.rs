@@ -933,6 +933,33 @@ pub struct JobInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub simulator: Option<Simulator>,
+    /// An emulated iPhone Duo run (`device: "iphone-duo"`): the simulators
+    /// standing in for its two displays. `simulator` is then the cover's,
+    /// for clients that show one screen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub duo: Option<DuoSimulators>,
+}
+
+/// The two simulators of an emulated iPhone Duo.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct DuoSimulators {
+    /// Stands in for the cover display (compact width): a small iPhone.
+    pub cover: Simulator,
+    /// Stands in for the inner display (regular width): an iPad mini.
+    pub inner: Simulator,
+}
+
+impl DuoSimulators {
+    /// The simulator for display `cover` or `inner` (any case).
+    pub fn display(&self, id: &str) -> Option<&Simulator> {
+        match id.trim().to_ascii_lowercase().as_str() {
+            crate::presets::DISPLAY_COVER => Some(&self.cover),
+            crate::presets::DISPLAY_INNER => Some(&self.inner),
+            _ => None,
+        }
+    }
 }
 
 /// How bad a diagnostic is.
@@ -1398,6 +1425,14 @@ pub struct RunStartParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub target: Option<String>,
+    /// A device rig emulates: `iphone-duo` runs the app on two iOS
+    /// simulators at once, a small iPhone for the Duo's cover display and an
+    /// iPad mini for its inner one (layout only; see
+    /// docs/decisions/012-duo-emulation.md). The node picks them, or creates
+    /// them, and `simulator` is ignored. iOS only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub device: Option<String>,
     /// `destination` is ignored: the simulator decides it.
     #[serde(flatten)]
     pub build: BuildOptions,
@@ -1490,8 +1525,34 @@ pub struct SimctlRunParams {
     #[serde(default)]
     pub dir: String,
     pub udid: String,
+    /// More than one simulator (an emulated iPhone Duo): the app is built
+    /// once for `udid`, then installed and launched on each of these at
+    /// once, its output prefixed `[label]`. `udid` should be among them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<RunDisplay>>", optional)]
+    pub displays: Vec<RunDisplay>,
     #[serde(flatten)]
     pub build: BuildOptions,
+}
+
+/// One simulator of a run on several, and its label in the log.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct RunDisplay {
+    /// Such as `cover` or `inner`.
+    pub label: String,
+    pub udid: String,
+}
+
+/// `simctl.duo` (PC to node): the two simulators that stand in for an
+/// iPhone Duo's displays, picked from the node's simulators, or created
+/// (`rig Duo cover`, `rig Duo inner`) when none fits.
+pub struct SimctlDuo;
+
+impl Method for SimctlDuo {
+    const NAME: &'static str = "simctl.duo";
+    type Params = ();
+    type Result = DuoSimulators;
 }
 
 #[cfg(test)]
@@ -1540,6 +1601,19 @@ mod tests {
         assert!(info.targets.is_empty());
         let run: RunStartParams = serde_json::from_value(json!({"path": "/src/app"})).unwrap();
         assert_eq!(run.target, None);
+        assert_eq!(run.device, None);
+        let node_run: SimctlRunParams = serde_json::from_value(
+            json!({"job_id": "1", "project": "p", "udid": "A", "scheme": "App"}),
+        )
+        .unwrap();
+        assert!(node_run.displays.is_empty());
+        assert!(
+            !serde_json::to_value(&node_run)
+                .unwrap()
+                .as_object()
+                .unwrap()
+                .contains_key("displays")
+        );
     }
 
     #[test]

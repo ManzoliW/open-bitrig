@@ -7,8 +7,9 @@ use rig_proto::methods::{JobStatus, Simulator};
 use tokio::process::Command;
 use tokio::sync::{mpsc, oneshot};
 
-use crate::sim::{default_device, find_app, parse_devices, products_dir};
-use crate::xcode::{output, read_lines, stop};
+use crate::limit::{limits, output};
+use crate::sim::{NewDevice, default_device, find_app, parse_devices, products_dir};
+use crate::xcode::read_lines;
 use crate::{AppleError, BuildOutcome, ImageType, LaunchRequest, LogSender};
 
 /// How long a terminated app gets to go before `simctl launch` is stopped.
@@ -26,7 +27,23 @@ fn simctl() -> Command {
 async fn devices() -> Result<Vec<Simulator>, AppleError> {
     let mut command = simctl();
     command.args(["list", "devices", "available", "-j"]);
-    parse_devices(&output(command, "simctl list").await?)
+    parse_devices(&output(command, "simctl list", None, limits::LIST).await?)
+}
+
+pub async fn runtimes_json() -> Result<String, AppleError> {
+    let mut command = simctl();
+    command.args(["list", "runtimes", "-j"]);
+    output(command, "simctl list runtimes", None, limits::LIST).await
+}
+
+/// Makes a simulator; returns its UDID (what `simctl create` prints).
+pub async fn create(new: &NewDevice) -> Result<String, AppleError> {
+    let mut create = simctl();
+    create.args(["create", &new.name, &new.device_type, &new.runtime]);
+    Ok(output(create, "simctl create", None, limits::CREATE)
+        .await?
+        .trim()
+        .to_owned())
 }
 
 /// The iOS simulators. With an iOS runtime installed but no simulator (a
@@ -36,14 +53,10 @@ pub async fn list() -> Result<Vec<Simulator>, AppleError> {
     if !sims.is_empty() {
         return Ok(sims);
     }
-    let mut command = simctl();
-    command.args(["list", "runtimes", "-j"]);
-    let Some(new) = default_device(&output(command, "simctl list runtimes").await?)? else {
+    let Some(new) = default_device(&runtimes_json().await?)? else {
         return Ok(sims);
     };
-    let mut create = simctl();
-    create.args(["create", &new.name, &new.device_type, &new.runtime]);
-    output(create, "simctl create").await?;
+    create(&new).await?;
     devices().await
 }
 
@@ -51,7 +64,9 @@ pub async fn boot(udid: &str) -> Result<(), AppleError> {
     // Boots if needed, then waits for the device to finish booting.
     let mut command = simctl();
     command.args(["bootstatus", udid, "-b"]);
-    output(command, "simctl bootstatus").await.map(drop)
+    output(command, "simctl bootstatus", Some(udid), limits::BOOT)
+        .await
+        .map(drop)
 }
 
 /// Numbers the screenshot files of this process.
@@ -78,7 +93,13 @@ pub async fn screenshot(udid: &str, kind: ImageType) -> Result<Vec<u8>, AppleErr
         TempFile(std::env::temp_dir().join(format!("rig-shot-{}-{n}.{ext}", std::process::id())));
     let mut command = simctl();
     command.args(["io", udid, "screenshot", flag]).arg(&file.0);
-    output(command, "simctl io screenshot").await?;
+    output(
+        command,
+        "simctl io screenshot",
+        Some(udid),
+        limits::SCREENSHOT,
+    )
+    .await?;
     let image = std::fs::read(&file.0)?;
     if image.is_empty() {
         return Err(AppleError::Tool {
@@ -93,16 +114,24 @@ async fn bundle_id(app: &std::path::Path) -> Result<String, AppleError> {
     let mut command = Command::new("plutil");
     command
         .args(["-extract", "CFBundleIdentifier", "raw", "-o", "-"])
-        .arg(app.join("Info.plist"))
-        .stdin(Stdio::null());
-    Ok(output(command, "plutil").await?.trim().to_owned())
+        .arg(app.join("Info.plist"));
+    Ok(output(command, "plutil", None, limits::PLUTIL)
+        .await?
+        .trim()
+        .to_owned())
 }
 
-async fn terminate(udid: &str, bundle: &str) {
+/// Asks the app to quit. Fails when it is not running, which is fine; a
+/// hung `simctl terminate` is killed after a few seconds (and `simctl
+/// launch` after it), so a stop always ends.
+async fn terminate(udid: &str, bundle: &str, log: &LogSender) {
     let mut command = simctl();
     command.args(["terminate", udid, bundle]);
-    // Fails when the app is not running, which is fine.
-    let _ = output(command, "simctl terminate").await;
+    if let Err(e @ AppleError::Timeout { .. }) =
+        output(command, "simctl terminate", Some(udid), limits::TERMINATE).await
+    {
+        let _ = log.send(format!("rig: {e}"));
+    }
 }
 
 pub async fn launch(
@@ -121,7 +150,13 @@ pub async fn launch(
         let _ = log.send(format!("rig: installing {name}"));
         let mut install = simctl();
         install.args(["install", &request.udid]).arg(&app);
-        output(install, "simctl install").await?;
+        output(
+            install,
+            "simctl install",
+            Some(&request.udid),
+            limits::INSTALL,
+        )
+        .await?;
         bundle_id(&app).await
     };
     let bundle = tokio::select! {
@@ -169,11 +204,12 @@ pub async fn launch(
             _ = &mut cancel, if !stopped && exit.is_none() => {
                 stopped = true;
                 let _ = log.send("rig: stopping the app".to_owned());
-                terminate(&request.udid, &bundle).await;
+                terminate(&request.udid, &bundle, &log).await;
                 match tokio::time::timeout(QUIT_GRACE, child.wait()).await {
                     Ok(status) => exit = Some(status),
                     Err(_) => {
-                        stop(&mut child).await;
+                        // simctl launch does not need a gentle stop.
+                        let _ = child.kill().await;
                         exit = Some(child.wait().await);
                     }
                 }

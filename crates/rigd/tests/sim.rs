@@ -237,3 +237,88 @@ async fn running_again_replaces_the_earlier_run() {
     let expected = format!("stopping the earlier run (job {})", first.id);
     assert!(detail.log.contains(&expected), "{}", detail.log);
 }
+
+#[tokio::test]
+async fn a_duo_run_builds_once_and_launches_on_two_simulators() {
+    let (_mac, _pc_server, pc) = paired().await;
+    let repo = app_repo();
+    let mut notes = pc.take_notifications().unwrap();
+    let mut frames = pc.take_frames().unwrap();
+
+    let params = RunStartParams {
+        device: Some("iphone-duo".into()),
+        ..run_params(repo.path())
+    };
+    let job = pc.call::<RunStart>(params).await.unwrap();
+    let duo = job.duo.clone().expect("a Duo run names both simulators");
+    // The replay has no stand-in type: the smallest iPhone and iPad.
+    assert_eq!(duo.cover.name, "iPhone 17");
+    assert_eq!(duo.inner.name, "iPad Pro 11-inch (M5)");
+    assert_eq!(
+        job.simulator.as_ref().map(|s| &s.udid),
+        Some(&duo.cover.udid)
+    );
+    assert!(
+        job.title.ends_with("on iPhone Duo (emulated)"),
+        "{}",
+        job.title
+    );
+
+    let (log, done) = listen(&mut notes, &job.id, |log, _| {
+        log.contains("[cover] App started") && log.contains("[inner] App started")
+    })
+    .await;
+    assert!(done.is_none(), "the run ended early:\n{log}");
+    assert_eq!(log.matches("** BUILD SUCCEEDED **").count(), 1, "{log}");
+    assert!(log.contains("emulated iPhone Duo (layout only)"), "{log}");
+
+    // Both screens stream.
+    for udid in [&duo.cover.udid, &duo.inner.udid] {
+        let stream = pc.call::<SimStreamStart>(sim(udid)).await.unwrap();
+        assert_eq!(&stream.simulator.udid, udid);
+        let frame = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let frame = frames.recv().await.unwrap();
+                let (header, _) = decode_frame(&frame).unwrap();
+                if header.stream_id == stream.stream {
+                    return header;
+                }
+            }
+        })
+        .await
+        .expect("a frame in time");
+        assert_eq!(frame.kind, FrameKind::SimFrame);
+    }
+
+    // One stop ends both apps.
+    pc.call::<RunStop>(JobIdParams {
+        job_id: job.id.clone(),
+    })
+    .await
+    .unwrap();
+    let (_, done) = listen(&mut notes, &job.id, |_, done| done.is_some()).await;
+    assert_eq!(done.unwrap().status, JobStatus::Cancelled);
+}
+
+#[tokio::test]
+async fn unknown_devices_and_android_duos_are_refused() {
+    let (_mac, _pc_server, pc) = paired().await;
+    let repo = app_repo();
+    let unknown = pc
+        .call::<RunStart>(RunStartParams {
+            device: Some("pixel-fold".into()),
+            ..run_params(repo.path())
+        })
+        .await
+        .unwrap_err();
+    assert!(unknown.to_string().contains("iphone-duo"), "{unknown}");
+    let android = pc
+        .call::<RunStart>(RunStartParams {
+            device: Some("iphone-duo".into()),
+            target: Some("android-emu".into()),
+            ..run_params(repo.path())
+        })
+        .await
+        .unwrap_err();
+    assert!(android.to_string().contains("ios-sim"), "{android}");
+}

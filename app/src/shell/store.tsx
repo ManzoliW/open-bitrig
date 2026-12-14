@@ -39,6 +39,8 @@ export type BuildChoice = {
   configuration: string;
   /** A run target, or "" to let rigd pick. */
   target: string;
+  /** A device rig emulates (`iphone-duo`), or "" / left out for none. */
+  device?: string;
 };
 
 export type Workspace = {
@@ -264,6 +266,7 @@ export function WorkspaceProvider({ client, children }: { client: RigClient; chi
           scheme: options.scheme.trim() || undefined,
           configuration: options.configuration,
           target: options.target || undefined,
+          device: options.device || undefined,
         });
         setError(null);
         openTab(BUILD_TAB + job.id);

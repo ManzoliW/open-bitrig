@@ -53,7 +53,10 @@ compile it there: errors come back as path:line:col, relative to the working fol
 `android-emu`, on an Android emulator: the build errors come back the same way), then \
 `screenshot` to see its screen and `logs` for its output (`print`, or logcat on Android). \
 Running again replaces the earlier run; call `stop` when you are done with the app (it also \
-stops when this session ends). Builds on the Mac, and Gradle builds, can take minutes.";
+stops when this session ends). Builds on the Mac, and Gradle builds, can take minutes. To check \
+a layout on Apple's foldable iPhone Duo, `run` with device `iphone-duo` runs the app on two \
+simulators standing in for its cover and inner displays (layout only), and `screenshot` takes \
+display `cover` or `inner`.";
 
 /// The MCP server. Each tool call connects to `rigd` at `url` with `token`.
 #[derive(Clone)]
@@ -131,6 +134,13 @@ pub struct RunArgs {
     /// paired, else `android-emu`.
     #[serde(default)]
     pub target: Option<String>,
+    /// `iphone-duo` emulates Apple's foldable iPhone Duo for layout testing:
+    /// the app runs on two iOS simulators at once, a small iPhone for its
+    /// cover display (compact width) and an iPad mini for its inner display
+    /// (regular width). `screenshot` with `display` shows either. Layout
+    /// only: no hinge events or Duo-only APIs.
+    #[serde(default)]
+    pub device: Option<String>,
     /// The paired Mac's name. Default: the only paired Mac.
     #[serde(default)]
     pub node: Option<String>,
@@ -142,6 +152,10 @@ pub struct ScreenshotArgs {
     /// newest `run` used, else the booted one.
     #[serde(default)]
     pub simulator: Option<String>,
+    /// For an emulated iPhone Duo run (`run` with `device: "iphone-duo"`):
+    /// `cover` (the folded phone, the default) or `inner` (unfolded).
+    #[serde(default)]
+    pub display: Option<String>,
     /// The paired Mac's name. Default: the only paired Mac.
     #[serde(default)]
     pub node: Option<String>,
@@ -237,13 +251,24 @@ used."
         };
         // Left out: the simulator of the newest run, which is what an agent
         // that just called `run` wants to see.
-        let simulator = match args.simulator {
-            Some(simulator) => Some(simulator),
-            None => client.call::<JobList>(()).await.ok().and_then(|jobs| {
-                jobs.into_iter()
-                    .filter(|job| args.node.as_ref().is_none_or(|node| *node == job.node))
-                    .find_map(|job| job.simulator.map(|s| s.udid))
-            }),
+        let jobs = if args.simulator.is_none() {
+            client.call::<JobList>(()).await.unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let simulator = match (args.simulator, args.display.as_deref()) {
+            (Some(simulator), _) => Some(simulator),
+            (None, Some(display)) => match duo_display(&jobs, args.node.as_deref(), display) {
+                Ok(udid) => Some(udid),
+                Err(e) => {
+                    client.close().await;
+                    return failed(e);
+                }
+            },
+            (None, None) => jobs
+                .into_iter()
+                .filter(|job| args.node.as_ref().is_none_or(|node| *node == job.node))
+                .find_map(|job| job.simulator.map(|s| s.udid)),
         };
         let shot = client
             .call::<SimScreenshot>(SimParams {
@@ -434,6 +459,7 @@ impl RigMcp {
                 node: args.node,
                 simulator: args.simulator,
                 target: args.target,
+                device: args.device,
                 build: BuildOptions {
                     scheme: args.scheme,
                     configuration: args.configuration,
@@ -453,11 +479,14 @@ impl RigMcp {
             Ok(seen) => seen,
             Err(e) => return failed(format!("{e} (job {})", job.id)),
         };
-        let on = job
-            .simulator
-            .as_ref()
-            .map(|s| format!("{} ({})", s.name, s.runtime))
-            .unwrap_or_else(|| job.node.clone());
+        let on = match (&job.duo, &job.simulator) {
+            (Some(duo), _) => format!(
+                "an emulated iPhone Duo (cover display: {}, inner display: {}; layout only)",
+                duo.cover.name, duo.inner.name
+            ),
+            (None, Some(s)) => format!("{} ({})", s.name, s.runtime),
+            (None, None) => job.node.clone(),
+        };
         let output = seen.app_output();
         let mut out = match (&seen.done, seen.launched) {
             (None, _) => format!(
@@ -740,6 +769,22 @@ fn dark_share(png_bytes: &[u8]) -> Option<f64> {
     (seen > 0).then(|| dark as f64 / seen as f64)
 }
 
+/// The simulator showing `display` (`cover`, `inner`) of the newest
+/// emulated iPhone Duo run.
+pub fn duo_display(jobs: &[JobInfo], node: Option<&str>, display: &str) -> Result<String, String> {
+    let duo = jobs
+        .iter()
+        .filter(|job| node.is_none_or(|node| node == job.node))
+        .find_map(|job| job.duo.as_ref())
+        .ok_or(
+            "`display` is for an emulated iPhone Duo run; start one with `run` and device \
+                `iphone-duo`",
+        )?;
+    duo.display(display)
+        .map(|s| s.udid.clone())
+        .ok_or_else(|| format!("no display {display:?}; use `cover` or `inner`"))
+}
+
 fn format_simulators(list: &[Simulator]) -> String {
     list.iter()
         .map(|s| {
@@ -758,6 +803,48 @@ fn format_simulators(list: &[Simulator]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn screenshot_display_picks_the_duo_simulator() {
+        let sim = |udid: &str| Simulator {
+            udid: udid.into(),
+            name: udid.into(),
+            runtime: "iOS 26.2".into(),
+            state: "Booted".into(),
+            platform: "ios".into(),
+        };
+        let job = |id: &str, duo: bool| JobInfo {
+            id: id.into(),
+            kind: "run".into(),
+            project: "/p".into(),
+            node: "mac".into(),
+            title: "App".into(),
+            status: JobStatus::Running,
+            started_ms: 0,
+            duration_ms: None,
+            errors: 0,
+            warnings: 0,
+            simulator: Some(sim("C")),
+            duo: duo.then(|| rig_proto::methods::DuoSimulators {
+                cover: sim("C"),
+                inner: sim("I"),
+            }),
+        };
+        let jobs = [job("2", false), job("1", true)];
+        assert_eq!(duo_display(&jobs, None, "inner").unwrap(), "I");
+        assert_eq!(duo_display(&jobs, None, "Cover").unwrap(), "C");
+        assert!(
+            duo_display(&jobs, None, "side")
+                .unwrap_err()
+                .contains("cover")
+        );
+        assert!(duo_display(&jobs, Some("other"), "inner").is_err());
+        assert!(
+            duo_display(&jobs[..1], None, "inner")
+                .unwrap_err()
+                .contains("iphone-duo")
+        );
+    }
 
     fn png(width: u32, height: u32, pixel: impl Fn(u32, u32) -> [u8; 3]) -> Vec<u8> {
         let mut out = Vec::new();

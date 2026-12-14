@@ -11,11 +11,16 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use rig_proto::methods::{BuildOptions, Diagnostic, JobStatus, Simulator, XcodeList};
+use rig_proto::methods::{
+    BuildOptions, Diagnostic, DuoSimulators, JobStatus, Simulator, XcodeList,
+};
+use rig_proto::presets::{DISPLAY_COVER, DISPLAY_INNER, iphone_duo};
 use tokio::sync::{mpsc, oneshot};
 
 pub mod container;
 pub mod destinations;
+pub mod duo;
+mod limit;
 pub mod list;
 mod replay;
 pub mod results;
@@ -42,6 +47,13 @@ pub enum AppleError {
     Parse { tool: &'static str, message: String },
     #[error("{0}")]
     Choice(String),
+    /// A call that waits on a simulator took too long and was killed.
+    #[error("{}", limit::timeout_message(tool, *after_s, udid.as_deref()))]
+    Timeout {
+        tool: &'static str,
+        after_s: u64,
+        udid: Option<String>,
+    },
     #[error(transparent)]
     Io(#[from] std::io::Error),
 }
@@ -189,6 +201,66 @@ impl Xcode {
         }
     }
 
+    /// `simctl list runtimes -j`, for creating a simulator.
+    async fn runtimes_json(&self) -> Result<String, AppleError> {
+        match self {
+            #[cfg(target_os = "macos")]
+            Xcode::Real => simctl::runtimes_json().await,
+            Xcode::Replay { fixture, .. } => {
+                Ok(std::fs::read_to_string(fixture.join("runtimes.json"))?)
+            }
+        }
+    }
+
+    /// Creates a simulator; returns its UDID.
+    async fn create(&self, new: &sim::NewDevice) -> Result<String, AppleError> {
+        match self {
+            #[cfg(target_os = "macos")]
+            Xcode::Real => simctl::create(new).await,
+            Xcode::Replay { .. } => Err(AppleError::Tool {
+                tool: "simctl create",
+                message: format!("a replay cannot create {}", new.name),
+            }),
+        }
+    }
+
+    /// The two simulators that stand in for an emulated iPhone Duo's
+    /// displays (see [`duo`]), creating one when none fits.
+    pub async fn duo_stand_ins(&self) -> Result<DuoSimulators, AppleError> {
+        let preset = iphone_duo();
+        let mut sims = self.simulators().await?;
+        let mut runtimes: Option<String> = None;
+        let mut chosen = Vec::new();
+        for id in [DISPLAY_COVER, DISPLAY_INNER] {
+            let display = preset.display(id).expect("the Duo has both displays");
+            if runtimes.is_none() && duo::existing(&sims, display).is_none() {
+                // Without the runtimes, the fallback still finds one.
+                runtimes = self.runtimes_json().await.ok();
+            }
+            let sim = match duo::choose(&sims, runtimes.as_deref(), display)? {
+                duo::StandIn::Existing(sim) => sim,
+                duo::StandIn::Create(new) => {
+                    let udid = self.create(&new).await?;
+                    sims = self.simulators().await?;
+                    sims.iter()
+                        .find(|s| s.udid.eq_ignore_ascii_case(&udid))
+                        .cloned()
+                        .ok_or_else(|| AppleError::Tool {
+                            tool: "simctl create",
+                            message: format!(
+                                "{} ({udid}) is not listed after creating it",
+                                new.name
+                            ),
+                        })?
+                }
+            };
+            chosen.push(sim);
+        }
+        let inner = chosen.pop().expect("two displays");
+        let cover = chosen.pop().expect("two displays");
+        Ok(DuoSimulators { cover, inner })
+    }
+
     /// Installs and launches the app a build made, sending its output to
     /// `log` until it exits (`Succeeded`) or `cancel` fires or drops
     /// (`Cancelled`; the app is terminated).
@@ -293,6 +365,19 @@ mod tests {
         assert!(several.to_string().contains("--scheme: A, B"), "{several}");
         assert!(choose_scheme(Some("C"), &list(&["A"]), &c).is_err());
         assert!(choose_scheme(None, &list(&[]), &c).is_err());
+    }
+
+    #[tokio::test]
+    async fn duo_stand_ins_on_a_replayed_node() {
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/replay-run");
+        let duo = Xcode::replay(fixture, Duration::ZERO)
+            .duo_stand_ins()
+            .await
+            .unwrap();
+        // No stand-in type and no runtimes to create one: the smallest
+        // iPhone and iPad there are.
+        assert_eq!(duo.cover.name, "iPhone 17");
+        assert_eq!(duo.inner.name, "iPad Pro 11-inch (M5)");
     }
 
     #[test]

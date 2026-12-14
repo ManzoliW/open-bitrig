@@ -13,6 +13,7 @@ const loadChangesView = () => import("../features/agents/ChangesView");
 const loadNewAgentDialog = () => import("../features/agents/NewAgentDialog");
 const loadPalette = () => import("../features/palette/Palette");
 const loadPairDialog = () => import("../features/onboarding/PairDialog");
+const loadDuoPreview = () => import("../features/preview/DuoPreview");
 
 /** xterm.js, its addons and its CSS. */
 export const AgentTerminal = lazy(() => loadAgentTerminal().then((m) => ({ default: m.AgentTerminal })));
@@ -21,6 +22,8 @@ export const ChangesView = lazy(() => loadChangesView().then((m) => ({ default: 
 export const NewAgentDialog = lazy(() => loadNewAgentDialog().then((m) => ({ default: m.NewAgentDialog })));
 export const Palette = lazy(() => loadPalette().then((m) => ({ default: m.Palette })));
 export const PairDialog = lazy(() => loadPairDialog().then((m) => ({ default: m.PairDialog })));
+/** The emulated iPhone Duo: two screens in a foldable frame (decision 012). Only for Duo runs. */
+export const DuoPreview = lazy(() => loadDuoPreview().then((m) => ({ default: m.DuoPreview })));
 
 /**
  * Fetch the likely-next chunks once the browser is idle, so the first

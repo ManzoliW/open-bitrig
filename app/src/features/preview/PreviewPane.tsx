@@ -1,22 +1,18 @@
 // The right-hand pane: the screen of a run (the newest running one unless
 // the user picked another), live while it runs, inside a phone frame. A
 // header names the device, says whether the screen is live, and holds the
-// screenshot and view buttons.
+// screenshot and view buttons. An emulated iPhone Duo run shows both of its
+// screens in a foldable frame instead (DuoPreview, loaded on demand).
 
-import { useEffect, useRef, useState } from "react";
-import {
-  Copy,
-  Download,
-  Maximize,
-  Smartphone,
-  ZoomIn,
-  type LucideIcon,
-} from "lucide-react";
+import { Suspense, useRef, useState } from "react";
+import { Copy, Download, Maximize, Smartphone, ZoomIn } from "lucide-react";
 import { sortedJobs, type JobState } from "../../lib/jobs";
 import type { RigClient } from "../../lib/rpc";
+import { DuoPreview } from "../../shell/lazy";
 import { useWorkspace } from "../../shell/store";
 import { formatFps, type Zoom } from "./geometry";
-import { chosenRun, isBuilding, platformOf, previewRuns, runLabel, runPhase, type Pick } from "./runs";
+import { RunPicker, ToolButton, useNote, useScreenshots, useStored } from "./parts";
+import { chosenRun, isBuilding, platformOf, previewRuns, runPhase, type Pick } from "./runs";
 import { SimScreen } from "./SimScreen";
 import { useSimStream } from "./useSimStream";
 import "./preview.css";
@@ -26,17 +22,16 @@ export function PreviewPane() {
   const runs = previewRuns(sortedJobs(jobs));
   const [pick, setPick] = useState<Pick | null>(null);
   const run = chosenRun(runs, pick);
+  const onPick = (id: string) => setPick({ id, newest: runs[0].info.id });
 
   return (
     <section className="preview" aria-label="Preview">
-      {run ? (
-        <RunPreview
-          key={run.info.id}
-          client={client}
-          run={run}
-          runs={runs}
-          onPick={(id) => setPick({ id, newest: runs[0].info.id })}
-        />
+      {run?.info.duo ? (
+        <Suspense fallback={<div className="pv-empty" />}>
+          <DuoPreview key={run.info.id} client={client} run={run} runs={runs} onPick={onPick} />
+        </Suspense>
+      ) : run ? (
+        <RunPreview key={run.info.id} client={client} run={run} runs={runs} onPick={onPick} />
       ) : (
         <EmptyPreview />
       )}
@@ -57,30 +52,6 @@ function EmptyPreview() {
   );
 }
 
-// View settings are a per-viewer convenience: kept in localStorage when it
-// works, defaults otherwise.
-function useStored<T extends string>(key: string, initial: T, allowed: readonly T[]) {
-  const [value, setValue] = useState<T>(() => {
-    try {
-      const v = localStorage.getItem(key) as T | null;
-      return v && allowed.includes(v) ? v : initial;
-    } catch {
-      return initial;
-    }
-  });
-  const set = (v: T) => {
-    setValue(v);
-    try {
-      localStorage.setItem(key, v);
-    } catch {
-      // Private window or blocked storage: the setting lasts this session.
-    }
-  };
-  return [value, set] as const;
-}
-
-const NOTE_MS = 2500;
-
 function RunPreview({
   client,
   run,
@@ -99,62 +70,9 @@ function RunPreview({
   const [framed, setFramed] = useStored("rig.preview.frame", "on", ["on", "off"] as const);
   const [zoom, setZoom] = useStored<Zoom>("rig.preview.zoom", "fit", ["fit", "actual"] as const);
   const [scale, setScale] = useState(1);
-  const [busy, setBusy] = useState<"save" | "copy" | null>(null);
-  const [note, setNote] = useState<string | null>(null);
+  const [note, setNote] = useNote();
   const img = useRef<HTMLImageElement>(null);
-
-  useEffect(() => {
-    if (!note) return;
-    const timer = setTimeout(() => setNote(null), NOTE_MS);
-    return () => clearTimeout(timer);
-  }, [note]);
-
-  // A screenshot: a fresh PNG from the simulator while the run is live,
-  // else the last frame shown.
-  const screenshot = async (): Promise<Blob> => {
-    if (live) {
-      const shot = await client.call("sim.screenshot", { simulator: sim.udid });
-      const bytes = Uint8Array.from(atob(shot.png), (c) => c.charCodeAt(0));
-      return new Blob([bytes], { type: "image/png" });
-    }
-    return lastFrameAsPng(img.current);
-  };
-
-  const save = async () => {
-    setBusy("save");
-    try {
-      const blob = await screenshot();
-      const href = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = href;
-      a.download = `${sim.name.replace(/[^\w.-]+/g, "-")}.png`;
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(href), 10_000);
-      setNote("Screenshot saved");
-    } catch (e) {
-      setNote((e as Error).message);
-    } finally {
-      setBusy(null);
-    }
-  };
-
-  const copy = async () => {
-    if (typeof ClipboardItem === "undefined" || !navigator.clipboard?.write) {
-      setNote("Copying images isn't available here; use Save");
-      return;
-    }
-    setBusy("copy");
-    try {
-      // A promise inside the item keeps the user's click as the gesture
-      // that allows the write, even though the PNG arrives later.
-      await navigator.clipboard.write([new ClipboardItem({ "image/png": screenshot() })]);
-      setNote("Screenshot copied");
-    } catch (e) {
-      setNote(`Couldn't copy: ${(e as Error).message || "clipboard refused"}; use Save`);
-    } finally {
-      setBusy(null);
-    }
-  };
+  const shots = useScreenshots(client, sim.udid, sim.name, live, () => img.current, setNote);
 
   const hasFrame = stream.src !== null;
   const canShoot = live || hasFrame;
@@ -181,14 +99,14 @@ function RunPreview({
           <ToolButton
             icon={Download}
             label="Save screenshot"
-            onClick={() => void save()}
-            disabled={!canShoot || busy !== null}
+            onClick={() => void shots.save()}
+            disabled={!canShoot || shots.busy !== null}
           />
           <ToolButton
             icon={Copy}
             label="Copy screenshot"
-            onClick={() => void copy()}
-            disabled={!canShoot || busy !== null}
+            onClick={() => void shots.copy()}
+            disabled={!canShoot || shots.busy !== null}
           />
           <ToolButton
             icon={zoom === "fit" ? ZoomIn : Maximize}
@@ -203,21 +121,7 @@ function RunPreview({
           />
         </div>
       </header>
-      {runs.length > 1 && (
-        <div className="pv-picker">
-          <select
-            aria-label="Run to show"
-            value={run.info.id}
-            onChange={(e) => onPick(e.target.value)}
-          >
-            {runs.map((r) => (
-              <option key={r.info.id} value={r.info.id}>
-                {runLabel(r)}
-              </option>
-            ))}
-          </select>
-        </div>
-      )}
+      <RunPicker run={run} runs={runs} onPick={onPick} />
       <SimScreen
         src={stream.src}
         name={`${sim.name} (${sim.runtime})`}
@@ -236,44 +140,4 @@ function RunPreview({
       </div>
     </>
   );
-}
-
-function ToolButton({
-  icon: Icon,
-  label,
-  onClick,
-  disabled,
-  pressed,
-}: {
-  icon: LucideIcon;
-  label: string;
-  onClick: () => void;
-  disabled?: boolean;
-  pressed?: boolean;
-}) {
-  return (
-    <button
-      type="button"
-      className="pv-tool"
-      title={label}
-      aria-label={label}
-      aria-pressed={pressed}
-      onClick={onClick}
-      disabled={disabled}
-    >
-      <Icon size={15} aria-hidden />
-    </button>
-  );
-}
-
-/** The frame on screen as a PNG (the clipboard takes PNG, not JPEG). */
-function lastFrameAsPng(img: HTMLImageElement | null): Promise<Blob> {
-  return new Promise((resolve, reject) => {
-    if (!img || !img.naturalWidth) return reject(new Error("No frame to save yet"));
-    const canvas = document.createElement("canvas");
-    canvas.width = img.naturalWidth;
-    canvas.height = img.naturalHeight;
-    canvas.getContext("2d")?.drawImage(img, 0, 0);
-    canvas.toBlob((b) => (b ? resolve(b) : reject(new Error("Couldn't encode the frame"))), "image/png");
-  });
 }
