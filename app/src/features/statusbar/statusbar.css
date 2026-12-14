@@ -1,0 +1,107 @@
+/* Status bar items are buttons that open a node's details. */
+
+.status-btn {
+  height: calc(var(--statusbar-h) - 4px);
+  padding: 0 6px;
+  margin: 0 -6px;
+  font-size: 11px;
+  background: none;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+}
+.status-btn:hover,
+.status-btn.open {
+  background: var(--hover);
+  border-color: transparent;
+}
+.status-btn:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+}
+.status-btn.muted {
+  color: var(--muted);
+}
+.status-link {
+  color: var(--accent);
+}
+.dot.link-connected {
+  background: var(--green);
+}
+.dot.link-connecting {
+  background: var(--yellow);
+  animation: pulse 1.2s ease-in-out infinite;
+}
+.dot.link-offline {
+  background: var(--red);
+}
+
+.node-pop {
+  position: fixed;
+  z-index: 50;
+  width: 340px;
+  max-width: calc(100vw - 16px);
+  padding: 12px 14px;
+  display: grid;
+  gap: 10px;
+  font-size: 12px;
+  white-space: normal;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+}
+.node-pop-head {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.node-pop-head .dot {
+  align-self: center;
+  margin-right: 0;
+}
+.node-pop-head strong {
+  font-size: 13px;
+}
+.node-rows {
+  margin: 0;
+  display: grid;
+  gap: 4px;
+}
+.node-rows > div {
+  display: grid;
+  grid-template-columns: 76px 1fr;
+  gap: 8px;
+}
+.node-rows dt {
+  color: var(--muted);
+}
+.node-rows dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.node-fp {
+  font-size: 11px;
+  word-break: break-all;
+}
+.node-pop-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: var(--space-2);
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+.node-confirm {
+  flex: 1 1 100%;
+  color: var(--muted);
+}
+.node-pop .danger {
+  color: var(--accent-text);
+  background: var(--red);
+  border-color: var(--red);
+  font-weight: 600;
+}

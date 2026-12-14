@@ -33,6 +33,8 @@ fn connection() -> Result<Connection, String> {
 
 fn main() {
     tauri::Builder::default()
+        // "Add project" opens the system's folder picker.
+        .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![connection])
         .run(tauri::generate_context!())
         .expect("the rig window failed to start");

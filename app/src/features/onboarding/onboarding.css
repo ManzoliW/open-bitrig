@@ -1,0 +1,220 @@
+/* First-run welcome card and the pair-a-Mac dialog. */
+
+/* The welcome takes the centre while it shows; the empty tab area hides. */
+.main:has(> .welcome) > .terminals {
+  display: none;
+}
+.welcome {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: grid;
+  place-items: center;
+  padding: var(--space-4);
+}
+.welcome-card {
+  width: min(560px, 100%);
+  padding: 22px 24px 10px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow);
+}
+.welcome-head {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  margin-bottom: var(--space-3);
+}
+.welcome-head > div {
+  flex: 1;
+}
+.welcome-head h1 {
+  margin: 0 0 4px;
+  font-size: 18px;
+  font-weight: 650;
+}
+.welcome-head p {
+  margin: 0;
+  line-height: 1.45;
+}
+.welcome-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.welcome-step {
+  display: flex;
+  gap: var(--space-3);
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+}
+.welcome-mark {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  color: var(--muted);
+}
+.welcome-step.done .welcome-mark {
+  color: var(--accent-text);
+  background: var(--green);
+}
+.welcome-step.todo .welcome-mark {
+  color: var(--accent);
+}
+.welcome-body {
+  flex: 1;
+  min-width: 0;
+}
+.welcome-title {
+  font-weight: 600;
+  line-height: 22px;
+}
+.welcome-step.done .welcome-title,
+.welcome-step.skipped .welcome-title {
+  color: var(--muted);
+}
+.welcome-text {
+  line-height: 1.45;
+}
+.welcome-text strong {
+  color: var(--text);
+  font-weight: 600;
+}
+.welcome-actions {
+  margin-top: var(--space-2);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.welcome .primary,
+.pair-dialog .primary,
+.node-pop .primary {
+  color: var(--accent-text);
+  background: var(--accent);
+  border-color: var(--accent);
+  font-weight: 600;
+}
+.welcome .primary:hover,
+.pair-dialog .primary:hover,
+.node-pop .primary:hover {
+  filter: brightness(1.08);
+}
+
+/* Pair a Mac */
+.pair-dialog {
+  width: min(460px, calc(100vw - 32px));
+  padding: 0;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow);
+}
+.pair-dialog::backdrop {
+  background: rgba(0, 0, 0, 0.45);
+}
+.pair-form {
+  display: grid;
+  gap: var(--space-3);
+  padding: 18px 20px 16px;
+}
+.pair-form p {
+  margin: 0;
+  line-height: 1.45;
+}
+.pair-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.pair-head h2 {
+  margin: 0;
+  font-size: 16px;
+}
+.pair-found {
+  margin: 0;
+  padding: 0;
+  border: none;
+}
+.pair-found legend {
+  padding: 0;
+  margin-bottom: 6px;
+  font-size: 11px;
+  color: var(--muted);
+}
+.pair-found ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 4px;
+}
+.pair-node {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  text-align: left;
+  background: var(--bg);
+}
+.pair-node.selected {
+  border-color: var(--accent);
+  background: var(--panel-2);
+}
+.pair-node-name {
+  font-weight: 600;
+}
+.pair-match {
+  margin-left: auto;
+  color: var(--green);
+}
+.pair-searching {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px dashed var(--line);
+  border-radius: var(--radius);
+}
+.spin {
+  flex: none;
+  animation: spin 1s linear infinite;
+}
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.pair-field {
+  display: grid;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--muted);
+}
+.pair-field input {
+  font-size: 13px;
+}
+.pair-code {
+  font-family: var(--font-mono);
+  letter-spacing: 0.08em;
+}
+.pair-error {
+  padding: 6px 10px;
+  border-radius: var(--radius);
+  color: var(--red);
+  background: var(--danger-bg);
+  overflow-wrap: anywhere;
+}
+.pair-actions {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: var(--space-2);
+}

@@ -53,6 +53,12 @@ Date: 2026-12-12 · Milestone: M3
   `Cargo.lock`): it needs WebView system libraries and a built UI, which the
   daemon crates and their CI must not depend on. CI builds it in its own job
   on all three OSes.
+- **Folder picker** (UI overhaul, stream D): in the Tauri window "Add
+  project" opens the system's folder dialog through the official
+  `tauri-plugin-dialog` (crate and `@tauri-apps/plugin-dialog`, pinned to
+  match Tauri 2.13; capability `dialog:allow-open` only). The page detects
+  the window by `__TAURI_INTERNALS__` and loads the plugin on demand, so a
+  browser keeps the typed-path input and never fetches it.
 - **No StrictMode.** React's doubled effects in development would open two
   `rigd` connections and attach every terminal twice.
 

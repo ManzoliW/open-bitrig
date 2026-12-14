@@ -56,6 +56,16 @@ export type Workspace = {
   build: (path: string, options: BuildChoice) => Promise<boolean>;
   run: (path: string, options: BuildChoice) => Promise<boolean>;
   cancelJob: (id: string) => Promise<void>;
+
+  // --- onboarding (stream D) ---
+  /** The pair-a-Mac dialog: open with a host filled in, or "" for none. */
+  pairing: string | null;
+  openPairing: (host?: string) => void;
+  closePairing: () => void;
+  /** Pairs with a node (`node.add`); returns an error message, or null when paired. */
+  pairNode: (host: string, code: string, port?: number) => Promise<string | null>;
+  /** Forgets a paired node (`node.remove`). */
+  removeNode: (name: string) => Promise<void>;
 };
 
 const Context = createContext<Workspace | null>(null);
@@ -75,6 +85,7 @@ export function WorkspaceProvider({ client, children }: { client: RigClient; chi
   const [active, setActive] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const { jobs, load } = useJobs(client);
+  const [pairing, setPairing] = useState<string | null>(null); // onboarding (stream D)
 
   const refresh = useCallback(async () => {
     try {
@@ -213,6 +224,28 @@ export function WorkspaceProvider({ client, children }: { client: RigClient; chi
     cancelJob: async (id) => {
       try {
         await client.call("run.stop", { job_id: id });
+      } catch (e) {
+        report(e);
+      }
+    },
+
+    // --- onboarding (stream D) ---
+    pairing,
+    openPairing: (host) => setPairing(host ?? ""),
+    closePairing: () => setPairing(null),
+    pairNode: async (host, code, port) => {
+      try {
+        await client.call("node.add", { host, code, port });
+        await refresh();
+        return null;
+      } catch (e) {
+        return e instanceof Error ? e.message : String(e);
+      }
+    },
+    removeNode: async (name) => {
+      try {
+        await client.call("node.remove", { name });
+        await refresh();
       } catch (e) {
         report(e);
       }

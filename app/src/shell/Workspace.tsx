@@ -15,6 +15,7 @@ import { Sidebar } from "../features/sidebar/Sidebar";
 import { PreviewPane } from "../features/preview/PreviewPane";
 import { BottomDrawer } from "../features/drawer/BottomDrawer";
 import { StatusBar } from "../features/statusbar/StatusBar";
+import { Welcome } from "../features/onboarding/Welcome";
 import { WorkspaceProvider, useWorkspace } from "./store";
 import { Tabs } from "./Tabs";
 
@@ -47,6 +48,7 @@ function Layout() {
               </button>
             </div>
           )}
+          <Welcome />
           <Tabs />
           <BottomDrawer />
         </main>
