@@ -1,0 +1,223 @@
+// The workspace's shared state and actions. Every feature reads it with
+// `useWorkspace()`; only this file talks to rigd for the shared lists.
+//
+// Feature work: add new state or actions here as small, separate additions
+// (one block per feature, marked with a comment) so parallel branches merge.
+
+import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import type { ReactNode } from "react";
+import type { AgentInfo } from "../proto/AgentInfo";
+import type { NodeInfo } from "../proto/NodeInfo";
+import type { NodeListResult } from "../proto/NodeListResult";
+import type { Project } from "../proto/Project";
+import type { RigClient } from "../lib/rpc";
+import { useJobs, type Jobs } from "../lib/jobs";
+import { availableTargets } from "../lib/targets";
+
+/** Tabs show agents by id and builds as `build:<job id>`. */
+export const BUILD_TAB = "build:";
+
+/** The agent list has no change notifications yet; poll it. */
+const REFRESH_MS = 2000;
+
+export type BuildChoice = {
+  scheme: string;
+  destination: string;
+  configuration: string;
+  /** A run target, or "" to let rigd pick. */
+  target: string;
+};
+
+export type Workspace = {
+  client: RigClient;
+  node: NodeInfo | null;
+  nodes: NodeListResult | null;
+  projects: Project[];
+  agents: AgentInfo[];
+  jobs: Jobs;
+  /** Run targets this machine or a connected node offers. */
+  targets: string[];
+  tabs: string[];
+  active: string | null;
+  error: string | null;
+
+  refresh: () => Promise<void>;
+  report: (e: unknown) => void;
+  clearError: () => void;
+  openTab: (id: string) => void;
+  closeTab: (id: string) => void;
+  setActive: (id: string) => void;
+  loadJob: (id: string) => Promise<void>;
+  openProject: (path: string) => Promise<void>;
+  closeProject: (path: string) => Promise<void>;
+  spawn: (repo: string, cmd: string, branch: string, args: string) => Promise<boolean>;
+  stopAgent: (id: string) => Promise<void>;
+  /** `path` is the folder with the Xcode project or gradlew. */
+  build: (path: string, options: BuildChoice) => Promise<boolean>;
+  run: (path: string, options: BuildChoice) => Promise<boolean>;
+  cancelJob: (id: string) => Promise<void>;
+};
+
+const Context = createContext<Workspace | null>(null);
+
+export function useWorkspace(): Workspace {
+  const ws = useContext(Context);
+  if (!ws) throw new Error("useWorkspace outside WorkspaceProvider");
+  return ws;
+}
+
+export function WorkspaceProvider({ client, children }: { client: RigClient; children: ReactNode }) {
+  const [node, setNode] = useState<NodeInfo | null>(null);
+  const [nodes, setNodes] = useState<NodeListResult | null>(null);
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [agents, setAgents] = useState<AgentInfo[]>([]);
+  const [tabs, setTabs] = useState<string[]>([]);
+  const [active, setActive] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const { jobs, load } = useJobs(client);
+
+  const refresh = useCallback(async () => {
+    try {
+      const [p, a, n, l] = await Promise.all([
+        client.call("project.list", null),
+        client.call("agent.list", null),
+        client.call("node.info", null),
+        client.call("node.list", null),
+      ]);
+      setProjects(p);
+      setAgents(a);
+      setNode(n);
+      setNodes(l);
+    } catch {
+      // A closed socket switches the whole app to "offline".
+    }
+  }, [client]);
+
+  useEffect(() => {
+    void refresh();
+    const timer = setInterval(() => void refresh(), REFRESH_MS);
+    return () => clearInterval(timer);
+  }, [refresh]);
+
+  const report = useCallback(
+    (e: unknown) => setError(e instanceof Error ? e.message : String(e)),
+    [],
+  );
+
+  const openTab = useCallback((id: string) => {
+    setTabs((t) => (t.includes(id) ? t : [...t, id]));
+    setActive(id);
+  }, []);
+  const closeTab = useCallback((id: string) => {
+    setTabs((t) => {
+      const rest = t.filter((x) => x !== id);
+      setActive((a) => (a === id ? (rest[rest.length - 1] ?? null) : a));
+      return rest;
+    });
+  }, []);
+
+  const targets = useMemo(() => availableTargets(node, nodes), [node, nodes]);
+
+  const ws: Workspace = {
+    client,
+    node,
+    nodes,
+    projects,
+    agents,
+    jobs,
+    targets,
+    tabs,
+    active,
+    error,
+    refresh,
+    report,
+    clearError: () => setError(null),
+    openTab,
+    closeTab,
+    setActive,
+    loadJob: load,
+    openProject: async (path) => {
+      try {
+        await client.call("project.open", { path });
+        setError(null);
+        await refresh();
+      } catch (e) {
+        report(e);
+      }
+    },
+    closeProject: async (path) => {
+      try {
+        await client.call("project.close", { path });
+        await refresh();
+      } catch (e) {
+        report(e);
+      }
+    },
+    spawn: async (repo, cmd, branch, args) => {
+      try {
+        const agent = await client.call("agent.spawn", {
+          cmd,
+          repo,
+          args: args.trim() ? args.trim().split(/\s+/) : [],
+          branch: branch.trim() || undefined,
+        });
+        setError(null);
+        await refresh();
+        openTab(agent.id);
+        return true;
+      } catch (e) {
+        report(e);
+        return false;
+      }
+    },
+    stopAgent: async (id) => {
+      try {
+        await client.call("agent.kill", { id });
+        await refresh();
+      } catch (e) {
+        report(e);
+      }
+    },
+    build: async (path, options) => {
+      try {
+        const job = await client.call("build.start", {
+          path,
+          scheme: options.scheme.trim() || undefined,
+          destination: options.destination || undefined,
+          configuration: options.configuration,
+        });
+        setError(null);
+        openTab(BUILD_TAB + job.id);
+        return true;
+      } catch (e) {
+        report(e);
+        return false;
+      }
+    },
+    run: async (path, options) => {
+      try {
+        const job = await client.call("run.start", {
+          path,
+          scheme: options.scheme.trim() || undefined,
+          configuration: options.configuration,
+          target: options.target || undefined,
+        });
+        setError(null);
+        openTab(BUILD_TAB + job.id);
+        return true;
+      } catch (e) {
+        report(e);
+        return false;
+      }
+    },
+    cancelJob: async (id) => {
+      try {
+        await client.call("run.stop", { job_id: id });
+      } catch (e) {
+        report(e);
+      }
+    },
+  };
+
+  return <Context.Provider value={ws}>{children}</Context.Provider>;
+}

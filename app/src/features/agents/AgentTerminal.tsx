@@ -5,8 +5,8 @@ import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
 import "@xterm/xterm/css/xterm.css";
-import type { RigClient } from "./lib/rpc";
-import { fromBase64, latin1, toBase64, utf8 } from "./lib/bytes";
+import type { RigClient } from "../../lib/rpc";
+import { fromBase64, latin1, toBase64, utf8 } from "../../lib/bytes";
 
 const FONT =
   'ui-monospace, "SF Mono", SFMono-Regular, Menlo, "Cascadia Mono", Consolas, "Liberation Mono", monospace';

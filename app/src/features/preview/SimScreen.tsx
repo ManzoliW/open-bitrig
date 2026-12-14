@@ -3,8 +3,8 @@
 // frame stays when it stops.
 
 import { useEffect, useRef, useState } from "react";
-import { imageType } from "./lib/frame";
-import type { RigClient } from "./lib/rpc";
+import { imageType } from "../../lib/frame";
+import type { RigClient } from "../../lib/rpc";
 
 type Props = {
   client: RigClient;

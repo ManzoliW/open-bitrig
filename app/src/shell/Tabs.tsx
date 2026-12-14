@@ -1,0 +1,96 @@
+// The centre: a tab per open agent terminal or build, and their contents.
+// Every open tab stays mounted so terminals keep their state.
+
+import { useMemo } from "react";
+import { AgentTerminal } from "../features/agents/AgentTerminal";
+import { StatusDot } from "../features/agents/AgentList";
+import { BuildView } from "../features/build/BuildView";
+import { JobDot } from "../features/build/BuildList";
+import { BUILD_TAB, useWorkspace } from "./store";
+
+export function Tabs() {
+  const ws = useWorkspace();
+  const { tabs, active, jobs } = ws;
+  const byId = useMemo(() => new Map(ws.agents.map((a) => [a.id, a])), [ws.agents]);
+
+  return (
+    <>
+      {tabs.length > 0 && (
+        <nav className="tabs">
+          {tabs.map((id) => {
+            if (id.startsWith(BUILD_TAB)) {
+              const job = jobs[id.slice(BUILD_TAB.length)];
+              return (
+                <div key={id} className={`tab ${id === active ? "active" : ""}`}>
+                  <button className="tab-label" onClick={() => ws.setActive(id)}>
+                    <JobDot job={job} />
+                    {job ? `${job.info.kind} · ${job.info.title}` : "job"}
+                  </button>
+                  <button className="tab-action" title="Close this tab" onClick={() => ws.closeTab(id)}>
+                    ×
+                  </button>
+                </div>
+              );
+            }
+            const agent = byId.get(id);
+            return (
+              <div key={id} className={`tab ${id === active ? "active" : ""}`}>
+                <button className="tab-label" onClick={() => ws.setActive(id)}>
+                  <StatusDot agent={agent} />
+                  {agent ? `${agent.cmd} · ${agent.branch}` : `agent ${id}`}
+                </button>
+                {agent?.status.state === "running" && (
+                  <button
+                    className="tab-action"
+                    title="Stop the agent's process (the worktree is kept)"
+                    onClick={() => void ws.stopAgent(id)}
+                  >
+                    Stop
+                  </button>
+                )}
+                <button
+                  className="tab-action"
+                  title="Close this tab (the agent keeps running)"
+                  onClick={() => ws.closeTab(id)}
+                >
+                  ×
+                </button>
+              </div>
+            );
+          })}
+        </nav>
+      )}
+      <div className="terminals">
+        {tabs.map((id) => {
+          if (!id.startsWith(BUILD_TAB)) return null;
+          const job = jobs[id.slice(BUILD_TAB.length)];
+          return job ? (
+            <BuildView
+              key={id}
+              job={job}
+              visible={id === active}
+              onCancel={() => void ws.cancelJob(job.info.id)}
+              onLoad={() => void ws.loadJob(job.info.id).catch(ws.report)}
+            />
+          ) : null;
+        })}
+        {tabs
+          .filter((id) => !id.startsWith(BUILD_TAB))
+          .map((id) => (
+            <AgentTerminal
+              key={id}
+              client={ws.client}
+              id={id}
+              visible={id === active}
+              onExit={() => void ws.refresh()}
+            />
+          ))}
+        {tabs.length === 0 && (
+          <div className="empty muted">
+            Pick an agent or a build on the left, or start one in a project.
+          </div>
+        )}
+      </div>
+    </>
+  );
+}

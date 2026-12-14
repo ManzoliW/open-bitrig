@@ -24,7 +24,9 @@ function freePort(): Promise<number> {
 }
 
 export async function startRigd(): Promise<Rigd> {
-  const binary = join(root, "target", "debug", exe);
+  // RIGD_BIN points at a rigd built elsewhere (for example the main
+  // checkout's, from a git worktree that has not built its own).
+  const binary = process.env.RIGD_BIN || join(root, "target", "debug", exe);
   if (!existsSync(binary)) {
     throw new Error(`${binary} is missing; run \`cargo build -p rigd\``);
   }

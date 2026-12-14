@@ -1,21 +1,18 @@
-// One build or run: status, diagnostics as clickable `file:line:col`, live
-// log, and for a run the simulator's screen.
+// One build or run: status, diagnostics as clickable `file:line:col` and the
+// live log. A run's screen shows in the preview pane (features/preview).
 
 import { useEffect, useRef, useState } from "react";
-import type { Diagnostic } from "./proto/Diagnostic";
-import { diagnosticLocation, type JobState } from "./lib/jobs";
-import type { RigClient } from "./lib/rpc";
-import { SimScreen } from "./SimScreen";
+import type { Diagnostic } from "../../proto/Diagnostic";
+import { diagnosticLocation, type JobState } from "../../lib/jobs";
 
 type Props = {
-  client: RigClient;
   job: JobState;
   visible: boolean;
   onCancel: () => void;
   onLoad: () => void;
 };
 
-export function BuildView({ client, job, visible, onCancel, onLoad }: Props) {
+export function BuildView({ job, visible, onCancel, onLoad }: Props) {
   const logRef = useRef<HTMLPreElement>(null);
   const [follow, setFollow] = useState(true);
   const { info } = job;
@@ -63,19 +60,7 @@ export function BuildView({ client, job, visible, onCancel, onLoad }: Props) {
           ))}
         </ul>
       )}
-      {info.simulator ? (
-        <div className="run-body">
-          <SimScreen
-            client={client}
-            udid={info.simulator.udid}
-            name={`${info.simulator.name} (${info.simulator.runtime})`}
-            live={running && visible}
-          />
-          {log}
-        </div>
-      ) : (
-        log
-      )}
+      {log}
     </div>
   );
 }
