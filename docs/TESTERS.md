@@ -34,25 +34,25 @@ installer fails while the `rig` one succeeds, leaving two versions.
 **macOS or Linux:**
 
 ```sh
-curl -LsSf https://github.com/ManzoliW/open-bitrig/releases/download/v0.1.0-rc.4/rigd-installer.sh | sh
-curl -LsSf https://github.com/ManzoliW/open-bitrig/releases/download/v0.1.0-rc.4/rig-cli-installer.sh | sh
+curl -LsSf https://github.com/ManzoliW/open-bitrig/releases/download/v0.1.0-rc.5/rigd-installer.sh | sh
+curl -LsSf https://github.com/ManzoliW/open-bitrig/releases/download/v0.1.0-rc.5/rig-cli-installer.sh | sh
 ```
 
 **Windows (PowerShell):**
 
 ```powershell
-irm https://github.com/ManzoliW/open-bitrig/releases/download/v0.1.0-rc.4/rigd-installer.ps1 | iex
-irm https://github.com/ManzoliW/open-bitrig/releases/download/v0.1.0-rc.4/rig-cli-installer.ps1 | iex
+irm https://github.com/ManzoliW/open-bitrig/releases/download/v0.1.0-rc.5/rigd-installer.ps1 | iex
+irm https://github.com/ManzoliW/open-bitrig/releases/download/v0.1.0-rc.5/rig-cli-installer.ps1 | iex
 ```
 
 Open a new terminal and check with `rig --version` and `rigd --version`
-(both say `0.1.0-rc.4`). Terminals and editors that were already open do
+(both say `0.1.0-rc.5`). Terminals and editors that were already open do
 not see `rig` until you restart them.
 
 <details>
 <summary>Without the installers: the archives by hand</summary>
 
-The [release page](https://github.com/ManzoliW/open-bitrig/releases/tag/v0.1.0-rc.4)
+The [release page](https://github.com/ManzoliW/open-bitrig/releases/tag/v0.1.0-rc.5)
 has an archive per program and machine:
 
 | Machine | `rig` and `rigd` archives |
@@ -200,11 +200,10 @@ or `.rigignore` stay on your computer.
 - Older Macs (for example a 2012 MacBook Pro on a patched macOS) run the
   iOS 26 simulator but draw its screen black. Building and running still
   work.
-- On the Mac, each `rigd` start in rc.4 and earlier makes macOS rename
-  the Mac on the network (`my-mac-2.local`, `my-mac-3.local`, ...). It is
-  harmless for rig, which pairs by address, and fixed for the next
-  release. To get the name back: System Settings › General › Sharing ›
-  Local hostname › Edit.
+- Before rc.5, each `rigd` start made macOS rename the Mac on the network
+  (`my-mac-2.local`, `my-mac-3.local`, ...); rc.5 fixes it. If yours was
+  renamed, set it back once you run rc.5: System Settings › General ›
+  Sharing › Local hostname › Edit.
 - `rigd` does not start by itself yet: start it in a terminal.
 - The installers are not code-signed (see step 1).
 - Android: emulators on your own computer only (not on a paired machine,
