@@ -164,6 +164,15 @@ input:focus {
   gap: 8px;
   width: min(480px, 100%);
 }
+/* Packaging (decision 011): a failed rigd start shows its log's last lines. */
+.centered .offline-error {
+  max-width: min(760px, 100%);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  text-align: left;
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
 
 /* Layout: toolbar, body (sidebar | main | preview), status bar. */
 .workspace {

@@ -1,13 +1,18 @@
 // Connecting to rigd (token, offline, retry); once connected, the workspace.
+// In the desktop app, a rigd that is not running is started first
+// (docs/decisions/011-packaging.md).
 
 import { useCallback, useEffect, useState } from "react";
+import { isTauri } from "@tauri-apps/api/core";
 import type { FormEvent } from "react";
 import { RigClient } from "./lib/rpc";
 import { findConnection, forgetToken, saveToken } from "./lib/connection";
 import { Workspace } from "./shell/Workspace";
+import { checkAtStartup } from "./features/desktop/updates";
 
 type Phase =
   | { kind: "connecting" }
+  | { kind: "starting" }
   | { kind: "need-token"; url: string; error?: string }
   | { kind: "offline"; url: string; error: string }
   | { kind: "ready"; client: RigClient };
@@ -19,7 +24,7 @@ export function App() {
     setPhase({ kind: "connecting" });
     let url = "";
     try {
-      const found = await findConnection();
+      const found = await findConnection(() => setPhase({ kind: "starting" }));
       url = found.url;
       const token = tokenOverride ?? found.token;
       if (!token) {
@@ -42,6 +47,8 @@ export function App() {
   }, []);
 
   useEffect(() => {
+    // Packaging (decision 011): a quiet update check, desktop app only.
+    checkAtStartup();
     void connect();
     // A `rig ui` link opened in a tab already showing the UI changes only
     // the fragment, which does not reload the page.
@@ -55,17 +62,31 @@ export function App() {
   switch (phase.kind) {
     case "connecting":
       return <Centered>Connecting to rigd…</Centered>;
+    case "starting":
+      return (
+        <Centered>
+          <h2>Starting rigd…</h2>
+          <p className="muted">rig's background service runs your agents and builds.</p>
+        </Centered>
+      );
     case "need-token":
       return <TokenPrompt error={phase.error} onToken={(t) => void connect(t)} />;
     case "offline":
       return (
         <Centered>
-          <h2>rigd is not reachable</h2>
-          <p className="muted">
-            {phase.url}: {phase.error}
+          <h2>{isTauri() ? "rigd is not running" : "rigd is not reachable"}</h2>
+          <p className="muted offline-error">
+            {phase.url ? `${phase.url}: ` : ""}
+            {phase.error}
           </p>
           <p>
-            Start it with <code>rigd</code> in a terminal, then retry.
+            {isTauri() ? (
+              <>Retry starts it again. You can also start it yourself with <code>rigd</code> in a terminal.</>
+            ) : (
+              <>
+                Start it with <code>rigd</code> in a terminal, then retry.
+              </>
+            )}
           </p>
           <button onClick={() => void connect()}>Retry</button>
         </Centered>

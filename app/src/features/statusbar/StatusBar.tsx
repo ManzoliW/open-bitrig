@@ -12,6 +12,8 @@ import type { PairedNode } from "../../proto/PairedNode";
 import { PairDialog } from "../onboarding/PairDialog";
 import { linkText } from "./nodes";
 import { Agents, NotificationOffer } from "./Attention";
+// Packaging (decision 011): the app update notice.
+import { UpdateNotice } from "../desktop/DesktopItems";
 import "./statusbar.css";
 
 /** Which item's details are open. */
@@ -83,6 +85,7 @@ export function StatusBar() {
       <span className="spacer" />
       <Agents />
       <NotificationOffer />
+      <UpdateNotice />
       {node && <span className="status-item muted">rigd {node.version}</span>}
 
       {open && anchor && (
