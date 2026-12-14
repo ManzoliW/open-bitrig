@@ -302,3 +302,56 @@ failed`), `attention_message` (the notification's text, if any) and
   1.5 s, a bell gives a badge and `(1) rig`, showing the tab clears them).
   Not covered by tests: `node.changed` (needs a paired node) and the Tauri
   notification itself.
+
+## Bundle size (stream F)
+
+`npm run build` emitted one 696 KB chunk (199 KB gzip), so the connection
+screen waited for xterm.js and every dialog. Measured with a small plugin in
+`vite.config.ts`, off unless asked (`RIG_BUNDLE_REPORT=1 npx vite build`;
+PowerShell: `$env:RIG_BUNDLE_REPORT=1; npx vite build`): per chunk, raw and
+gzip size, startup or lazy, and the largest packages/folders in it. No new
+dependency. Before, pre-minify: react-dom 524 KB, `@xterm/xterm` 403 KB,
+`@xterm/addon-unicode11` 37 KB, our features ≈ 150 KB, lucide-react 27 KB.
+
+| JS chunk (Vite's kB) | before raw / gzip | after raw / gzip | loaded |
+| --- | --- | --- | --- |
+| `index` (React, App, connection screen) | 695.9 / 198.9 | 226.7 / 71.5 | startup |
+| `Workspace` (shell, toolbar, sidebar, builds, preview, drawer, status bar) | – | 92.4 / 29.4 | startup, fetched while the socket connects |
+| `AgentTerminal` (xterm.js, fit, unicode11; plus its 4 KB CSS) | – | 359.6 / 93.2 | first agent tab, or idle preload |
+| `ChangesView` (diff, ShipBar) | – | 8.7 / 3.2 | Changes, or idle preload |
+| `PairDialog` | – | 4.7 / 2.1 | first "Pair a Mac", or idle preload |
+| `Palette` (+ 1 KB CSS) | – | 3.5 / 1.6 | first Ctrl+K, or idle preload |
+| `NewAgentDialog` | – | 2.8 / 1.2 | first "+ Agent", or idle preload |
+
+Startup JS: 696 → 319 KB raw, 199 → 101 KB gzip; the connection screen
+needs only `index`. CSS: 45 KB in one file before; now 6 KB + 34 KB
+(Workspace) at startup.
+
+- **Split by need**: `src/shell/lazy.ts` holds every `React.lazy` and its
+  `import()`; a lazily loaded module must not be imported statically
+  anywhere else, or it folds back into the main chunk. `App.tsx` starts
+  `import("./shell/Workspace")` at module load, so it downloads in parallel
+  with the WebSocket handshake. `NewAgentButton` moved out of
+  `NewAgentDialog.tsx` so the button stays in the shell and the dialog does
+  not.
+- **Fallbacks** are `null`: the terminal and Changes view are absolutely
+  placed in `.agent-body`, dialogs are overlays, so nothing shifts. An
+  empty box classed like a terminal would also take clicks and keystrokes
+  meant for xterm.
+- **Shortcuts** stay in the Toolbar (Workspace chunk); Ctrl+K sets state and
+  the palette renders when its chunk arrives, so the first press works. The
+  pair dialog mounts the first time `pairing` is set and stays mounted.
+- **Theme**: `applySavedTheme()` moved from the Toolbar module to
+  `main.tsx`, so the connection screen is already in the saved theme.
+- **Preload**: once the workspace is up, `preloadWhenIdle()`
+  (`requestIdleCallback`, `setTimeout` on WebKit) fetches the five lazy
+  chunks, so the first terminal or palette opens without a network wait.
+- **No `manualChunks`**: `index` is ~95 % React already, and rigd serves the
+  UI from loopback or Tauri's assets, so a separate vendor chunk would add a
+  request without helping first paint or caching. `chunkSizeWarningLimit`
+  is back to Vite's default (largest chunk 360 KB).
+- **Checked**: lucide-react is imported per icon (named imports, ESM; 25 KB
+  pre-minify for ~40 icons); all `src/proto` imports are `import type`.
+  The CSP (`default-src 'self'` in rigd and Tauri) covers the extra
+  same-origin script and style chunks; the Playwright suite runs under
+  rigd's real CSP.

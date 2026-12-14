@@ -1,7 +1,7 @@
 // One line at the bottom: this machine, the paired build nodes and the ones
 // found on the network. Clicking one opens its details and actions.
 
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { formatUptime, targetName } from "../../lib/targets";
@@ -9,7 +9,7 @@ import { useWorkspace } from "../../shell/store";
 import type { DiscoveredNode } from "../../proto/DiscoveredNode";
 import type { NodeInfo } from "../../proto/NodeInfo";
 import type { PairedNode } from "../../proto/PairedNode";
-import { PairDialog } from "../onboarding/PairDialog";
+import { PairDialog } from "../../shell/lazy";
 import { linkText } from "./nodes";
 import { Agents, NotificationOffer } from "./Attention";
 import "./statusbar.css";
@@ -18,7 +18,10 @@ import "./statusbar.css";
 type Open = { kind: "self" } | { kind: "paired"; name: string } | { kind: "found"; name: string };
 
 export function StatusBar() {
-  const { node, nodeStartedAt, nodes, openPairing } = useWorkspace();
+  const { node, nodeStartedAt, nodes, openPairing, pairing } = useWorkspace();
+  // The pair dialog is loaded the first time it opens, then stays mounted.
+  const [pairLoaded, setPairLoaded] = useState(false);
+  if (pairing !== null && !pairLoaded) setPairLoaded(true);
   const [open, setOpen] = useState<Open | null>(null);
   const [anchor, setAnchor] = useState<DOMRect | null>(null);
   const unpaired = nodes?.discovered.filter((d) => !d.paired) ?? [];
@@ -99,7 +102,11 @@ export function StatusBar() {
           {open.kind !== "self" && !paired && !found && <p className="muted">This node is gone.</p>}
         </Popover>
       )}
-      <PairDialog />
+      {pairLoaded && (
+        <Suspense fallback={null}>
+          <PairDialog />
+        </Suspense>
+      )}
     </footer>
   );
 }

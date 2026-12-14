@@ -8,6 +8,7 @@
 // Each region is one feature folder under src/features. This file only
 // arranges them.
 
+import { useEffect } from "react";
 import type { RigClient } from "../lib/rpc";
 import { Splitter, usePaneSize } from "../ui/Splitter";
 import { Toolbar } from "../features/toolbar/Toolbar";
@@ -18,6 +19,7 @@ import { StatusBar } from "../features/statusbar/StatusBar";
 import { Welcome } from "../features/onboarding/Welcome";
 import { WorkspaceProvider, useWorkspace } from "./store";
 import { Tabs } from "./Tabs";
+import { preloadWhenIdle } from "./lazy";
 
 export function Workspace({ client }: { client: RigClient }) {
   return (
@@ -29,6 +31,7 @@ export function Workspace({ client }: { client: RigClient }) {
 
 function Layout() {
   const ws = useWorkspace();
+  useEffect(preloadWhenIdle, []);
   const [sidebar, setSidebar] = usePaneSize({ id: "sidebar", initial: 260, min: 180, max: 480 });
   const [preview, setPreview] = usePaneSize({ id: "preview", initial: 340, min: 220, max: 720 });
   return (

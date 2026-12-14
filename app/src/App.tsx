@@ -1,10 +1,15 @@
 // Connecting to rigd (token, offline, retry); once connected, the workspace.
 
-import { useCallback, useEffect, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import { RigClient } from "./lib/rpc";
 import { findConnection, forgetToken, saveToken } from "./lib/connection";
-import { Workspace } from "./shell/Workspace";
+
+// The workspace is its own chunk, fetched while the socket connects, so this
+// screen paints first (docs/decisions/010-ui-overhaul.md » Bundle size).
+const loadWorkspace = import("./shell/Workspace");
+loadWorkspace.catch(() => {}); // a failure surfaces when it renders
+const Workspace = lazy(() => loadWorkspace.then((m) => ({ default: m.Workspace })));
 
 type Phase =
   | { kind: "connecting" }
@@ -71,7 +76,11 @@ export function App() {
         </Centered>
       );
     case "ready":
-      return <Workspace client={phase.client} />;
+      return (
+        <Suspense fallback={<Centered>Connecting to rigd…</Centered>}>
+          <Workspace client={phase.client} />
+        </Suspense>
+      );
   }
 }
 

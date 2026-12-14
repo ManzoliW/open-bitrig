@@ -1,14 +1,13 @@
 // An agent's tab: its terminal, or the changes it made in its worktree.
 // The terminal stays mounted while Changes is shown, so nothing is lost.
 
-import { useState } from "react";
+import { Suspense, useState } from "react";
 import { FileDiff, SquareTerminal } from "lucide-react";
 import type { RigClient } from "../../lib/rpc";
 import type { AgentInfo } from "../../proto/AgentInfo";
-import { AgentTerminal } from "./AgentTerminal";
 import { useNow } from "./AgentList";
-import { ChangesView } from "./ChangesView";
 import { since, stateLabel } from "./diff";
+import { AgentTerminal, ChangesView } from "../../shell/lazy";
 import "./agents.css";
 
 type Mode = "terminal" | "changes";
@@ -52,13 +51,21 @@ export function AgentView({ client, id, agent, visible, onExit }: Props) {
         )}
       </div>
       <div className="agent-body">
-        <AgentTerminal
-          client={client}
-          id={id}
-          visible={visible && mode === "terminal"}
-          onExit={onExit}
-        />
-        {mode === "changes" && <ChangesView client={client} id={id} agent={agent} visible={visible} />}
+        {/* Both are absolutely placed in .agent-body, so an empty fallback
+            shifts nothing; nor does it look like a terminal to type into. */}
+        <Suspense fallback={null}>
+          <AgentTerminal
+            client={client}
+            id={id}
+            visible={visible && mode === "terminal"}
+            onExit={onExit}
+          />
+        </Suspense>
+        {mode === "changes" && (
+          <Suspense fallback={null}>
+            <ChangesView client={client} id={id} agent={agent} visible={visible} />
+          </Suspense>
+        )}
       </div>
     </div>
   );

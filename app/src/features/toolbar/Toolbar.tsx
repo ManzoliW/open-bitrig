@@ -2,7 +2,7 @@
 // configuration, then Run / Build / Stop and the newest job's status. It
 // also owns the command palette and the global shortcuts.
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Bot,
   CircleCheck,
@@ -23,7 +23,8 @@ import {
 import { sortedJobs, type JobState } from "../../lib/jobs";
 import { joinPath, targetName } from "../../lib/targets";
 import { BUILD_TAB, useWorkspace } from "../../shell/store";
-import { Palette, type Command } from "../palette/Palette";
+import type { Command } from "../palette/Palette";
+import { Palette } from "../../shell/lazy";
 import { notificationsCommand } from "../palette/notifications";
 import { addProject } from "../sidebar/folders";
 import {
@@ -42,11 +43,11 @@ import {
   type SourcePick,
 } from "./selection";
 import { isMac, keyLabel, shortcutFor } from "./shortcuts";
-import { applySavedTheme, currentTheme, toggleTheme, type Theme } from "./theme";
+import { currentTheme, toggleTheme, type Theme } from "./theme";
 import { useSchemes } from "./useSchemes";
 import "./toolbar.css";
 
-applySavedTheme();
+// The saved theme is applied in main.tsx, before the connection screen paints.
 
 const ICON = 15;
 
@@ -351,7 +352,12 @@ export function Toolbar() {
         {theme === "dark" ? <Sun size={ICON} /> : <Moon size={ICON} />}
       </button>
 
-      <Palette open={palette} commands={palette ? commands() : []} onClose={() => setPalette(false)} />
+      {/* Loaded on first open; the shortcut above lives in this chunk. */}
+      {palette && (
+        <Suspense fallback={null}>
+          <Palette open commands={commands()} onClose={() => setPalette(false)} />
+        </Suspense>
+      )}
     </header>
   );
 }

@@ -9,7 +9,7 @@ import { sortedJobs } from "../../lib/jobs";
 import { joinPath } from "../../lib/targets";
 import { BUILD_TAB, useWorkspace } from "../../shell/store";
 import { AgentList } from "../agents/AgentList";
-import { NewAgentButton } from "../agents/NewAgentDialog";
+import { NewAgentButton } from "../agents/NewAgentButton";
 import { BuildForm } from "../build/BuildForm";
 import { BuildList } from "../build/BuildList";
 import { ADD_PROJECT_INPUT, addProject, inDesktopApp, readCollapsed, writeCollapsed } from "./folders";

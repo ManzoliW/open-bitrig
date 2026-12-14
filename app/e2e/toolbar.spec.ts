@@ -143,6 +143,8 @@ test("the command palette", async ({ page }) => {
   expect(after).not.toBe(before);
   await page.reload();
   await expect(html).toHaveAttribute("data-theme", after!);
+  // The theme is applied before the workspace (and its shortcuts) loads.
+  await expect(opener).toBeVisible();
 
   // Add project focuses the sidebar's input.
   await page.keyboard.press(`${mod}+k`);

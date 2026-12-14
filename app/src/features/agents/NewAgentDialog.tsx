@@ -1,7 +1,6 @@
 // The new-agent dialog: pick a preset (Claude Code, Codex, a shell) or
 // type a command, and start it in its own worktree of a project.
-//
-// `NewAgentButton` is the sidebar's "+ Agent" button with the dialog.
+// `NewAgentButton` (the sidebar's "+ Agent") loads it on first use.
 
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
@@ -26,19 +25,6 @@ function presets(os: string | undefined): Preset[] {
     { name: "Codex", icon: Bot, cmd: "codex", args: "" },
     shellPreset(os),
   ];
-}
-
-/** "+ Agent" for a project; opens the dialog with that project chosen. */
-export function NewAgentButton({ repo }: { repo: string }) {
-  const [open, setOpen] = useState(false);
-  return (
-    <>
-      <button className="link" onClick={() => setOpen(true)}>
-        + Agent
-      </button>
-      {open && <NewAgentDialog repo={repo} onClose={() => setOpen(false)} />}
-    </>
-  );
 }
 
 export function NewAgentDialog({ repo, onClose }: { repo: string; onClose: () => void }) {
