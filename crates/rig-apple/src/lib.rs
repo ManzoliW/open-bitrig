@@ -18,6 +18,7 @@ use rig_proto::presets::{DISPLAY_COVER, DISPLAY_INNER, iphone_duo};
 use tokio::sync::{mpsc, oneshot};
 
 pub mod container;
+pub mod cpu_preview;
 pub mod destinations;
 pub mod duo;
 mod limit;
@@ -80,6 +81,9 @@ pub struct LaunchRequest {
     /// Default: `Debug`, like the build.
     pub configuration: Option<String>,
     pub udid: String,
+    /// Draw the app's screen on the CPU for the preview (see
+    /// [`cpu_preview`]).
+    pub cpu_preview: bool,
 }
 
 /// A screenshot's file format.
@@ -196,7 +200,12 @@ impl Xcode {
     pub async fn screenshot(&self, udid: &str, kind: ImageType) -> Result<Vec<u8>, AppleError> {
         match self {
             #[cfg(target_os = "macos")]
-            Xcode::Real => simctl::screenshot(udid, kind).await,
+            // The app's own CPU-drawn frame while one is running with it:
+            // the simulator's screen is black on the Macs that need it.
+            Xcode::Real => match cpu_preview::latest_frame(udid) {
+                Some(frame) => Ok(frame),
+                None => simctl::screenshot(udid, kind).await,
+            },
             Xcode::Replay { fixture, .. } => replay::screenshot(fixture, udid, kind),
         }
     }

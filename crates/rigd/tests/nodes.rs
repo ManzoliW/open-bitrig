@@ -22,6 +22,7 @@ fn node_config() -> NodeConfig {
         bind: "127.0.0.1".into(),
         port: 0,
         discovery: false,
+        cpu_preview: false,
     }
 }
 

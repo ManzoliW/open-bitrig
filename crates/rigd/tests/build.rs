@@ -31,6 +31,7 @@ async fn mac(xcode: Option<Xcode>) -> Server {
         bind: "127.0.0.1".into(),
         port: 0,
         discovery: false,
+        cpu_preview: false,
     };
     start_with(move |s| {
         s.with_name("mac")

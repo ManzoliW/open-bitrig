@@ -35,6 +35,8 @@ pub(crate) mod limits {
     pub const TERMINATE: Duration = Duration::from_secs(10);
     /// `simctl io screenshot`.
     pub const SCREENSHOT: Duration = Duration::from_secs(20);
+    /// `clang`, building the CPU-drawn preview's helper (one small file).
+    pub const COMPILE: Duration = Duration::from_secs(120);
     /// `plutil`, reading the app's bundle id.
     pub const PLUTIL: Duration = Duration::from_secs(10);
 }
