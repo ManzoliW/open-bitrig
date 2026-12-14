@@ -76,7 +76,7 @@ impl Discovery {
         let Some(daemon) = &self.daemon else {
             return;
         };
-        let host = format!("{}.local.", name.trim_end_matches(".local"));
+        let host = mdns_host(name);
         let properties = [
             ("v", env!("CARGO_PKG_VERSION")),
             ("fp", &fingerprint[..FP_PREFIX_LEN.min(fingerprint.len())]),
@@ -101,6 +101,14 @@ impl Discovery {
             let _ = daemon.unregister(&fullname);
         }
     }
+}
+
+/// The host name rig answers to on the LAN: the machine's name plus
+/// `-rig`. Never the machine's own `name.local`: macOS answers for that
+/// itself, and a second answer from rigd made it rename the Mac at every
+/// rigd start (`mac-5.local`, then `mac-6.local`, ...).
+fn mdns_host(name: &str) -> String {
+    format!("{}-rig.local.", name.trim_end_matches(".local"))
 }
 
 impl Drop for Discovery {
@@ -150,4 +158,18 @@ fn handle(found: &Mutex<BTreeMap<String, DiscoveredNode>>, event: ServiceEvent) 
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::mdns_host;
+
+    #[test]
+    fn rig_never_claims_the_machines_own_host_name() {
+        assert_eq!(
+            mdns_host("Williams-MacBook-Pro"),
+            "Williams-MacBook-Pro-rig.local."
+        );
+        assert_eq!(mdns_host("mac.local"), "mac-rig.local.");
+    }
 }
