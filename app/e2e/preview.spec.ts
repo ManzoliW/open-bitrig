@@ -7,6 +7,7 @@
 
 import { expect, test, type Page, type WebSocketRoute } from "@playwright/test";
 import { join } from "node:path";
+import { crc32, deflateSync } from "node:zlib";
 import type { JobInfo } from "../src/proto/JobInfo";
 import { startRigd, type Rigd } from "./rigd";
 
@@ -41,44 +42,56 @@ function run(id: string, status: JobInfo["status"], simulator = iphone, ago = 0)
   };
 }
 
-/** A fake app screen, drawn by the browser: PNG bytes. */
-async function appScreen(page: Page, width: number, height: number, hue: number): Promise<Buffer> {
-  const data = await page.evaluate(
-    ({ width, height, hue }) => {
-      const c = document.createElement("canvas");
-      c.width = width;
-      c.height = height;
-      const g = c.getContext("2d")!;
-      const u = width / 100;
-      g.fillStyle = `hsl(${hue} 30% 97%)`;
-      g.fillRect(0, 0, width, height);
-      g.fillStyle = "#111";
-      g.font = `600 ${4 * u}px system-ui`;
-      g.fillText("9:41", 8 * u, 6.5 * u);
-      g.font = `700 ${9 * u}px system-ui`;
-      g.fillText("HelloRig", 6 * u, 26 * u);
-      for (let i = 0; i < 6; i++) {
-        const y = 34 * u + i * 26 * u;
-        g.fillStyle = "#fff";
-        g.beginPath();
-        g.roundRect(6 * u, y, 88 * u, 22 * u, 4 * u);
-        g.fill();
-        g.fillStyle = `hsl(${hue + i * 40} 70% 55%)`;
-        g.beginPath();
-        g.roundRect(10 * u, y + 4 * u, 14 * u, 14 * u, 3 * u);
-        g.fill();
-        g.fillStyle = "#222";
-        g.font = `600 ${4.5 * u}px system-ui`;
-        g.fillText(`Item ${i + 1}`, 29 * u, y + 10 * u);
-        g.fillStyle = "#888";
-        g.font = `${3.5 * u}px system-ui`;
-        g.fillText("Built on the Mac, shown here", 29 * u, y + 16 * u);
-      }
-      return c.toDataURL("image/png").split(",")[1];
-    },
-    { width, height, hue },
-  );
-  return Buffer.from(data, "base64");
+/**
+ * A fake app screen as PNG bytes: a light background with six cards, each
+ * with a coloured square. Encoded here with zlib, not drawn in the page: a
+ * phone-sized canvas encode took over a minute in macOS CI's GPU-less
+ * Chromium.
+ */
+function appScreen(width: number, height: number, hue: number): Buffer {
+  const rgb = (h: number, s: number, l: number): [number, number, number] => {
+    const k = (n: number) => (n + h / 30) % 12;
+    const a = s * Math.min(l, 1 - l);
+    const f = (n: number) => l - a * Math.max(-1, Math.min(k(n) - 3, 9 - k(n), 1));
+    return [Math.round(f(0) * 255), Math.round(f(8) * 255), Math.round(f(4) * 255)];
+  };
+  const u = width / 100;
+  const rects: { x: number; y: number; w: number; h: number; c: [number, number, number] }[] = [];
+  for (let i = 0; i < 6; i++) {
+    const y = 34 * u + i * 26 * u;
+    rects.push({ x: 6 * u, y, w: 88 * u, h: 22 * u, c: [255, 255, 255] });
+    rects.push({ x: 10 * u, y: y + 4 * u, w: 14 * u, h: 14 * u, c: rgb((hue + i * 40) % 360, 0.7, 0.55) });
+  }
+  const background = rgb(hue, 0.3, 0.97);
+  const row = 1 + width * 3;
+  const raw = Buffer.alloc(row * height);
+  for (let y = 0; y < height; y++) {
+    raw[y * row] = 0; // no filter
+    for (let x = 0; x < width; x++) {
+      let c = background;
+      for (const r of rects) if (x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h) c = r.c;
+      raw.set(c, y * row + 1 + x * 3);
+    }
+  }
+  const chunk = (type: string, data: Buffer) => {
+    const body = Buffer.concat([Buffer.from(type, "latin1"), data]);
+    const out = Buffer.alloc(12 + data.length);
+    out.writeUInt32BE(data.length, 0);
+    body.copy(out, 4);
+    out.writeUInt32BE(crc32(body), 8 + data.length);
+    return out;
+  };
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width, 0);
+  header.writeUInt32BE(height, 4);
+  header[8] = 8; // bit depth
+  header[9] = 2; // RGB
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk("IHDR", header),
+    chunk("IDAT", deflateSync(raw)),
+    chunk("IEND", Buffer.alloc(0)),
+  ]);
 }
 
 function frame(sequence: number, payload: Buffer): Buffer {
@@ -161,7 +174,7 @@ test("a building run shows a skeleton device, then its live screen, until it sto
   await expect.poll(() => fake.started).toEqual(["IOS-1"]);
   await shoot(page, "building");
 
-  const png = await appScreen(page, 1206, 2622, 220);
+  const png = appScreen(1206, 2622, 220);
   for (let i = 0; i < 4; i++) {
     await fake.socket.send(frame(i + 1, png));
     await page.waitForTimeout(150);
@@ -202,7 +215,7 @@ test("several runs: a picker chooses the screen, and the stream follows", async 
   // The newest running run, not the newest.
   await expect(picker).toHaveValue("2");
   await expect.poll(() => fake.started).toEqual(["emulator-5554"]);
-  await fake.socket.send(frame(1, await appScreen(page, 1080, 2400, 140)));
+  await fake.socket.send(frame(1, appScreen(1080, 2400, 140)));
   await expect(pane.locator(".pv-device.pv-android img")).toHaveAttribute("src", /^blob:/);
   await shoot(page, "android-live");
 
