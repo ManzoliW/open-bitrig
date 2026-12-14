@@ -275,18 +275,6 @@ input:focus {
   min-height: 0;
   background: var(--panel);
 }
-.preview .sim-screen {
-  flex: 1;
-  width: auto;
-  border-right: none;
-}
-.preview-empty {
-  flex: 1;
-  display: grid;
-  place-items: center;
-  padding: var(--space-4);
-  text-align: center;
-}
 .add-project {
   padding: 4px 6px 10px;
 }
@@ -453,19 +441,6 @@ input:focus {
   flex-direction: column;
   min-height: 0;
 }
-.build-head {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 8px 12px;
-  border-bottom: 1px solid var(--line);
-}
-.build-title {
-  font-weight: 600;
-}
-.build-head button {
-  margin-left: auto;
-}
 .badge {
   font-size: 11px;
   padding: 2px 8px;
@@ -489,23 +464,6 @@ input:focus {
   overflow: auto;
   border-bottom: 1px solid var(--line);
 }
-.diagnostic-row {
-  display: flex;
-  gap: 8px;
-  align-items: baseline;
-  width: 100%;
-  text-align: left;
-  background: none;
-  border: none;
-  border-radius: 0;
-  padding: 4px 12px;
-}
-.diagnostic-row:hover:not(:disabled) {
-  background: var(--panel-2);
-}
-.diagnostic-row:disabled {
-  opacity: 1;
-}
 .diagnostic .severity {
   font-size: 11px;
   text-transform: uppercase;
@@ -523,19 +481,6 @@ input:focus {
   color: var(--accent);
   flex: none;
 }
-.build-log {
-  flex: 1;
-  min-height: 0;
-  margin: 0;
-  padding: 8px 12px;
-  overflow: auto;
-  font-family: var(--font-mono);
-  font-size: 12px;
-  line-height: 1.45;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
 .form-actions {
   display: flex;
   flex-wrap: wrap;
@@ -543,56 +488,3 @@ input:focus {
 }
 
 /* A run: the simulator's screen beside the log. */
-.run-body {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-}
-.run-body .build-log {
-  min-width: 0;
-}
-.sim-screen {
-  flex: none;
-  width: 300px;
-  margin: 0;
-  padding: 10px;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  border-right: 1px solid var(--line);
-  min-height: 0;
-}
-.sim-screen img {
-  flex: 1;
-  min-height: 0;
-  width: 100%;
-  object-fit: contain;
-  border-radius: 14px;
-  background: #000;
-}
-.sim-empty {
-  flex: 1;
-  display: grid;
-  place-items: center;
-  text-align: center;
-  padding: 12px;
-  border-radius: 14px;
-  background: var(--panel-2);
-  font-size: 12px;
-}
-.sim-screen figcaption {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 6px;
-}
-@media (max-width: 700px) {
-  .run-body {
-    flex-direction: column;
-  }
-  .sim-screen {
-    width: auto;
-    height: 55%;
-    border-right: none;
-  }
-}

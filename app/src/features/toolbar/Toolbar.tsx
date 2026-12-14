@@ -24,6 +24,7 @@ import { sortedJobs, type JobState } from "../../lib/jobs";
 import { joinPath, targetName } from "../../lib/targets";
 import { BUILD_TAB, useWorkspace } from "../../shell/store";
 import { Palette, type Command } from "../palette/Palette";
+import { addProject } from "../sidebar/folders";
 import {
   isAndroid,
   loadProject,
@@ -171,11 +172,8 @@ export function Toolbar() {
       id: "add-project",
       label: "Add project…",
       icon: <Plus size={14} />,
-      run: () => {
-        const input = document.querySelector<HTMLInputElement>('input[placeholder^="Add project"]');
-        input?.focus();
-        input?.select();
-      },
+      // The folder picker in the desktop app, the path input in a browser.
+      run: () => void addProject(ws.openProject),
     });
     if (!android && schemes.list !== null)
       list.push({ id: "schemes", label: "Refresh schemes", icon: <RefreshCw size={14} />, run: schemes.reload });
