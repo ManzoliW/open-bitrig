@@ -48,7 +48,10 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 ts-rs = { version = "12", features = ["serde-json-impl", "no-serde-warnings"] }
 
 [workspace.lints.rust]
-unsafe_code = "forbid"
+# deny, not forbid: rigd's std_handles.rs is the one documented exception
+# (Windows handle inheritance, docs/decisions/008). Anything else needs the
+# same: a reason in a decision, an #[allow] on the smallest item, SAFETY notes.
+unsafe_code = "deny"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }

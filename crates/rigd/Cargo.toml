@@ -33,6 +33,9 @@ toml.workspace = true
 tracing.workspace = true
 zstd.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console"] }
+
 [dev-dependencies]
 rig-mcp.workspace = true
 rmcp = { version = "3.13", default-features = false, features = ["client", "transport-async-rw"] }
