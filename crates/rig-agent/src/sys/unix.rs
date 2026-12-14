@@ -1,6 +1,7 @@
 //! Unix sessions with `pty-process`.
 
 use std::io::{Read, Write};
+use std::os::fd::AsFd;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -14,6 +15,10 @@ use crate::{AgentError, SpawnOptions};
 
 /// How long a killed program gets to exit after SIGHUP before SIGKILL.
 const KILL_GRACE: Duration = Duration::from_secs(3);
+
+/// After the program exits, how long its last output may wait to be read
+/// before rig closes its copy of the child side anyway.
+const UNREAD_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// The terminal's parent side, shared by the reader, writer and resizer.
 /// The terminal closes when the last copy is dropped.
@@ -69,6 +74,19 @@ impl Killer for UnixKiller {
     }
 }
 
+/// Waits until the terminal holds no output the reader has yet to read, or
+/// `timeout`.
+fn wait_until_read(pty: &Pty, timeout: Duration) {
+    let start = std::time::Instant::now();
+    while start.elapsed() < timeout {
+        match rustix::io::ioctl_fionread(pty) {
+            Ok(unread) if unread > 0 => std::thread::sleep(Duration::from_millis(5)),
+            // All read, or the count is unavailable: stop holding.
+            _ => return,
+        }
+    }
+}
+
 pub(crate) fn spawn(options: &SpawnOptions) -> Result<Spawned, AgentError> {
     let pty_err = |e: pty_process::Error| AgentError::Pty(e.to_string());
     let (pty, pts) = pty_process::blocking::open().map_err(pty_err)?;
@@ -87,8 +105,12 @@ pub(crate) fn spawn(options: &SpawnOptions) -> Result<Spawned, AgentError> {
     for (key, value) in &options.env {
         command = command.env(key, value);
     }
-    // `spawn` consumes our copy of the child side, so the reader sees the
-    // end of output when the program exits.
+    // rig keeps a copy of the child side open until the program's output has
+    // been read. On macOS the last close of the child side (the program
+    // exiting) waits about 0.7 s for unread output to be read, then throws
+    // it away: on a busy machine whose reader ran late, a program that
+    // printed and exited showed nothing (issue #1).
+    let held = pts.as_fd().try_clone_to_owned()?;
     let mut child = command.spawn(pts).map_err(|e| AgentError::Spawn {
         cmd: options.cmd.clone(),
         message: e.to_string(),
@@ -99,10 +121,15 @@ pub(crate) fn spawn(options: &SpawnOptions) -> Result<Spawned, AgentError> {
         pid: Pid::from_child(&child),
         exited: Arc::clone(&exited),
     };
+    let pty = Arc::new(pty);
+    let parent = Arc::clone(&pty);
     let wait = move || {
         use std::os::unix::process::ExitStatusExt;
         let status = child.wait();
         exited.store(true, Ordering::SeqCst);
+        // Then the reader sees the end of output once it has read it all.
+        wait_until_read(&parent, UNREAD_TIMEOUT);
+        drop(held);
         match status {
             Ok(status) if status.signal().is_some() => None,
             Ok(status) => status.code(),
@@ -113,7 +140,6 @@ pub(crate) fn spawn(options: &SpawnOptions) -> Result<Spawned, AgentError> {
         }
     };
 
-    let pty = Arc::new(pty);
     Ok(Spawned {
         reader: Box::new(SharedPty(Arc::clone(&pty))),
         writer: Box::new(SharedPty(Arc::clone(&pty))),
@@ -121,4 +147,36 @@ pub(crate) fn spawn(options: &SpawnOptions) -> Result<Spawned, AgentError> {
         killer: Box::new(killer),
         wait: Box::new(wait),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The reader may first run after the program has exited (a busy
+    /// machine): what it printed must still be there (issue #1).
+    #[test]
+    fn output_survives_a_reader_that_starts_late() {
+        let options = SpawnOptions {
+            cmd: "echo".into(),
+            args: vec!["late-reader".into()],
+            cwd: std::env::temp_dir(),
+            env: Vec::new(),
+            remove_env: Vec::new(),
+            cols: 80,
+            rows: 24,
+        };
+        let Spawned {
+            mut reader, wait, ..
+        } = spawn(&options).unwrap();
+        let waiter = std::thread::spawn(wait);
+        // Longer than macOS waits, at the last close of the child side, for
+        // unread output before throwing it away (about 0.7 s).
+        std::thread::sleep(Duration::from_millis(1000));
+        let mut out = Vec::new();
+        let _ = reader.read_to_end(&mut out);
+        assert_eq!(waiter.join().unwrap(), Some(0));
+        let out = String::from_utf8_lossy(&out);
+        assert!(out.contains("late-reader"), "read {out:?}");
+    }
 }
