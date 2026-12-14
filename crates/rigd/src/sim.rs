@@ -645,9 +645,12 @@ pub fn node_run(
     tokio::spawn(async move {
         let started = Instant::now();
         let mut stopped = false;
-        let done = |status, (errors, warnings), error| {
+        let done = |status, (errors, warnings), error: Option<String>| {
             let duration_ms = millis(started);
             tracing::info!(job = job_id, ?status, ms = duration_ms, "run finished");
+            if let Some(error) = &error {
+                tracing::warn!(job = job_id, error = error.as_str(), "run failed");
+            }
             let _ = out.send(notification::<JobDone>(JobDoneParams {
                 job_id: job_id.clone(),
                 status,
@@ -658,17 +661,30 @@ pub fn node_run(
             }));
         };
 
-        // Boot while building: both take a while.
-        let mut booting = Tasks(
-            targets
-                .iter()
-                .map(|(_, udid)| {
-                    let xcode = xcode.clone();
-                    let udid = udid.clone();
-                    tokio::spawn(async move { xcode.boot(&udid).await })
-                })
-                .collect(),
-        );
+        // Boot while building: both take a while. Several simulators (the
+        // iPhone Duo's two) boot one after the other: at once, two cold
+        // boots overloaded an old Intel Mac past the boot limit.
+        let mut booted_rx = Vec::new();
+        let mut booted_tx = Vec::new();
+        for _ in &targets {
+            let (tx, rx) = oneshot::channel();
+            booted_tx.push(tx);
+            booted_rx.push(rx);
+        }
+        let booting = Tasks(vec![{
+            let xcode = xcode.clone();
+            let udids: Vec<String> = targets.iter().map(|(_, udid)| udid.clone()).collect();
+            tokio::spawn(async move {
+                for (udid, tx) in udids.iter().zip(booted_tx) {
+                    let booted = xcode.boot(udid).await;
+                    let failed = booted.is_err();
+                    let _ = tx.send(booted);
+                    if failed {
+                        break;
+                    }
+                }
+            })
+        }]);
         let (log, lines) = mpsc::unbounded_channel();
         let built = pump(
             &out,
@@ -694,19 +710,23 @@ pub fn node_run(
 
         let (log, lines) = mpsc::unbounded_channel();
         let launched = pump(&out, &job_id, lines, async {
-            for (task, (label, _)) in booting.0.iter_mut().zip(&targets) {
+            for (mut rx, (label, _)) in booted_rx.into_iter().zip(&targets) {
                 let say = |text: &str| match label {
                     Some(label) => prefixed(label, text),
                     None => text.to_owned(),
                 };
-                if !task.is_finished() {
-                    let _ = log.send(say("rig: waiting for the simulator to boot"));
-                }
-                let booted = tokio::select! {
-                    booted = task => booted,
-                    _ = &mut cancelled_rx => {
-                        stopped = true;
-                        return cancelled();
+                let booted = match rx.try_recv() {
+                    Ok(booted) => Ok(booted),
+                    Err(oneshot::error::TryRecvError::Closed) => Err(()),
+                    Err(oneshot::error::TryRecvError::Empty) => {
+                        let _ = log.send(say("rig: waiting for the simulator to boot"));
+                        tokio::select! {
+                            booted = &mut rx => booted.map_err(drop),
+                            _ = &mut cancelled_rx => {
+                                stopped = true;
+                                return cancelled();
+                            }
+                        }
                     }
                 };
                 match booted {
@@ -716,7 +736,9 @@ pub fn node_run(
                             "cannot boot the simulator: {e}"
                         )));
                     }
-                    Err(e) => return BuildOutcome::failed(e),
+                    Err(()) => {
+                        return BuildOutcome::failed(say("the simulator's boot was stopped"));
+                    }
                 }
             }
             if let [(None, _)] = targets.as_slice() {

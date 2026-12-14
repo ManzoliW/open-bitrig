@@ -24,9 +24,11 @@ pub(crate) mod limits {
     pub const LIST: Duration = Duration::from_secs(60);
     /// `simctl create`.
     pub const CREATE: Duration = Duration::from_secs(120);
-    /// `simctl bootstatus -b`: booting and waiting. An old Intel Mac takes
-    /// a few minutes for a cold boot.
-    pub const BOOT: Duration = Duration::from_secs(300);
+    /// `simctl bootstatus -b`: booting and waiting. A 2012 MacBook Pro took
+    /// just over 5 minutes for a first boot under load (two simulators and a
+    /// runtime install at once), so this is long; it only has to catch a
+    /// simulator that is stuck for good.
+    pub const BOOT: Duration = Duration::from_secs(900);
     /// `simctl install`.
     pub const INSTALL: Duration = Duration::from_secs(180);
     /// `simctl terminate`.
