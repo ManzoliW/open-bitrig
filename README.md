@@ -115,9 +115,37 @@ cargo run -p rig-cli -- status
 
 Open the desktop app (it starts `rigd` if needed), or start `rigd` and run `rig ui` to open the same UI
 in your browser, signed in (`rig ui --print` shows the address instead; it
-holds your token). Add a project by pasting the path of a git repository,
-start agents with **+ Agent**, and switch between their terminals in tabs.
-**Stop** ends an agent's process; closing a tab only detaches.
+holds your token).
+
+The window has a toolbar (project, source, scheme, device, Debug/Release,
+**Run**, **Build**, **Stop**), projects and their agents and builds on the
+left, agent terminals and builds in tabs in the middle with a drawer of
+issues and logs below, the running app's screen on the right, and this
+machine and the paired Macs in the status bar. A first-run card walks
+through pairing a Mac and adding a project.
+
+- **Projects:** add a git repository with the folder button (the desktop app
+  opens a folder picker; in a browser, paste its path).
+- **Agents:** **+ Agent** starts Claude Code, Codex or a shell in its own
+  worktree. Each agent's tab has **Terminal** and **Changes**: the diff of
+  everything it did since it started, with **Commit**, **Merge into
+  &lt;branch&gt;** (refused while either checkout has uncommitted changes; a
+  conflict is aborted and its files listed), **Open PR** (with `gh`) and
+  **Discard…**. **Stop** ends an agent's process; closing a tab only detaches.
+- **Needs you:** an agent that rings the terminal bell, sends a notification,
+  goes quiet after working, or exits gets a bell on its row and tab, a count
+  in the window title, and (once turned on) a desktop notification.
+- **Fix loop:** **Source** in the toolbar builds an agent's worktree instead
+  of the main checkout, and **Fix with agent** on a failed build sends its
+  errors to the agent's terminal (or starts Claude Code with them).
+- **Build output:** issues grouped by file (click to open the line in VS
+  Code), the build log and the app's own log, with search; Ctrl+J shows or
+  hides the drawer, and it opens by itself when a build fails.
+- **Preview:** the newest run's simulator, live, in a device frame, with
+  zoom, **Save** and **Copy**.
+- **Keys:** Ctrl+K opens the command palette (everything above, plus theme,
+  notifications, open at login and updates), Ctrl+R runs, Ctrl+B builds,
+  Ctrl+. stops (Cmd on a Mac).
 
 Projects can also be managed from the CLI:
 
@@ -171,9 +199,9 @@ like the project), the configuration is Debug, and the destination is any iOS
 simulator if the iOS platform is installed in Xcode, else the Mac (`-d ios`
 and `-d macos` are short for those).
 
-In the app, **Build** under a project starts the same thing; each build opens
-in a tab with its diagnostics (click one to copy `path:line:col`) above the
-log. Builds started from the CLI or by agents show up in the list too.
+In the app, **Build** (Ctrl+B) starts the same thing; each build opens in a
+tab with its log, and its issues fill the drawer below. Builds started from
+the CLI or by agents show up in the list too.
 
 ## Running on a simulator
 
@@ -196,9 +224,8 @@ the iOS platform: Xcode › Settings › Components, or
 
 For Android, `examples/HelloRigAndroid` is the matching sample app (see its README).
 
-In the app, **Run on a simulator** under a project shows the simulator's
-screen live (a few frames a second, when it changes) beside the log, with
-**Save PNG**.
+In the app, **Run** (Ctrl+R) does the same, and the preview pane shows the
+simulator's screen live (a few frames a second, when it changes).
 
 On Macs too old for current macOS (such as a 2012 MacBook Pro running it
 through a patcher), the iOS 26 simulator can run apps but draws
@@ -222,8 +249,10 @@ rig agent stop 1                                   # the worktree is kept
 
 Worktrees go in `~/.rig/worktrees/<repo>-<hash>/<branch>`. A new branch starts
 from `HEAD` (or `--base <commit>`); an existing branch is checked out. When an
-agent's work is done, merge its branch as usual and remove the worktree with
-`git worktree remove <path>`. Stopping `rigd` stops every agent.
+agent's work is done, commit and merge it from its **Changes** view in the
+app (or **Discard…** it, which removes the worktree and branch), or by hand:
+merge its branch as usual and `git worktree remove <path>`. Stopping `rigd`
+stops every agent.
 
 Agents get `rigd`'s environment minus the markers of whatever tool `rigd` was
 started in (Claude Code, Orca, VS Code, the terminal itself), so start `rigd`
@@ -293,7 +322,7 @@ level = "info"       # RUST_LOG overrides this
 | `crates/rig-mcp` | MCP stdio server for coding agents |
 | `crates/rigd` | The daemon binary |
 | `crates/rig-cli` | The `rig` binary |
-| `app/src` | The web UI (React + xterm.js), shared by the desktop app and browsers |
+| `app/src` | The web UI (React + xterm.js), shared by the desktop app and browsers: `shell/` lays out the window and holds shared state, `features/` has one folder per area (toolbar, sidebar, agents, build, drawer, preview, statusbar, palette, onboarding, fix, desktop) |
 | `app/src/proto` | Generated TypeScript protocol types and method map (do not edit) |
 | `app/src-tauri` | The desktop app's Tauri shell (its own Cargo workspace) |
 | `app/e2e` | Browser end-to-end tests against a real `rigd` |
