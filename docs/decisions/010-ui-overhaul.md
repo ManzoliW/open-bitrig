@@ -54,3 +54,42 @@ and `e2e/agents.spec.ts` are shared and edited minimally.
 | C Build output | `features/build`, `features/drawer` | Issues list, build and app log drawer, progress in the tab |
 | D Onboarding | `features/sidebar`, `features/onboarding`, `features/statusbar`, `src-tauri` | folder picker, first-run steps, pairing from the UI, node details |
 | E Agents | `features/agents`, `crates/*` (one new method) | new-agent dialog, status badges, worktree diff review |
+
+## Agent diff
+
+Stream E, for reviewing what an agent did (Orca's "changes" view).
+
+- **`agent.diff { id } → { base, files: [{ path, old_path?, status, additions,
+  deletions, binary }], patch, truncated }`.** `status` is `added`,
+  `modified`, `deleted` or `renamed`. Paths are git's (`/` separators, not
+  quoted: `core.quotePath=false`).
+- **Compared against the commit the worktree was at when the session
+  started**, recorded by `rigd` at `agent.spawn` (`git rev-parse HEAD`). Not
+  the repository's current `HEAD` (it moves while agents work) and not a
+  merge-base (wrong for a resumed branch, which already has earlier work).
+  `AgentInfo` also gained `started_ms` for "started 5m ago" in the UI.
+- **Everything the agent left, without touching its index:** `rigd` copies the
+  worktree's index to a scratch file, runs `git add -A` into it
+  (`GIT_INDEX_FILE`), and diffs that against the base with `-M`. One `git diff`
+  thus covers commits, staged and unstaged edits, deletions, renames and
+  untracked files (ignored files stay out). Copying the index keeps the stat
+  cache, so this is fast on big trees; the agent's own `git status` and
+  staging are unchanged. The objects `git add` writes are loose and get
+  garbage-collected like any other.
+- **The patch is capped at 2 MiB** (`AGENT_DIFF_MAX_PATCH`), cut at a line
+  boundary, with `truncated: true`; the file list and counts are always
+  complete. The UI draws one file at a time and the first 2000 lines of it,
+  with "Show all", so a huge diff never blocks the page.
+- **No new crates:** the user's `git`, as for worktrees. No diff library in the
+  UI either: a ~100-line splitter and line classifier
+  (`features/agents/diff.ts`).
+- **UI:** each agent tab has a Terminal | Changes switch; the terminal stays
+  mounted (and attached) while Changes shows. Changes reloads each time it is
+  shown and on Refresh; no polling.
+- **New-agent dialog** (native `<dialog>`, so focus trapping and Esc come
+  free): presets Claude Code (`claude`), Codex (`codex`) and Shell (`cmd` on
+  Windows; elsewhere `sh -c 'exec "${SHELL:-sh}" -l'`, the user's login
+  shell, since the browser cannot read `$SHELL`). Arguments are split like a
+  shell would for words and quotes.
+- **Terminal colours** come from the design tokens (`--bg`, `--text`,
+  `--accent`, …) and follow theme changes, so light mode has a light terminal.

@@ -384,6 +384,7 @@ mod tests {
             worktree: format!("/wt/{branch}"),
             repo: "/src/app".into(),
             status,
+            started_ms: None,
         };
         let table = format_table(&[
             agent("1", AgentStatus::Running, "rig/claude-1"),

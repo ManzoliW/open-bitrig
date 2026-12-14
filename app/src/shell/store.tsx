@@ -7,6 +7,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
 import type { AgentInfo } from "../proto/AgentInfo";
+import type { AgentSpawnParams } from "../proto/AgentSpawnParams";
 import type { NodeInfo } from "../proto/NodeInfo";
 import type { NodeListResult } from "../proto/NodeListResult";
 import type { Project } from "../proto/Project";
@@ -56,6 +57,10 @@ export type Workspace = {
   build: (path: string, options: BuildChoice) => Promise<boolean>;
   run: (path: string, options: BuildChoice) => Promise<boolean>;
   cancelJob: (id: string) => Promise<void>;
+
+  // --- agents (stream E) ---
+  /** Starts an agent with exact arguments and opens its tab; null on error. */
+  spawnAgent: (params: AgentSpawnParams) => Promise<AgentInfo | null>;
 };
 
 const Context = createContext<Workspace | null>(null);
@@ -215,6 +220,22 @@ export function WorkspaceProvider({ client, children }: { client: RigClient; chi
         await client.call("run.stop", { job_id: id });
       } catch (e) {
         report(e);
+      }
+    },
+
+    // --- agents (stream E) ---
+    spawnAgent: async (params) => {
+      try {
+        const agent = await client.call("agent.spawn", params);
+        setError(null);
+        // Show it now; the full refresh follows without holding the tab back.
+        setAgents((list) => (list.some((a) => a.id === agent.id) ? list : [...list, agent]));
+        openTab(agent.id);
+        void refresh();
+        return agent;
+      } catch (e) {
+        report(e);
+        return null;
       }
     },
   };

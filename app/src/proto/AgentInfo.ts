@@ -20,4 +20,8 @@ worktree: string,
 /**
  * The repository the worktree belongs to.
  */
-repo: string, status: AgentStatus, };
+repo: string, status: AgentStatus, 
+/**
+ * When the session started, in milliseconds since the Unix epoch.
+ */
+started_ms?: number, };

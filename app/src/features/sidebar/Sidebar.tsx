@@ -8,6 +8,7 @@ import { sortedJobs } from "../../lib/jobs";
 import { joinPath } from "../../lib/targets";
 import { BUILD_TAB, useWorkspace } from "../../shell/store";
 import { AgentList } from "../agents/AgentList";
+import { NewAgentButton } from "../agents/NewAgentDialog";
 import { BuildForm } from "../build/BuildForm";
 import { BuildList } from "../build/BuildList";
 
@@ -69,33 +70,13 @@ function AddProject({ onOpen }: { onOpen: (path: string) => Promise<void> }) {
 
 function ProjectSection({ project, agents }: { project: Project; agents: AgentInfo[] }) {
   const ws = useWorkspace();
-  const [form, setForm] = useState(false);
   const [buildForm, setBuildForm] = useState(false);
-  const [cmd, setCmd] = useState("claude");
-  const [branch, setBranch] = useState("");
-  const [args, setArgs] = useState("");
-  const [busy, setBusy] = useState(false);
-
-  const submit = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!cmd.trim()) return;
-    setBusy(true);
-    const ok = await ws.spawn(project.path, cmd.trim(), branch, args);
-    setBusy(false);
-    if (ok) {
-      setForm(false);
-      setBranch("");
-      setArgs("");
-    }
-  };
 
   return (
     <section className="project">
       <div className="project-head" title={project.path}>
         <span className="project-name">{project.name}</span>
-        <button className="link" onClick={() => setForm((f) => !f)}>
-          {form ? "Cancel" : "+ Agent"}
-        </button>
+        <NewAgentButton repo={project.path} />
         <button className="link" onClick={() => setBuildForm((f) => !f)}>
           {buildForm ? "Cancel" : "Build"}
         </button>
@@ -107,35 +88,6 @@ function ProjectSection({ project, agents }: { project: Project; agents: AgentIn
           ×
         </button>
       </div>
-      {form && (
-        <form className="spawn" onSubmit={(e) => void submit(e)}>
-          <label>
-            Command
-            <input value={cmd} onChange={(e) => setCmd(e.target.value)} spellCheck={false} />
-          </label>
-          <label>
-            Arguments
-            <input
-              value={args}
-              placeholder="optional"
-              onChange={(e) => setArgs(e.target.value)}
-              spellCheck={false}
-            />
-          </label>
-          <label>
-            Branch
-            <input
-              value={branch}
-              placeholder={`rig/${cmd || "cmd"}-N`}
-              onChange={(e) => setBranch(e.target.value)}
-              spellCheck={false}
-            />
-          </label>
-          <button type="submit" disabled={busy}>
-            {busy ? "Starting…" : "Start agent"}
-          </button>
-        </form>
-      )}
       {buildForm && (
         <BuildForm
           targets={ws.targets}
