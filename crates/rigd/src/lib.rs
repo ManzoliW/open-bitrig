@@ -31,13 +31,14 @@ use rig_proto::methods::{
     AgentAttach, AgentAttachResult, AgentCommit, AgentCommitParams, AgentDetach, AgentDiff,
     AgentDiscard, AgentDiscardParams, AgentExit, AgentExitParams, AgentIdParams, AgentInput,
     AgentInputParams, AgentKill, AgentList, AgentMerge, AgentOutput, AgentOutputParams, AgentPr,
-    AgentPrParams, AgentResize, AgentResizeParams, AgentShipInfo, AgentSpawn, AgentSpawnParams,
-    Auth, AuthParams, AuthResult, BuildCancel, BuildStart, BuildStartParams, JobGet, JobIdParams,
-    JobList, Method, NodeAdd, NodeAddParams, NodeInfo, NodeInfoMethod, NodeList, NodeListResult,
-    NodeNameParams, NodeParams, NodeRemove, NotificationMethod, PairClaim, PairClaimParams,
-    PairStart, Project, ProjectClose, ProjectList, ProjectOpen, ProjectPathParams, ProjectSchemes,
-    ProjectSchemesParams, RunStart, RunStartParams, RunStop, SimBoot, SimList, SimParams,
-    SimScreenshot, SimStreamStart, SimStreamStop, SimctlBoot, SimctlList, SimctlRun,
+    AgentPrParams, AgentResize, AgentResizeParams, AgentSeen, AgentShipInfo, AgentSpawn,
+    AgentSpawnParams, Auth, AuthParams, AuthResult, BuildCancel, BuildStart, BuildStartParams,
+    JobGet, JobIdParams, JobList, Method, NodeAdd, NodeAddParams, NodeChanged, NodeInfo,
+    NodeInfoMethod, NodeList, NodeListResult, NodeNameParams, NodeParams, NodeRemove,
+    NotificationMethod, PairClaim, PairClaimParams, PairStart, Project, ProjectChanged,
+    ProjectChangedParams, ProjectClose, ProjectList, ProjectOpen, ProjectPathParams,
+    ProjectSchemes, ProjectSchemesParams, RunStart, RunStartParams, RunStop, SimBoot, SimList,
+    SimParams, SimScreenshot, SimStreamStart, SimStreamStop, SimctlBoot, SimctlList, SimctlRun,
     SimctlRunParams, SimctlScreenshot, SimctlStreamParams, SimctlStreamStart, SimctlStreamStop,
     StreamParams, SyncBegin, SyncBeginResult, SyncCommit, SyncCommitParams, SyncCommitResult,
     SyncFilesParams, SyncManifest, SyncManifestResult, SyncRun, SyncRunParams, UdidParams,
@@ -52,9 +53,11 @@ use tokio::task::JoinHandle;
 
 pub mod agents;
 pub mod android;
+pub mod attention;
 pub mod build;
 pub mod discovery;
 pub mod env;
+pub mod events;
 pub mod jobs;
 pub mod node_server;
 pub mod nodes;
@@ -64,6 +67,7 @@ pub mod ui;
 
 use agents::Agents;
 use discovery::Discovery;
+use events::Events;
 use jobs::Jobs;
 use node_server::NodeListener;
 use nodes::Nodes;
@@ -80,6 +84,8 @@ pub struct ServerState {
     started: Instant,
     name: String,
     agents: Agents,
+    /// `agent.*`, `project.changed` and `node.changed` for local clients.
+    events: Events,
     home: PathBuf,
     projects: tokio::sync::Mutex<ProjectStore>,
     ui_dir: Option<PathBuf>,
@@ -119,10 +125,12 @@ impl ServerState {
     pub fn new(tokens: TokenStore, home: PathBuf) -> Result<Self, StateError> {
         let host = gethostname::gethostname().to_string_lossy().into_owned();
         let name = host.trim_end_matches(".local").to_owned();
+        let events = Events::default();
         Ok(Self {
             tokens: RwLock::new(tokens),
             started: Instant::now(),
-            agents: Agents::new(home.join("worktrees")),
+            agents: Agents::new(home.join("worktrees"), events.clone()),
+            events,
             projects: tokio::sync::Mutex::new(ProjectStore::load(&home)?),
             node_config: NodeConfig::default(),
             identity: OnceLock::new(),
@@ -186,6 +194,7 @@ impl ServerState {
     /// Starts background work: links to paired nodes, and the node listener
     /// if a machine is paired with this one.
     pub async fn start(self: &Arc<Self>) -> Result<(), RpcError> {
+        push_node_changes(self);
         self.nodes.start_links();
         if node_server::has_peers(self) {
             node_server::ensure_listening(self).await?;
@@ -336,8 +345,8 @@ struct Connection {
     next_stream: u32,
     /// Builds this peer started here, by job id; dropping one cancels it.
     builds: HashMap<String, tokio::sync::oneshot::Sender<()>>,
-    /// Forwards `job.*` notifications to a local client.
-    job_events: Option<JoinHandle<()>>,
+    /// Forward `job.*` and workspace notifications to a local client.
+    forwards: Vec<JoinHandle<()>>,
     /// Binary frames to send. Bounded: a stream waits, or drops a frame,
     /// rather than queue images a slow client cannot take.
     frames: mpsc::Sender<Vec<u8>>,
@@ -358,7 +367,7 @@ impl Drop for Connection {
         for (_, task) in self.attached.drain() {
             task.abort();
         }
-        if let Some(task) = self.job_events.take() {
+        for task in self.forwards.drain(..) {
             task.abort();
         }
         for (_, task) in self.streams.drain() {
@@ -422,12 +431,17 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<ServerState>, origin: O
         uploads: HashMap::new(),
         next_stream: 1,
         builds: HashMap::new(),
-        job_events: None,
+        forwards: Vec::new(),
         frames,
         streams: HashMap::new(),
     };
     if origin == Origin::Local {
-        conn.job_events = Some(forward_job_events(&state, conn.out.clone()));
+        // Every authenticated local client hears about every job and every
+        // change to the agent, project and node lists; nodes do not.
+        conn.forwards = vec![
+            forward(state.jobs.subscribe(), conn.out.clone(), "job"),
+            forward(state.events.subscribe(), conn.out.clone(), "workspace"),
+        ];
     }
 
     while let Some(Ok(message)) = stream.next().await {
@@ -585,19 +599,16 @@ async fn dispatch(state: &Arc<ServerState>, conn: &mut Connection, request: Requ
             let data = BASE64
                 .decode(&p.data)
                 .map_err(|e| RpcError::invalid_params(format!("data is not base64: {e}")))?;
-            let (_, session) = state.agents.get(&p.id)?;
-            session
-                .write(&data)
-                .map_err(|e| RpcError::failed(e.to_string()))?;
+            state.agents.input(&p.id, &data)?;
             to_value(())
         }),
         AgentResize::NAME => parse_params::<AgentResizeParams>(&request).and_then(|p| {
-            let (_, session) = state.agents.get(&p.id)?;
-            session
-                .resize(p.cols, p.rows)
-                .map_err(|e| RpcError::failed(e.to_string()))?;
+            state.agents.resize(&p.id, p.cols, p.rows)?;
             to_value(())
         }),
+        AgentSeen::NAME => parse_params::<AgentIdParams>(&request)
+            .and_then(|p| state.agents.seen(&p.id))
+            .and_then(to_value),
         AgentKill::NAME => parse_params::<AgentIdParams>(&request).and_then(|p| {
             let (_, session) = state.agents.get(&p.id)?;
             session
@@ -908,6 +919,9 @@ async fn open_project(state: &ServerState, path: &str) -> Result<Project, RpcErr
             .save(&state.home)
             .map_err(|e| RpcError::failed(error_chain(&e)))?;
         tracing::info!(path = project.path, "opened project");
+        state.events.push::<ProjectChanged>(ProjectChangedParams {
+            projects: projects.list(),
+        });
     }
     Ok(project)
 }
@@ -923,9 +937,39 @@ async fn close_project(state: &ServerState, path: &str) -> Result<(), RpcError> 
     if !projects.remove(&root) && !projects.remove(Path::new(path)) {
         return Err(RpcError::not_found(format!("no open project at {path}")));
     }
+    // The list changed even if saving it fails.
+    state.events.push::<ProjectChanged>(ProjectChangedParams {
+        projects: projects.list(),
+    });
     projects
         .save(&state.home)
         .map_err(|e| RpcError::failed(error_chain(&e)))
+}
+
+/// Pushes `node.changed` whenever what `node.list` returns changes: pairing,
+/// removal, a link going up or down, discovery. Links retry with backoff and
+/// report the same state again, so only real changes are sent.
+fn push_node_changes(state: &Arc<ServerState>) {
+    let nodes = state.nodes.changes();
+    let found = state.discovery.changes();
+    let weak = Arc::downgrade(state);
+    let mut last = node_list(state);
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                () = nodes.notified() => {}
+                () = found.notified() => {}
+            }
+            let Some(state) = weak.upgrade() else {
+                return;
+            };
+            let now = node_list(&state);
+            if now != last {
+                state.events.push::<NodeChanged>(now.clone());
+                last = now;
+            }
+        }
+    });
 }
 
 fn error_chain(error: &dyn std::error::Error) -> String {
@@ -997,9 +1041,12 @@ fn attach(
     })
 }
 
-/// Sends every `job.*` notification to a local client.
-fn forward_job_events(state: &ServerState, out: mpsc::UnboundedSender<String>) -> JoinHandle<()> {
-    let mut events = state.jobs.subscribe();
+/// Sends every notification `events` carries to a client.
+fn forward(
+    mut events: broadcast::Receiver<Arc<str>>,
+    out: mpsc::UnboundedSender<String>,
+    what: &'static str,
+) -> JoinHandle<()> {
     tokio::spawn(async move {
         loop {
             match events.recv().await {
@@ -1009,7 +1056,7 @@ fn forward_job_events(state: &ServerState, out: mpsc::UnboundedSender<String>) -
                     }
                 }
                 Err(broadcast::error::RecvError::Lagged(n)) => {
-                    tracing::warn!("a client fell behind; dropped {n} job notifications");
+                    tracing::warn!("a client fell behind; dropped {n} {what} notifications");
                 }
                 Err(broadcast::error::RecvError::Closed) => return,
             }

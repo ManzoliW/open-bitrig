@@ -31,6 +31,30 @@ svg.dot.agent-status.failed {
   }
 }
 
+/* Attention: the agent needs the user (rigd's `attention`). A bell beside
+   the row or tab label, separate from the status icon. */
+.attention-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin-left: var(--space-1);
+  border-radius: 50%;
+  color: var(--bg);
+  background: var(--yellow);
+}
+.attention-badge.done {
+  background: var(--green);
+}
+.attention-badge.failed {
+  background: var(--red);
+}
+.agent.attention .agent-branch {
+  font-weight: 600;
+}
+
 /* Sidebar rows */
 /* One line: status icon, branch, then "claude · 5m" on the right. */
 .agent {

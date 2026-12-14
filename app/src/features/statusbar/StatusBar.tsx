@@ -11,13 +11,14 @@ import type { NodeInfo } from "../../proto/NodeInfo";
 import type { PairedNode } from "../../proto/PairedNode";
 import { PairDialog } from "../onboarding/PairDialog";
 import { linkText } from "./nodes";
+import { Agents, NotificationOffer } from "./Attention";
 import "./statusbar.css";
 
 /** Which item's details are open. */
 type Open = { kind: "self" } | { kind: "paired"; name: string } | { kind: "found"; name: string };
 
 export function StatusBar() {
-  const { node, nodes, openPairing } = useWorkspace();
+  const { node, nodeStartedAt, nodes, openPairing } = useWorkspace();
   const [open, setOpen] = useState<Open | null>(null);
   const [anchor, setAnchor] = useState<DOMRect | null>(null);
   const unpaired = nodes?.discovered.filter((d) => !d.paired) ?? [];
@@ -80,12 +81,18 @@ export function StatusBar() {
         </button>
       ))}
       <span className="spacer" />
+      <Agents />
+      <NotificationOffer />
       {node && <span className="status-item muted">rigd {node.version}</span>}
 
       {open && anchor && (
         <Popover anchor={anchor} onClose={close}>
           {open.kind === "self" && node && (
-            <SelfDetails node={node} onPair={nodes?.paired.length ? undefined : () => pair()} />
+            <SelfDetails
+              node={node}
+              startedAt={nodeStartedAt}
+              onPair={nodes?.paired.length ? undefined : () => pair()}
+            />
           )}
           {paired && <PairedDetails node={paired} onDone={close} />}
           {found && <FoundDetails node={found} onPair={() => pair(found.host)} />}
@@ -155,7 +162,16 @@ function targetsText(info: NodeInfo): string {
   return info.targets.length ? info.targets.map(targetName).join(", ") : "none";
 }
 
-function SelfDetails({ node, onPair }: { node: NodeInfo; onPair?: () => void }) {
+function SelfDetails({
+  node,
+  startedAt,
+  onPair,
+}: {
+  node: NodeInfo;
+  /** From one `node.info`: the uptime is counted here, not polled. */
+  startedAt: number | null;
+  onPair?: () => void;
+}) {
   return (
     <>
       <header className="node-pop-head">
@@ -168,7 +184,7 @@ function SelfDetails({ node, onPair }: { node: NodeInfo; onPair?: () => void }) 
           ["System", `${node.os}/${node.arch}`],
           ["rigd", `${node.version} · protocol ${node.protocol_version}`],
           ["Runs", targetsText(node)],
-          ["Up", formatUptime(node.uptime_ms)],
+          ["Up", formatUptime(startedAt === null ? node.uptime_ms : Date.now() - startedAt)],
         ]}
       />
       {onPair && node.os !== "macos" && (

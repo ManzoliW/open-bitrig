@@ -24,6 +24,21 @@
 .status-link {
   color: var(--accent);
 }
+.status-btn.attention-count {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--yellow);
+}
+.notify-offer {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+.notify-offer .status-btn {
+  display: inline-flex;
+  align-items: center;
+}
 .dot.link-connected {
   background: var(--green);
 }

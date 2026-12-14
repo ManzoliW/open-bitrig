@@ -3,7 +3,7 @@
 
 import { useMemo } from "react";
 import { AgentView } from "../features/agents/AgentView";
-import { StatusDot } from "../features/agents/AgentList";
+import { AttentionBadge, StatusDot } from "../features/agents/AgentList";
 import { BuildView } from "../features/build/BuildView";
 import { JobDot } from "../features/build/BuildList";
 import { BUILD_TAB, useWorkspace } from "./store";
@@ -38,6 +38,7 @@ export function Tabs() {
                 <button className="tab-label" onClick={() => ws.setActive(id)}>
                   <StatusDot agent={agent} />
                   {agent ? `${agent.cmd} · ${agent.branch}` : `agent ${id}`}
+                  <AttentionBadge agent={agent} />
                 </button>
                 {agent?.status.state === "running" && (
                   <button

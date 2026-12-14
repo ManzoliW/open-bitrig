@@ -24,6 +24,7 @@ import { sortedJobs, type JobState } from "../../lib/jobs";
 import { joinPath, targetName } from "../../lib/targets";
 import { BUILD_TAB, useWorkspace } from "../../shell/store";
 import { Palette, type Command } from "../palette/Palette";
+import { notificationsCommand } from "../palette/notifications";
 import { addProject } from "../sidebar/folders";
 import {
   chooseSource,
@@ -199,6 +200,7 @@ export function Toolbar() {
       icon: theme === "dark" ? <Sun size={14} /> : <Moon size={14} />,
       run: flipTheme,
     });
+    list.push(notificationsCommand());
     return list;
   };
 

@@ -35,6 +35,8 @@ fn main() {
     tauri::Builder::default()
         // "Add project" opens the system's folder picker.
         .plugin(tauri_plugin_dialog::init())
+        // Desktop notifications when an agent needs the user.
+        .plugin(tauri_plugin_notification::init())
         .invoke_handler(tauri::generate_handler![connection])
         .run(tauri::generate_context!())
         .expect("the rig window failed to start");

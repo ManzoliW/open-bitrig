@@ -118,6 +118,39 @@ pub struct AgentInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(type = "number", optional)]
     pub started_ms: Option<u64>,
+    /// Whether the agent needs the user. Cleared by `agent.input` and
+    /// `agent.seen`. See docs/decisions/010-ui-overhaul.md » Agent attention
+    /// and push.
+    #[serde(default)]
+    pub attention: AgentAttention,
+    /// The text of the notification the agent sent (OSC 9, OSC 777 or
+    /// OSC 99), when that is what asked for attention.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub attention_message: Option<String>,
+    /// When the agent last wrote to its terminal, in milliseconds since the
+    /// Unix epoch. Up to date in `agent.list`; `agent.changed` is not sent
+    /// for output alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(type = "number", optional)]
+    pub last_output_ms: Option<u64>,
+}
+
+/// Whether an agent needs the user, as `rigd` sees it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum AgentAttention {
+    /// Nothing to look at.
+    #[default]
+    None,
+    /// Running and waiting for the user: it rang the bell, sent a terminal
+    /// notification, or went quiet after a burst of output.
+    Waiting,
+    /// The process exited with code 0.
+    Done,
+    /// The process exited with another code (not when it was killed).
+    Failed,
 }
 
 /// `agent.spawn`: create a worktree and start a command in it.
@@ -459,6 +492,58 @@ impl NotificationMethod for AgentExit {
 pub struct AgentExitParams {
     pub id: String,
     pub code: Option<i32>,
+}
+
+/// `agent.seen`: the user has looked at the agent; clears its attention.
+pub struct AgentSeen;
+
+impl Method for AgentSeen {
+    const NAME: &'static str = "agent.seen";
+    type Params = AgentIdParams;
+    type Result = ();
+}
+
+// Workspace notifications. Every authenticated local client receives them,
+// unasked, like `job.*`: a client fetches the lists once, then applies these.
+
+/// `agent.changed` (pushed): a session started, or its status or attention
+/// changed. Carries the whole, current [`AgentInfo`].
+pub struct AgentChanged;
+
+impl NotificationMethod for AgentChanged {
+    const NAME: &'static str = "agent.changed";
+    type Params = AgentInfo;
+}
+
+/// `agent.removed` (pushed): a session left `agent.list` (`agent.discard`).
+pub struct AgentRemoved;
+
+impl NotificationMethod for AgentRemoved {
+    const NAME: &'static str = "agent.removed";
+    type Params = AgentIdParams;
+}
+
+/// `project.changed` (pushed): the project list after an open or a close.
+pub struct ProjectChanged;
+
+impl NotificationMethod for ProjectChanged {
+    const NAME: &'static str = "project.changed";
+    type Params = ProjectChangedParams;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ProjectChangedParams {
+    pub projects: Vec<Project>,
+}
+
+/// `node.changed` (pushed): what `node.list` returns, after a node was
+/// paired or removed, a link went up or down, or discovery saw a change.
+pub struct NodeChanged;
+
+impl NotificationMethod for NodeChanged {
+    const NAME: &'static str = "node.changed";
+    type Params = NodeListResult;
 }
 
 // -------------------------------------------------------------- projects

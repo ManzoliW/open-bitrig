@@ -17,12 +17,21 @@ import { availableTargets } from "../lib/targets";
 import { toBase64, utf8 } from "../lib/bytes"; // fix loop (stream A)
 import { pasteAndSubmit } from "../features/fix/fix"; // fix loop (stream A)
 import { useShipActions, type ShipActions } from "../features/agents/ship"; // ship (stream B)
+import { useAttention } from "../features/agents/useAttention"; // attention (stream C)
+import { addAgent, removeAgent, upsertAgent } from "./lists"; // push (stream D)
 
 /** Tabs show agents by id and builds as `build:<job id>`. */
 export const BUILD_TAB = "build:";
 
-/** The agent list has no change notifications yet; poll it. */
-const REFRESH_MS = 2000;
+/**
+ * rigd pushes every change to the shared lists (`agent.changed`,
+ * `agent.removed`, `project.changed`, `node.changed`), so they are fetched
+ * once and then kept up to date from those. This slow refresh is only a
+ * safety net: for notifications a client that fell far behind lost, and
+ * for the rare `node.info` change (its run targets).
+ */
+const SAFETY_REFRESH_MS = 30_000;
+
 
 export type BuildChoice = {
   scheme: string;
@@ -35,6 +44,8 @@ export type BuildChoice = {
 export type Workspace = {
   client: RigClient;
   node: NodeInfo | null;
+  /** When this machine's rigd started (ms since the epoch), from `node.info`. */
+  nodeStartedAt: number | null;
   nodes: NodeListResult | null;
   projects: Project[];
   agents: AgentInfo[];
@@ -44,7 +55,10 @@ export type Workspace = {
   tabs: string[];
   active: string | null;
   error: string | null;
+  /** Agents that need the user (`attention` not `none`). */
+  attentionCount: number;
 
+  /** Fetches every shared list again; rarely needed, rigd pushes changes. */
   refresh: () => Promise<void>;
   report: (e: unknown) => void;
   clearError: () => void;
@@ -94,6 +108,8 @@ export function useWorkspace(): Workspace {
 
 export function WorkspaceProvider({ client, children }: { client: RigClient; children: ReactNode }) {
   const [node, setNode] = useState<NodeInfo | null>(null);
+  const [nodeStartedAt, setNodeStartedAt] = useState<number | null>(null);
+  const [loaded, setLoaded] = useState(false);
   const [nodes, setNodes] = useState<NodeListResult | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
   const [agents, setAgents] = useState<AgentInfo[]>([]);
@@ -114,17 +130,30 @@ export function WorkspaceProvider({ client, children }: { client: RigClient; chi
       setProjects(p);
       setAgents(a);
       setNode(n);
+      setNodeStartedAt(Date.now() - n.uptime_ms);
       setNodes(l);
+      setLoaded(true);
     } catch {
       // A closed socket switches the whole app to "offline".
     }
   }, [client]);
 
+  // Listen first, then fetch: every notification carries whole, current
+  // state, so one that crosses the fetch's reply is applied either way.
   useEffect(() => {
+    const offs = [
+      client.on("agent.changed", (agent) => setAgents((list) => upsertAgent(list, agent))),
+      client.on("agent.removed", ({ id }) => setAgents((list) => removeAgent(list, id))),
+      client.on("project.changed", ({ projects }) => setProjects(projects)),
+      client.on("node.changed", (list) => setNodes(list)),
+    ];
     void refresh();
-    const timer = setInterval(() => void refresh(), REFRESH_MS);
-    return () => clearInterval(timer);
-  }, [refresh]);
+    const timer = setInterval(() => void refresh(), SAFETY_REFRESH_MS);
+    return () => {
+      clearInterval(timer);
+      offs.forEach((off) => off());
+    };
+  }, [client, refresh]);
 
   const report = useCallback(
     (e: unknown) => setError(e instanceof Error ? e.message : String(e)),
@@ -145,10 +174,14 @@ export function WorkspaceProvider({ client, children }: { client: RigClient; chi
 
   const targets = useMemo(() => availableTargets(node, nodes), [node, nodes]);
   const ship = useShipActions(client, refresh, closeTab); // ship (stream B)
+  // attention (stream C): title count, desktop notifications, agent.seen.
+  const visibleAgent = active && !active.startsWith(BUILD_TAB) ? active : null;
+  const attentionCount = useAttention({ client, agents, loaded, visibleAgent, openTab });
 
   const ws: Workspace = {
     client,
     node,
+    nodeStartedAt,
     nodes,
     projects,
     agents,
@@ -157,6 +190,7 @@ export function WorkspaceProvider({ client, children }: { client: RigClient; chi
     tabs,
     active,
     error,
+    attentionCount,
     refresh,
     report,
     clearError: () => setError(null),
@@ -166,9 +200,10 @@ export function WorkspaceProvider({ client, children }: { client: RigClient; chi
     loadJob: load,
     openProject: async (path) => {
       try {
-        await client.call("project.open", { path });
+        const project = await client.call("project.open", { path });
         setError(null);
-        await refresh();
+        // project.changed follows; show it now all the same.
+        setProjects((list) => (list.some((p) => p.path === project.path) ? list : [...list, project]));
       } catch (e) {
         report(e);
       }
@@ -176,7 +211,7 @@ export function WorkspaceProvider({ client, children }: { client: RigClient; chi
     closeProject: async (path) => {
       try {
         await client.call("project.close", { path });
-        await refresh();
+        setProjects((list) => list.filter((p) => p.path !== path));
       } catch (e) {
         report(e);
       }
@@ -190,7 +225,7 @@ export function WorkspaceProvider({ client, children }: { client: RigClient; chi
           branch: branch.trim() || undefined,
         });
         setError(null);
-        await refresh();
+        setAgents((list) => addAgent(list, agent));
         openTab(agent.id);
         return true;
       } catch (e) {
@@ -200,8 +235,8 @@ export function WorkspaceProvider({ client, children }: { client: RigClient; chi
     },
     stopAgent: async (id) => {
       try {
+        // agent.changed reports the exit.
         await client.call("agent.kill", { id });
-        await refresh();
       } catch (e) {
         report(e);
       }
@@ -251,10 +286,9 @@ export function WorkspaceProvider({ client, children }: { client: RigClient; chi
       try {
         const agent = await client.call("agent.spawn", params);
         setError(null);
-        // Show it now; the full refresh follows without holding the tab back.
-        setAgents((list) => (list.some((a) => a.id === agent.id) ? list : [...list, agent]));
+        // agent.changed brings it too; show it now without waiting.
+        setAgents((list) => addAgent(list, agent));
         openTab(agent.id);
-        void refresh();
         return agent;
       } catch (e) {
         report(e);

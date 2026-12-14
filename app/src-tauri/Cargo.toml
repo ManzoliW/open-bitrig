@@ -21,6 +21,7 @@ rig-core = { path = "../../crates/rig-core" }
 serde = { version = "1", features = ["derive"] }
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "=2.9.0"
+tauri-plugin-notification = "=2.8.1"
 
 [profile.release]
 lto = "thin"

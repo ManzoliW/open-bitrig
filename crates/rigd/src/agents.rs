@@ -1,18 +1,91 @@
-//! The agent sessions this `rigd` runs.
+//! The agent sessions this `rigd` runs, and when each needs the user.
+//!
+//! Every session has a watcher task reading its output: bells and
+//! notification sequences, and quiet after a burst (see [`crate::attention`]),
+//! set its `attention` to `waiting`; its exit sets `done` or `failed`. Each
+//! change, and every spawn, exit and discard, is pushed to local clients as
+//! `agent.changed` or `agent.removed`.
 
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
-use rig_agent::{Session, SpawnOptions, Status};
+use rig_agent::{Event, Session, SpawnOptions, Status};
 use rig_core::worktree;
 use rig_proto::methods::{
-    AGENT_DIFF_MAX_PATCH, AgentCommitResult, AgentDiffResult, AgentInfo, AgentMergeResult,
-    AgentPrResult, AgentShipInfoResult, AgentSpawnParams, AgentStatus,
+    AGENT_DIFF_MAX_PATCH, AgentAttention, AgentChanged, AgentCommitResult, AgentDiffResult,
+    AgentIdParams, AgentInfo, AgentMergeResult, AgentPrResult, AgentRemoved, AgentShipInfoResult,
+    AgentSpawnParams, AgentStatus,
 };
 use rig_proto::rpc::RpcError;
+use tokio::sync::broadcast;
+
+use crate::attention::{Activity, Scanner, Signal};
+use crate::events::Events;
 
 fn failed(e: worktree::WorktreeError) -> RpcError {
     RpcError::failed(e.to_string())
+}
+
+fn not_found(id: &str) -> RpcError {
+    RpcError::not_found(format!("no agent session `{id}`"))
+}
+
+fn now_ms() -> Option<u64> {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+/// One session and what `rigd` knows about it.
+struct Entry {
+    info: AgentInfo,
+    session: Session,
+    /// The commit the worktree was at when the session started: what
+    /// `agent.diff` compares against.
+    base: String,
+    activity: Activity,
+}
+
+impl Entry {
+    fn snapshot(&self) -> AgentInfo {
+        with_status(&self.info, &self.session)
+    }
+
+    /// Sets the attention; true if that changed anything.
+    fn set_attention(&mut self, attention: AgentAttention, message: Option<String>) -> bool {
+        if self.info.attention == attention && self.info.attention_message == message {
+            return false;
+        }
+        self.info.attention = attention;
+        self.info.attention_message = message;
+        true
+    }
+}
+
+/// What the watcher tasks and the request handlers share.
+struct Shared {
+    entries: Mutex<Vec<Entry>>,
+    events: Events,
+}
+
+impl Shared {
+    fn entries(&self) -> std::sync::MutexGuard<'_, Vec<Entry>> {
+        self.entries.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Runs `f` on session `id` and pushes `agent.changed` when it returns
+    /// true. `None` if there is no such session.
+    fn update<T>(&self, id: &str, f: impl FnOnce(&mut Entry) -> (T, bool)) -> Option<T> {
+        let mut entries = self.entries();
+        let entry = entries.iter_mut().find(|e| e.info.id == id)?;
+        let (value, changed) = f(entry);
+        if changed {
+            self.events.push::<AgentChanged>(entry.snapshot());
+        }
+        Some(value)
+    }
 }
 
 /// Every session started since `rigd` began, running or exited.
@@ -20,27 +93,22 @@ pub struct Agents {
     worktrees_root: PathBuf,
     /// Variables of rigd's own that agents do not get.
     remove_env: Vec<String>,
-    sessions: Mutex<Vec<(AgentInfo, Session)>>,
-    /// The commit each session's worktree was at when it started, by id:
-    /// what `agent.diff` compares against.
-    bases: Mutex<std::collections::HashMap<String, String>>,
+    shared: Arc<Shared>,
     next_id: Mutex<u32>,
 }
 
 impl Agents {
-    /// New worktrees go under `worktrees_root`.
-    pub fn new(worktrees_root: PathBuf) -> Self {
+    /// New worktrees go under `worktrees_root`; changes are pushed on `events`.
+    pub fn new(worktrees_root: PathBuf, events: Events) -> Self {
         Self {
             worktrees_root,
             remove_env: crate::env::agent_env_denylist(),
-            sessions: Mutex::new(Vec::new()),
-            bases: Mutex::new(Default::default()),
+            shared: Arc::new(Shared {
+                entries: Mutex::new(Vec::new()),
+                events,
+            }),
             next_id: Mutex::new(1),
         }
-    }
-
-    fn sessions(&self) -> std::sync::MutexGuard<'_, Vec<(AgentInfo, Session)>> {
-        self.sessions.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     /// Creates a worktree and starts the command in it.
@@ -103,10 +171,10 @@ impl Agents {
             worktree: tree.path.to_string_lossy().into_owned(),
             repo: tree.repo.to_string_lossy().into_owned(),
             status: AgentStatus::Running,
-            started_ms: std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .ok()
-                .map(|d| d.as_millis() as u64),
+            started_ms: now_ms(),
+            attention: AgentAttention::None,
+            attention_message: None,
+            last_output_ms: None,
         };
         tracing::info!(
             id = info.id,
@@ -114,24 +182,78 @@ impl Agents {
             branch = info.branch,
             "agent started"
         );
-        self.bases
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .insert(info.id.clone(), base);
-        self.sessions().push((info.clone(), session));
-        Ok(info)
+        let (scrollback, _, events) = session.attach();
+        let snapshot = {
+            let entry = Entry {
+                info,
+                session,
+                base,
+                activity: Activity::default(),
+            };
+            let snapshot = entry.snapshot();
+            self.shared.entries().push(entry);
+            snapshot
+        };
+        self.shared.events.push::<AgentChanged>(snapshot.clone());
+        tokio::spawn(watch(
+            Arc::clone(&self.shared),
+            snapshot.id.clone(),
+            scrollback,
+            events,
+        ));
+        Ok(snapshot)
+    }
+
+    /// Types `data` into session `id`. Clears a `waiting` attention: the
+    /// user is answering.
+    pub fn input(&self, id: &str, data: &[u8]) -> Result<(), RpcError> {
+        let (_, session) = self.get(id)?;
+        session
+            .write(data)
+            .map_err(|e| RpcError::failed(e.to_string()))?;
+        self.shared.update(id, |entry| {
+            entry.activity.user_action(Instant::now());
+            let waiting = entry.info.attention == AgentAttention::Waiting;
+            (
+                (),
+                waiting && entry.set_attention(AgentAttention::None, None),
+            )
+        });
+        Ok(())
+    }
+
+    /// Resizes session `id`'s terminal. The redraw that follows is not work.
+    pub fn resize(&self, id: &str, cols: u16, rows: u16) -> Result<(), RpcError> {
+        let (_, session) = self.get(id)?;
+        session
+            .resize(cols, rows)
+            .map_err(|e| RpcError::failed(e.to_string()))?;
+        self.shared.update(id, |entry| {
+            entry.activity.user_action(Instant::now());
+            ((), false)
+        });
+        Ok(())
+    }
+
+    /// The user has looked at session `id`: its attention clears.
+    pub fn seen(&self, id: &str) -> Result<(), RpcError> {
+        self.shared
+            .update(id, |entry| {
+                ((), entry.set_attention(AgentAttention::None, None))
+            })
+            .ok_or_else(|| not_found(id))
     }
 
     /// What session `id` changed in its worktree since it started.
     pub async fn diff(&self, id: &str) -> Result<AgentDiffResult, RpcError> {
         let (info, _) = self.get(id)?;
         let base = self
-            .bases
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .get(id)
-            .cloned()
-            .ok_or_else(|| RpcError::not_found(format!("no agent session `{id}`")))?;
+            .shared
+            .entries()
+            .iter()
+            .find(|e| e.info.id == id)
+            .map(|e| e.base.clone())
+            .ok_or_else(|| not_found(id))?;
         let dir = PathBuf::from(&info.worktree);
         if !dir.is_dir() {
             return Err(RpcError::failed(format!(
@@ -219,11 +341,10 @@ impl Agents {
         worktree::remove(info.repo.as_ref(), info.worktree.as_ref(), &info.branch)
             .await
             .map_err(failed)?;
-        self.sessions().retain(|(i, _)| i.id != id);
-        self.bases
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .remove(id);
+        self.shared.entries().retain(|e| e.info.id != id);
+        self.shared
+            .events
+            .push::<AgentRemoved>(AgentIdParams { id: id.to_owned() });
         tracing::info!(id, branch = info.branch, "agent discarded");
         Ok(())
     }
@@ -238,38 +359,124 @@ impl Agents {
     }
 
     pub fn list(&self) -> Vec<AgentInfo> {
-        self.sessions()
-            .iter()
-            .map(|(info, session)| with_status(info, session))
-            .collect()
+        self.shared.entries().iter().map(Entry::snapshot).collect()
     }
 
     /// Every session's worktree, running or exited: the folders `build.start`
     /// and `run.start` build as their own checkout.
     pub fn worktrees(&self) -> Vec<PathBuf> {
-        self.sessions()
+        self.shared
+            .entries()
             .iter()
-            .map(|(info, _)| PathBuf::from(&info.worktree))
+            .map(|e| PathBuf::from(&e.info.worktree))
             .collect()
     }
 
     /// The session called `id`, with its current info.
     pub fn get(&self, id: &str) -> Result<(AgentInfo, Session), RpcError> {
-        self.sessions()
+        self.shared
+            .entries()
             .iter()
-            .find(|(info, _)| info.id == id)
-            .map(|(info, session)| (with_status(info, session), session.clone()))
-            .ok_or_else(|| RpcError::not_found(format!("no agent session `{id}`")))
+            .find(|e| e.info.id == id)
+            .map(|e| (e.snapshot(), e.session.clone()))
+            .ok_or_else(|| not_found(id))
     }
 
     /// Ends every running session (when `rigd` stops).
     pub fn kill_all(&self) {
-        for (info, session) in self.sessions().iter() {
-            if let Err(e) = session.kill() {
-                tracing::warn!(id = info.id, "cannot stop agent: {e}");
+        for entry in self.shared.entries().iter() {
+            if let Err(e) = entry.session.kill() {
+                tracing::warn!(id = entry.info.id, "cannot stop agent: {e}");
             }
         }
     }
+}
+
+/// Follows session `id`'s output until it exits (or is discarded), setting
+/// its attention. `scrollback` is what it wrote before `events` began.
+async fn watch(
+    shared: Arc<Shared>,
+    id: String,
+    scrollback: Vec<u8>,
+    mut events: broadcast::Receiver<Event>,
+) {
+    let mut scanner = Scanner::default();
+    if !scrollback.is_empty() {
+        let signals = scanner.feed(&scrollback);
+        if shared.update(&id, |entry| output(entry, signals)).is_none() {
+            return;
+        }
+    }
+    loop {
+        let deadline = match shared.update(&id, |entry| (entry.activity.deadline(), false)) {
+            Some(deadline) => deadline,
+            None => return, // Discarded.
+        };
+        let event = match deadline {
+            Some(deadline) => tokio::select! {
+                event = events.recv() => Some(event),
+                () = tokio::time::sleep_until(deadline.into()) => None,
+            },
+            None => Some(events.recv().await),
+        };
+        let found = match event {
+            // Quiet since the deadline was taken (unless output moved it).
+            None => shared.update(&id, |entry| {
+                let quiet = entry.activity.went_quiet(Instant::now());
+                let changed = quiet && entry.info.attention == AgentAttention::None && {
+                    entry.set_attention(AgentAttention::Waiting, None)
+                };
+                ((), changed)
+            }),
+            Some(Ok(Event::Output(chunk))) => {
+                let signals = scanner.feed(&chunk);
+                shared.update(&id, |entry| output(entry, signals))
+            }
+            // Missed output is still output.
+            Some(Err(broadcast::error::RecvError::Lagged(_))) => {
+                shared.update(&id, |entry| output(entry, Vec::new()))
+            }
+            Some(Ok(Event::Exit(code))) => {
+                let attention = match code {
+                    Some(0) => AgentAttention::Done,
+                    Some(_) => AgentAttention::Failed,
+                    // Killed: whoever killed it knows.
+                    None => AgentAttention::None,
+                };
+                shared.update(&id, |entry| {
+                    entry.set_attention(attention, None);
+                    ((), true)
+                });
+                return;
+            }
+            Some(Err(broadcast::error::RecvError::Closed)) => return,
+        };
+        if found.is_none() {
+            return;
+        }
+    }
+}
+
+/// The session wrote output with these signals in it.
+fn output(entry: &mut Entry, signals: Vec<Signal>) -> ((), bool) {
+    let now = Instant::now();
+    // A bell right after a key press answers the key (a shell's bell at an
+    // empty prompt); a notification sequence is always meant.
+    let typing = entry.activity.user_recent(now);
+    entry.activity.output(now);
+    entry.info.last_output_ms = now_ms();
+    let mut changed = false;
+    for signal in signals {
+        changed |= match signal {
+            Signal::Bell if typing => false,
+            Signal::Bell => entry.set_attention(AgentAttention::Waiting, None),
+            Signal::Notify(text) => {
+                let message = (!text.is_empty()).then_some(text);
+                entry.set_attention(AgentAttention::Waiting, message)
+            }
+        };
+    }
+    ((), changed)
 }
 
 pub fn to_proto_status(status: Status) -> AgentStatus {

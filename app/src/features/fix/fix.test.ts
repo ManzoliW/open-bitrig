@@ -101,6 +101,7 @@ describe("pasteAndSubmit", () => {
 const agent = (id: string, extra: Partial<AgentInfo> = {}): AgentInfo => ({
   id,
   cmd: "claude",
+  attention: "none",
   args: [],
   branch: `rig/claude-${id}`,
   worktree: `C:\\rig\\worktrees\\app-1\\rig\\claude-${id}`,

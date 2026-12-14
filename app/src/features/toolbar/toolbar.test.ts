@@ -96,6 +96,7 @@ describe("projects and jobs", () => {
   const agent = (id: string, repo: string): AgentInfo => ({
     id,
     cmd: "cmd",
+    attention: "none",
     args: [],
     branch: `rig/cmd-${id}`,
     worktree: `C:\\rig\\wt\\cmd-${id}`,

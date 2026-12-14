@@ -180,3 +180,125 @@ Orca's review-then-ship step: the Changes view can now act on what it shows.
   `gh`) and Discard… (a native `<dialog>` confirm). Results and errors show
   inline under the bar; conflicts as a list of paths. After every action the
   diff, ship info and agent list reload; a discarded agent's tab closes.
+
+## Agent attention and push (streams C+D)
+
+Users run several agents at once and need to know which one needs them,
+without the UI polling everything every 2 s.
+
+### Push (D)
+
+- **Four notifications** (`rig-proto`, pushed by `rigd`):
+  - `agent.changed` → the whole, current `AgentInfo`: on spawn, exit (and so
+    kill), attention change. Not for output alone.
+  - `agent.removed { id }`: on `agent.discard`.
+  - `project.changed { projects }`: the whole list after an open that added
+    a project, or a close.
+  - `node.changed` → the `NodeListResult` `node.list` returns, after pairing,
+    `node.remove`, a link going up or down, or mDNS seeing a node come or go.
+    `Nodes` and `Discovery` signal a `tokio::sync::Notify`; one task in
+    `ServerState::start` recomputes the list and sends it only if it differs
+    from the last one sent (links retry with backoff and report the same
+    `offline` state again and again).
+- **No subscription method: every authenticated local socket gets them**,
+  as with `job.*`. Each local client is a UI or the CLI wanting the same
+  lists, the traffic is tiny, and an explicit subscribe would be one more
+  thing to get wrong on reconnect. Node-listener sockets (paired machines)
+  do not get them. They travel on one broadcast (`events.rs`), forwarded
+  per connection like the job one; a client that falls 1024 messages
+  behind loses some (logged), which the safety refresh below repairs.
+- **Every notification carries whole state**, never a delta, so the UI
+  needs no ordering care: it subscribes, then fetches once, and whichever of
+  a reply and a notification comes last is right. The one exception is the
+  `agent.spawn` reply, whose copy may be older than an `agent.changed` that
+  overtook it: it is only added when missing (`shell/lists.ts`).
+- **The 2 s poll is gone**; a 30 s `refresh()` stays as a safety net (lost
+  notifications, `node.info` run targets). `node.info`'s uptime is counted
+  in the UI from the one fetch; agent ages tick on a 15 s local clock.
+  `refresh()` after actions (ship, pairing) stays and is no longer needed;
+  open/close project and spawn now apply their reply directly.
+- Reconnecting builds a new `RigClient` and so a new `WorkspaceProvider`,
+  which fetches again: nothing extra to do.
+
+### Attention (C)
+
+Detected in `rigd`, not the UI, so it works with the tab closed and serves
+the CLI later. `AgentInfo` gained `attention` (`none | waiting | done |
+failed`), `attention_message` (the notification's text, if any) and
+`last_output_ms`. Each session has a watcher task reading its output.
+
+- **Signals, in order of trust:**
+  1. **Desktop-notification sequences** in the PTY output: OSC 9 (iTerm2),
+     OSC 777 `notify` (rxvt, Ghostty) and OSC 99 (kitty) → `waiting`, with
+     the text. OSC `9;<number>;…` is ConEmu/Windows Terminal's progress bar
+     and working folder (`9;4`, `9;9`), not a notification; kitty's `p=?`
+     query is not either.
+  2. **A bare `BEL`** → `waiting`. A `BEL` terminating an OSC (window
+     titles, which Claude Code sets constantly; hyperlinks) or inside a
+     DCS/APC/PM/SOS string is a terminator, not a bell; CAN/SUB and a new
+     `ESC` abort a string. The scanner keeps state across reads
+     (`attention.rs`, pure, unit-tested). A bell within 1 s of the user's
+     input is the program answering a key (a shell's bell at an empty
+     prompt) and is ignored.
+  3. **Quiet after a burst**: output, then none for 5 s → `waiting`, once per
+     burst. Output within 1 s after `agent.input` or `agent.resize` is echo
+     or redraw (a TUI repaints on resize, which tab switches cause), so it
+     does not start a burst.
+  4. **Exit**: code 0 → `done`, other codes → `failed`; killed (no code) →
+     `none` (whoever killed it knows).
+- **Why all three output signals.** Claude Code fires its notification
+  "when Claude finishes a task or pauses for a permission prompt", but by
+  default only as a desktop notification in Ghostty, Kitty and iTerm2, a
+  silent bell in Apple Terminal, and *nothing in other terminals* — which
+  includes rig's; the user can set `preferredNotifChannel` to
+  `terminal_bell` to get a `BEL` everywhere
+  ([terminal config](https://code.claude.com/docs/en/terminal-config#get-a-terminal-bell-or-notification)).
+  Codex's TUI notifies on `agent-turn-complete` and `approval-requested`;
+  `tui.notification_method` defaults to `auto`, which "prefers OSC 9
+  notifications" where the terminal seems to support them and "falls back
+  to BEL (`\x07`) otherwise", and `tui.notification_condition` decides
+  between only when `unfocused` and `always`
+  ([advanced config](https://learn.chatgpt.com/docs/config-file/config-advanced.md)).
+  So sequences and bells are precise when present, and idle detection
+  covers Claude Code's default (its spinner animates while it works, so
+  quiet really means waiting). rig never spoofs `TERM_PROGRAM` to get
+  Claude Code's notifications. Not taken yet: Claude Code also reports
+  working/waiting/done through the OSC 7501 Program Status Protocol to
+  terminals that announce support; answering its query from `rigd` would be
+  the most exact signal and is a follow-up.
+- **Known false positives**: a program that prints, then sleeps more than
+  5 s without output (a quiet build in a shell agent) reads as `waiting`.
+  Accepted: the cost is a badge, and seeing the tab clears it.
+- **Clearing**: `agent.input` clears `waiting` (the user is answering);
+  the new `agent.seen { id }` clears any attention. The UI calls `agent.seen`
+  whenever an agent with attention is the active tab in a focused, visible
+  window (`document.hasFocus()` and `visibilityState`).
+- **UI** (`features/agents/attention.ts`, pure and tested; wired by
+  `useAttention.ts` from the store): a bell badge on the sidebar row and the
+  tab, apart from the status icon (yellow waiting, green done, red failed),
+  `(N) rig` in the window title, "N agents need you" in the status bar
+  (click opens the first), and a desktop notification when an agent starts
+  needing the user — or changes kind, waiting → done — unless the window is
+  focused with that agent's tab shown. Attention already set when the page
+  loads is not notified again.
+- **Desktop notifications**: `tauri-plugin-notification` 2.8.1 (Rust and
+  `@tauri-apps/plugin-notification` 2.8.1, matching Tauri 2.13;
+  `notification:default` in the capability; no OpenSSL: `notify-rust`,
+  `zbus` on Linux, WinRT toasts on Windows) in the app, the Web
+  Notification API in a browser. Permission is asked only from a click:
+  a "Turn on notifications" offer in the status bar (dismissible) or the
+  palette's "Turn on agent notifications"; never on load. "Turn off agent
+  notifications" in the palette, remembered in localStorage
+  (`rig.notifications`). In a browser a click on the notification focuses
+  the window and opens the agent's tab; the Tauri plugin reports no clicks
+  on desktop, so there it only brings the app forward (OS default).
+- **Tests**: `attention.rs` unit tests (bells, OSC terminators, split
+  reads, ConEmu codes, idle state machine); `tests/push.rs` (a second
+  client sees spawn, kill, discard, project open/close; a bell gives
+  `waiting` before idle could, input clears it, exit 0 gives `done`,
+  `agent.seen` clears it; an OSC 9 carries its message; quiet → `waiting`,
+  exit 3 → `failed`); vitest for title count, which notifications fire and
+  list updates; `e2e/attention.spec.ts` (two windows see changes within
+  1.5 s, a bell gives a badge and `(1) rig`, showing the tab clears them).
+  Not covered by tests: `node.changed` (needs a paired node) and the Tauri
+  notification itself.

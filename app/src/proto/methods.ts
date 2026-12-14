@@ -35,6 +35,7 @@ import type { PairClaimParams } from "./PairClaimParams";
 import type { PairClaimResult } from "./PairClaimResult";
 import type { PairingCode } from "./PairingCode";
 import type { Project } from "./Project";
+import type { ProjectChangedParams } from "./ProjectChangedParams";
 import type { ProjectPathParams } from "./ProjectPathParams";
 import type { ProjectSchemesParams } from "./ProjectSchemesParams";
 import type { RunStartParams } from "./RunStartParams";
@@ -107,6 +108,7 @@ export type Methods = {
   "agent.merge": { params: AgentIdParams; result: AgentMergeResult };
   "agent.discard": { params: AgentDiscardParams; result: null };
   "agent.pr": { params: AgentPrParams; result: AgentPrResult };
+  "agent.seen": { params: AgentIdParams; result: null };
 };
 
 /** Every notification rigd pushes: its params. */
@@ -117,4 +119,8 @@ export type Notifications = {
   "job.log": JobLogParams;
   "job.diagnostic": JobDiagnosticParams;
   "job.done": JobDoneParams;
+  "agent.changed": AgentInfo;
+  "agent.removed": AgentIdParams;
+  "project.changed": ProjectChangedParams;
+  "node.changed": NodeListResult;
 };

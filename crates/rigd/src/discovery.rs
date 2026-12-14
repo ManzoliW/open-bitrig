@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo};
 use rig_proto::methods::DiscoveredNode;
+use tokio::sync::Notify;
 
 pub const SERVICE_TYPE: &str = "_rig._tcp.local.";
 
@@ -18,6 +19,8 @@ pub struct Discovery {
     daemon: Option<ServiceDaemon>,
     found: Arc<Mutex<BTreeMap<String, DiscoveredNode>>>,
     advertised: Mutex<Option<String>>,
+    /// Signalled when a node appears or goes away.
+    changed: Arc<Notify>,
 }
 
 impl Discovery {
@@ -27,6 +30,7 @@ impl Discovery {
             daemon: None,
             found: Arc::default(),
             advertised: Mutex::new(None),
+            changed: Arc::default(),
         }
     }
 
@@ -40,12 +44,16 @@ impl Discovery {
             }
         };
         let found: Arc<Mutex<BTreeMap<String, DiscoveredNode>>> = Arc::default();
+        let changed: Arc<Notify> = Arc::default();
         match daemon.browse(SERVICE_TYPE) {
             Ok(events) => {
                 let found = Arc::clone(&found);
+                let changed = Arc::clone(&changed);
                 tokio::spawn(async move {
                     while let Ok(event) = events.recv_async().await {
-                        handle(&found, event);
+                        if handle(&found, event) {
+                            changed.notify_one();
+                        }
                     }
                 });
             }
@@ -55,7 +63,13 @@ impl Discovery {
             daemon: Some(daemon),
             found,
             advertised: Mutex::new(None),
+            changed,
         }
+    }
+
+    /// Signalled (`notify_one`) whenever [`Discovery::found`] may have changed.
+    pub fn changes(&self) -> Arc<Notify> {
+        Arc::clone(&self.changed)
     }
 
     /// Nodes seen on the LAN, by instance name.
@@ -120,7 +134,8 @@ impl Drop for Discovery {
     }
 }
 
-fn handle(found: &Mutex<BTreeMap<String, DiscoveredNode>>, event: ServiceEvent) {
+/// Applies one mDNS event; true if the list of found nodes may have changed.
+fn handle(found: &Mutex<BTreeMap<String, DiscoveredNode>>, event: ServiceEvent) -> bool {
     match event {
         ServiceEvent::ServiceResolved(service) => {
             let name = mdns_sd::instance_name_unescaped(service.get_fullname());
@@ -133,7 +148,7 @@ fn handle(found: &Mutex<BTreeMap<String, DiscoveredNode>>, event: ServiceEvent) 
                 .collect();
             addrs.sort_by_key(|a| !a.is_ipv4());
             let Some(addr) = addrs.first() else {
-                return;
+                return false;
             };
             let node = DiscoveredNode {
                 name: name.clone(),
@@ -148,11 +163,10 @@ fn handle(found: &Mutex<BTreeMap<String, DiscoveredNode>>, event: ServiceEvent) 
             };
             tracing::debug!(name, host = node.host, "found a node on the LAN");
             lock(found).insert(service.get_fullname().to_owned(), node);
+            true
         }
-        ServiceEvent::ServiceRemoved(_, fullname) => {
-            lock(found).remove(&fullname);
-        }
-        _ => {}
+        ServiceEvent::ServiceRemoved(_, fullname) => lock(found).remove(&fullname).is_some(),
+        _ => false,
     }
 }
 

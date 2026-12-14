@@ -6,6 +6,7 @@ import { FileDiff, SquareTerminal } from "lucide-react";
 import type { RigClient } from "../../lib/rpc";
 import type { AgentInfo } from "../../proto/AgentInfo";
 import { AgentTerminal } from "./AgentTerminal";
+import { useNow } from "./AgentList";
 import { ChangesView } from "./ChangesView";
 import { since, stateLabel } from "./diff";
 import "./agents.css";
@@ -22,7 +23,8 @@ type Props = {
 
 export function AgentView({ client, id, agent, visible, onExit }: Props) {
   const [mode, setMode] = useState<Mode>("terminal");
-  const age = since(agent?.started_ms);
+  const now = useNow(15_000);
+  const age = since(agent?.started_ms, now);
   return (
     <div className="agent-view agent-ui" style={{ display: visible ? "flex" : "none" }}>
       <div className="agent-bar">
