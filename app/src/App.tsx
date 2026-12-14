@@ -124,6 +124,9 @@ function Workspace({ client }: { client: RigClient }) {
   const [agents, setAgents] = useState<AgentInfo[]>([]);
   const [tabs, setTabs] = useState<string[]>([]);
   const [active, setActive] = useState<string | null>(null);
+  const [selectedProject, setSelectedProject] = useState<string | null>(null);
+  const [panel, setPanel] = useState<"preview" | "build">("preview");
+  const [selectedJobs, setSelectedJobs] = useState<{ preview?: string; build?: string }>({});
   const [error, setError] = useState<string | null>(null);
   const { jobs, load } = useJobs(client);
 
@@ -153,20 +156,36 @@ function Workspace({ client }: { client: RigClient }) {
   const report = (e: unknown) => setError(e instanceof Error ? e.message : String(e));
 
   const openTab = (id: string) => {
+    if (id.startsWith(BUILD_TAB)) {
+      const jobId = id.slice(BUILD_TAB.length);
+      const kind = jobs[jobId]?.info.kind === "run" ? "preview" : "build";
+      setPanel(kind);
+      setSelectedJobs((previous) => ({ ...previous, [kind]: jobId }));
+      return;
+    }
     setTabs((t) => (t.includes(id) ? t : [...t, id]));
     setActive(id);
+    const agent = agents.find((item) => item.id === id);
+    if (agent) setSelectedProject(agent.repo);
   };
   const closeTab = (id: string) => {
     const rest = tabs.filter((x) => x !== id);
     setTabs(rest);
-    if (active === id) setActive(rest[rest.length - 1] ?? null);
+    if (active === id) {
+      const next = rest[rest.length - 1] ?? null;
+      setActive(next);
+      const nextAgent = agents.find((agent) => agent.id === next);
+      if (nextAgent) setSelectedProject(nextAgent.repo);
+    }
   };
 
   const openProject = async (path: string) => {
     try {
-      await client.call("project.open", { path });
+      const project = await client.call("project.open", { path });
       setError(null);
       await refresh();
+      setSelectedProject(project.path);
+      setActive(null);
     } catch (e) {
       report(e);
     }
@@ -175,6 +194,7 @@ function Workspace({ client }: { client: RigClient }) {
     try {
       await client.call("project.close", { path });
       await refresh();
+      if (selectedProject === path) setSelectedProject(null);
     } catch (e) {
       report(e);
     }
@@ -188,6 +208,7 @@ function Workspace({ client }: { client: RigClient }) {
         branch: branch.trim() || undefined,
       });
       setError(null);
+      setSelectedProject(agent.repo);
       await refresh();
       openTab(agent.id);
       return true;
@@ -205,7 +226,8 @@ function Workspace({ client }: { client: RigClient }) {
         configuration: options.configuration,
       });
       setError(null);
-      openTab(BUILD_TAB + job.id);
+      setPanel("build");
+      setSelectedJobs((previous) => ({ ...previous, build: job.id }));
       return true;
     } catch (e) {
       report(e);
@@ -221,7 +243,8 @@ function Workspace({ client }: { client: RigClient }) {
         target: options.target || undefined,
       });
       setError(null);
-      openTab(BUILD_TAB + job.id);
+      setPanel("preview");
+      setSelectedJobs((previous) => ({ ...previous, preview: job.id }));
       return true;
     } catch (e) {
       report(e);
@@ -248,13 +271,25 @@ function Workspace({ client }: { client: RigClient }) {
   const targets = useMemo(() => availableTargets(node, nodes), [node, nodes]);
   const listed = new Set(projects.map((p) => p.path));
   const others = agents.filter((a) => !listed.has(a.repo));
+  const currentAgent = active ? byId.get(active) : undefined;
+  const projectPath = selectedProject ?? currentAgent?.repo;
+  const currentProject = projects.find((project) => project.path === projectPath);
+  const panelJobs = sortedJobs(jobs).filter((job) =>
+    panel === "preview" ? job.info.kind === "run" : job.info.kind !== "run",
+  );
+  const selectedJob = selectedJobs[panel] ? jobs[selectedJobs[panel]!] : undefined;
 
   return (
     <div className="workspace">
       <aside className="sidebar">
-        <header className="brand">rig</header>
+        <header className="brand">
+          <span className="brand-mark" aria-hidden="true">◈</span>
+          <span className="brand-name">{node?.name || "This machine"}</span>
+          <span className="brand-subtitle">OpenBitRig</span>
+        </header>
         <div className="scroll">
           <AddProject onOpen={openProject} />
+          <div className="sidebar-heading">Projects</div>
           {projects.length === 0 && (
             <p className="muted small">Add a git repository to start agents in it.</p>
           )}
@@ -265,6 +300,8 @@ function Workspace({ client }: { client: RigClient }) {
               agents={agents.filter((a) => a.repo === project.path)}
               targets={targets}
               active={active}
+              selected={project.path === projectPath}
+              onSelectProject={() => { setSelectedProject(project.path); setActive(null); }}
               onSelect={openTab}
               onSpawn={(cmd, branch, args) => spawn(project.path, cmd, branch, args)}
               onBuild={(folder, options) => build(joinPath(project.path, folder), options)}
@@ -280,15 +317,20 @@ function Workspace({ client }: { client: RigClient }) {
               <AgentList agents={others} active={active} onSelect={openTab} />
             </section>
           )}
-          <BuildList
-            jobs={sortedJobs(jobs).slice(0, 8)}
-            active={active}
-            onSelect={(id) => openTab(BUILD_TAB + id)}
-          />
         </div>
         <NodePanel node={node} nodes={nodes} />
       </aside>
       <main className="main">
+        <header className="workspace-header">
+          <div className="workspace-identity">
+            <span className="workspace-icon" aria-hidden="true">⌘</span>
+            <div>
+              <strong>{currentProject?.name ?? (currentAgent ? currentAgent.repo.split(/[\\/]/).filter(Boolean).pop() : null) ?? "Workspace"}</strong>
+              <span>{currentAgent ? currentAgent.branch : currentProject ? "Project" : "Choose a project to get started"}</span>
+            </div>
+          </div>
+          <span className="workspace-status"><span className="dot running" /> Connected</span>
+        </header>
         {error && (
           <div className="banner error" role="alert">
             <span>{error}</span>
@@ -300,24 +342,10 @@ function Workspace({ client }: { client: RigClient }) {
         {tabs.length > 0 && (
           <nav className="tabs">
             {tabs.map((id) => {
-              if (id.startsWith(BUILD_TAB)) {
-                const job = jobs[id.slice(BUILD_TAB.length)];
-                return (
-                  <div key={id} className={`tab ${id === active ? "active" : ""}`}>
-                    <button className="tab-label" onClick={() => setActive(id)}>
-                      <JobDot job={job} />
-                      {job ? `${job.info.kind} · ${job.info.title}` : "job"}
-                    </button>
-                    <button className="tab-action" title="Close this tab" onClick={() => closeTab(id)}>
-                      ×
-                    </button>
-                  </div>
-                );
-              }
               const agent = byId.get(id);
               return (
                 <div key={id} className={`tab ${id === active ? "active" : ""}`}>
-                  <button className="tab-label" onClick={() => setActive(id)}>
+                  <button className="tab-label" onClick={() => { setActive(id); if (agent) setSelectedProject(agent.repo); }}>
                     <StatusDot agent={agent} />
                     {agent ? `${agent.cmd} · ${agent.branch}` : `agent ${id}`}
                   </button>
@@ -343,21 +371,7 @@ function Workspace({ client }: { client: RigClient }) {
           </nav>
         )}
         <div className="terminals">
-          {tabs.map((id) => {
-            if (!id.startsWith(BUILD_TAB)) return null;
-            const job = jobs[id.slice(BUILD_TAB.length)];
-            return job ? (
-              <BuildView
-                key={id}
-                client={client}
-                job={job}
-                visible={id === active}
-                onCancel={() => void cancelBuild(job.info.id)}
-                onLoad={() => void load(job.info.id).catch(report)}
-              />
-            ) : null;
-          })}
-          {tabs.filter((id) => !id.startsWith(BUILD_TAB)).map((id) => (
+          {tabs.map((id) => (
             <AgentTerminal
               key={id}
               client={client}
@@ -366,13 +380,48 @@ function Workspace({ client }: { client: RigClient }) {
               onExit={() => void refresh()}
             />
           ))}
-          {tabs.length === 0 && (
+          {!active && (
             <div className="empty muted">
-              Pick an agent or a build on the left, or start one in a project.
+              <div className="empty-icon" aria-hidden="true">⌘</div>
+              <strong>{currentProject ? "Start or select a session" : "Your workspace is ready"}</strong>
+              <span>Choose a project and start an agent, or select an existing session.</span>
             </div>
           )}
         </div>
       </main>
+      <aside className="inspector" aria-label="Builds and previews">
+        <div className="inspector-header">
+          <strong>Workspace</strong>
+          <div className="inspector-segments" role="group" aria-label="Workspace panel">
+            <button type="button" className={panel === "preview" ? "selected" : ""} aria-pressed={panel === "preview"} onClick={() => setPanel("preview")}>Preview</button>
+            <button type="button" className={panel === "build" ? "selected" : ""} aria-pressed={panel === "build"} onClick={() => setPanel("build")}>Build</button>
+          </div>
+        </div>
+        <div className="inspector-content">
+          <BuildList
+            jobs={panelJobs.slice(0, 8)}
+            active={selectedJob ? BUILD_TAB + selectedJob.info.id : null}
+            label={panel === "preview" ? "Runs" : "Builds"}
+            onSelect={(id) => openTab(BUILD_TAB + id)}
+          />
+          {selectedJob ? (
+            <BuildView
+              key={selectedJob.info.id}
+              client={client}
+              job={selectedJob}
+              visible
+              onCancel={() => void cancelBuild(selectedJob.info.id)}
+              onLoad={() => void load(selectedJob.info.id).catch(report)}
+            />
+          ) : (
+            <div className="inspector-empty">
+              <span className="inspector-empty-icon" aria-hidden="true">{panel === "preview" ? "▣" : "⌁"}</span>
+              <strong>{panel === "preview" ? "No preview selected" : "No build selected"}</strong>
+              <span>{panelJobs.length ? "Select an item above to see its details." : panel === "preview" ? "Run a project to see its simulator here." : "Start a build from a project to see its output here."}</span>
+            </div>
+          )}
+        </div>
+      </aside>
     </div>
   );
 }
@@ -387,12 +436,15 @@ function AddProject({ onOpen }: { onOpen: (path: string) => Promise<void> }) {
   };
   return (
     <form className="add-project" onSubmit={(e) => void submit(e)}>
+      <label className="add-project-label" htmlFor="new-project-path">Open project</label>
       <input
+        id="new-project-path"
         placeholder="Add project: path to a git repo"
         value={path}
         onChange={(e) => setPath(e.target.value)}
         spellCheck={false}
       />
+      <button type="submit" disabled={!path.trim()}>Open</button>
     </form>
   );
 }
@@ -403,6 +455,8 @@ type SectionProps = {
   /** Run targets some node (or this machine) advertises. */
   targets: string[];
   active: string | null;
+  selected: boolean;
+  onSelectProject: () => void;
   onSelect: (id: string) => void;
   onSpawn: (cmd: string, branch: string, args: string) => Promise<boolean>;
   onBuild: (folder: string, options: BuildChoice) => Promise<boolean>;
@@ -451,6 +505,8 @@ function ProjectSection({
   agents,
   targets,
   active,
+  selected,
+  onSelectProject,
   onSelect,
   onSpawn,
   onBuild,
@@ -478,9 +534,11 @@ function ProjectSection({
   };
 
   return (
-    <section className="project">
+    <section className={`project ${selected ? "project-selected" : ""}`}>
       <div className="project-head" title={project.path}>
-        <span className="project-name">{project.name}</span>
+        <button className="project-name project-select" type="button" onClick={onSelectProject}>
+          <span aria-hidden="true">⌄</span> {project.name}
+        </button>
         <button className="link" onClick={() => setForm((f) => !f)}>
           {form ? "Cancel" : "+ Agent"}
         </button>
@@ -638,16 +696,18 @@ function BuildList({
   jobs,
   active,
   onSelect,
+  label,
 }: {
   jobs: JobState[];
   active: string | null;
   onSelect: (id: string) => void;
+  label: string;
 }) {
   if (jobs.length === 0) return null;
   return (
     <section className="project">
       <div className="project-head">
-        <span className="project-name">Builds and runs</span>
+        <span className="project-name">{label}</span>
       </div>
       <ul className="agents">
         {jobs.map((job) => (
