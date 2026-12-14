@@ -19,27 +19,25 @@ export function AgentList({
     <ul className="agents">
       {agents.map((agent) => {
         const age = since(agent.started_ms, now);
-        const state = agentState(agent);
         return (
           <li key={agent.id}>
             <button
               className={`agent ${agent.id === active ? "active" : ""}`}
               onClick={() => onSelect(agent.id)}
-              title={`${agent.worktree}\n${stateLabel(agent)}`}
+              title={[
+                `${agent.cmd} #${agent.id} · ${stateLabel(agent)}`,
+                agent.started_ms ? `Started ${new Date(agent.started_ms).toLocaleString()}` : "",
+                agent.worktree,
+              ]
+                .filter(Boolean)
+                .join("\n")}
             >
               <StatusDot agent={agent} />
               <span className="agent-text">
                 <span className="agent-branch">{agent.branch}</span>
                 <span className="agent-meta">
-                  <span className={`agent-state ${state}`}>{stateLabel(agent)}</span>
-                  {" · "}
-                  {agent.cmd} #{agent.id}
-                  {age && (
-                    <span title={new Date(agent.started_ms!).toLocaleString()}>
-                      {" · "}
-                      {age === "now" ? "just now" : `${age} ago`}
-                    </span>
-                  )}
+                  {agent.cmd}
+                  {age && ` · ${age === "now" ? "now" : age}`}
                 </span>
               </span>
             </button>

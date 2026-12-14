@@ -21,7 +21,8 @@ function load(): DrawerState {
   } catch {
     // Private mode or a bad value: the defaults.
   }
-  return { open: true, tab: "issues" };
+  // Closed until there is something to read: a failure opens it by itself.
+  return { open: false, tab: "issues" };
 }
 
 let state: DrawerState = load();

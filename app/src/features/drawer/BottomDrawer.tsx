@@ -143,10 +143,18 @@ export function BottomDrawer() {
 
   if (!drawer.open) return <section className="drawer collapsed">{header}</section>;
 
-  let body;
+  // Nothing to show yet: one line, not a tall empty panel.
   if (!job) {
-    body = <div className="issues-empty muted">No builds yet. Build or run a project to see its issues and log here.</div>;
-  } else if (tab === "issues") {
+    return (
+      <section className="drawer">
+        {header}
+        <div className="issues-empty muted">No builds yet. Build or run a project to see its issues and log here.</div>
+      </section>
+    );
+  }
+
+  let body;
+  if (tab === "issues") {
     body = (
       <IssuesList
         diagnostics={job.diagnostics}
