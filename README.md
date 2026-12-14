@@ -32,8 +32,10 @@ irm https://github.com/ManzoliW/open-bitrig/releases/latest/download/rig-cli-ins
 
 They go to `~/.cargo/bin` (on Windows `%USERPROFILE%\.cargo\bin`); the
 release page also has plain archives. The desktop app has its own installers
-there (`.msi` or `.exe` on Windows, `.dmg` on macOS, `.deb`, `.rpm` or
-`.AppImage` on Linux); it needs `rigd` running.
+there (`-setup.exe` on Windows, `.dmg` on macOS, `.deb`, `.rpm` or
+`.AppImage` on Linux) with `rigd` inside: it starts `rigd` when none is
+running and leaves it running when you quit, so agents keep working
+(docs/decisions/011-packaging.md).
 
 The Mac needs Xcode (rig uses yours; it never downloads Xcode, SDKs or
 simulators) and, to run apps, the iOS platform: Xcode › Settings ›
@@ -89,8 +91,8 @@ The web UI and desktop app live in `app/`:
 cd app
 npm ci
 npm run build          # app/dist, which rigd serves at /
-npm run tauri dev      # the desktop app, with live reload (needs rigd running)
-npm run tauri build    # an installer in app/src-tauri/target/release/bundle
+npm run tauri dev      # the desktop app, with live reload (builds a debug rigd to bundle)
+npm run tauri build    # an installer with rigd inside, in app/src-tauri/target/release/bundle
 ```
 
 The desktop app needs the platform's WebView: WebView2 on Windows (part of
@@ -111,7 +113,7 @@ cargo run -p rig-cli -- status
 
 ## App and browser
 
-Start `rigd`, then open the desktop app, or run `rig ui` to open the same UI
+Open the desktop app (it starts `rigd` if needed), or start `rigd` and run `rig ui` to open the same UI
 in your browser, signed in (`rig ui --print` shows the address instead; it
 holds your token). Add a project by pasting the path of a git repository,
 start agents with **+ Agent**, and switch between their terminals in tabs.

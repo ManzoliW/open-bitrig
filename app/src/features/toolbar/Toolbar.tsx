@@ -26,6 +26,8 @@ import { BUILD_TAB, useWorkspace } from "../../shell/store";
 import type { Command } from "../palette/Palette";
 import { Palette } from "../../shell/lazy";
 import { notificationsCommand } from "../palette/notifications";
+// Packaging (decision 011): desktop-app commands.
+import { desktopCommands } from "../desktop/DesktopItems";
 import { addProject } from "../sidebar/folders";
 import {
   chooseSource,
@@ -202,6 +204,8 @@ export function Toolbar() {
       run: flipTheme,
     });
     list.push(notificationsCommand());
+    // Packaging (decision 011): updates and start at login, desktop app only.
+    list.push(...desktopCommands());
     return list;
   };
 

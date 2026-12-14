@@ -9,6 +9,7 @@
     "typecheck": "tsc -b",
     "test": "vitest run",
     "tauri": "tauri",
+    "sidecar": "node scripts/rigd-sidecar.mjs",
     "e2e": "playwright test"
   },
   "dependencies": {

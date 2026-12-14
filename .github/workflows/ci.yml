@@ -127,5 +127,8 @@ jobs:
       - name: Clippy
         working-directory: app/src-tauri
         run: cargo clippy --all-targets -- -D warnings
-      - name: Build the app (no installer)
+      - name: Test (starting rigd, updater config, version)
+        working-directory: app/src-tauri
+        run: cargo test
+      - name: Build the app (no installer; builds the rigd sidecar)
         run: npx tauri build --debug --no-bundle
