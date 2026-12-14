@@ -6,9 +6,14 @@ use std::sync::Mutex;
 use rig_agent::{Session, SpawnOptions, Status};
 use rig_core::worktree;
 use rig_proto::methods::{
-    AGENT_DIFF_MAX_PATCH, AgentDiffResult, AgentInfo, AgentSpawnParams, AgentStatus,
+    AGENT_DIFF_MAX_PATCH, AgentCommitResult, AgentDiffResult, AgentInfo, AgentMergeResult,
+    AgentPrResult, AgentShipInfoResult, AgentSpawnParams, AgentStatus,
 };
 use rig_proto::rpc::RpcError;
+
+fn failed(e: worktree::WorktreeError) -> RpcError {
+    RpcError::failed(e.to_string())
+}
 
 /// Every session started since `rigd` began, running or exited.
 pub struct Agents {
@@ -137,6 +142,99 @@ impl Agents {
         worktree::diff(&dir, &base, AGENT_DIFF_MAX_PATCH)
             .await
             .map_err(|e| RpcError::failed(e.to_string()))
+    }
+
+    /// The worktree of session `id`, which must still exist.
+    fn worktree_of(&self, id: &str) -> Result<(AgentInfo, Session, PathBuf), RpcError> {
+        let (info, session) = self.get(id)?;
+        let dir = PathBuf::from(&info.worktree);
+        if !dir.is_dir() {
+            return Err(RpcError::failed(format!(
+                "the worktree {} is gone",
+                dir.display()
+            )));
+        }
+        Ok((info, session, dir))
+    }
+
+    /// What commit, merge and PR would work with for session `id`.
+    pub async fn ship_info(&self, id: &str) -> Result<AgentShipInfoResult, RpcError> {
+        let (info, _, dir) = self.worktree_of(id)?;
+        let repo = PathBuf::from(&info.repo);
+        let into = worktree::current_branch(&repo).await.map_err(failed)?;
+        let uncommitted = worktree::uncommitted(&dir, true).await.map_err(failed)?;
+        let ahead = match &into {
+            Some(into) if *into != info.branch => worktree::ahead(&repo, into, &info.branch)
+                .await
+                .map_err(failed)?,
+            _ => 0,
+        };
+        Ok(AgentShipInfoResult {
+            into,
+            uncommitted: uncommitted.len() as u32,
+            ahead,
+            gh: worktree::find_on_path("gh").is_some(),
+        })
+    }
+
+    /// Commits everything in session `id`'s worktree; it may be running.
+    pub async fn commit(&self, id: &str, message: &str) -> Result<AgentCommitResult, RpcError> {
+        let (_, _, dir) = self.worktree_of(id)?;
+        let commit = worktree::commit_all(&dir, message).await.map_err(failed)?;
+        tracing::info!(id, commit, "agent work committed");
+        Ok(AgentCommitResult { commit })
+    }
+
+    /// Merges session `id`'s branch into the main checkout's branch.
+    pub async fn merge(&self, id: &str) -> Result<AgentMergeResult, RpcError> {
+        let (info, _, dir) = self.worktree_of(id)?;
+        let result = worktree::merge(info.repo.as_ref(), &dir, &info.branch)
+            .await
+            .map_err(failed)?;
+        tracing::info!(id, ?result, "agent branch merged");
+        Ok(result)
+    }
+
+    /// Throws session `id`'s work away: its worktree and branch go, and so
+    /// does the session. A running agent is stopped only when `kill` is set.
+    pub async fn discard(&self, id: &str, kill: bool) -> Result<(), RpcError> {
+        let (info, session) = self.get(id)?;
+        if info.status == AgentStatus::Running {
+            if !kill {
+                return Err(RpcError::failed(
+                    "the agent is still running; stop it first",
+                ));
+            }
+            session
+                .kill()
+                .map_err(|e| RpcError::failed(e.to_string()))?;
+            // Its folder stays busy until the process has gone.
+            for _ in 0..100 {
+                if session.status() != Status::Running {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+        }
+        worktree::remove(info.repo.as_ref(), info.worktree.as_ref(), &info.branch)
+            .await
+            .map_err(failed)?;
+        self.sessions().retain(|(i, _)| i.id != id);
+        self.bases
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(id);
+        tracing::info!(id, branch = info.branch, "agent discarded");
+        Ok(())
+    }
+
+    /// Pushes session `id`'s branch and opens a pull request with `gh`.
+    pub async fn pr(&self, id: &str, title: Option<&str>) -> Result<AgentPrResult, RpcError> {
+        let (info, _, dir) = self.worktree_of(id)?;
+        let url = worktree::open_pr(&dir, &info.branch, title)
+            .await
+            .map_err(failed)?;
+        Ok(AgentPrResult { url })
     }
 
     pub fn list(&self) -> Vec<AgentInfo> {

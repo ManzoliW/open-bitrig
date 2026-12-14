@@ -28,10 +28,11 @@ use rig_core::tls::Identity;
 use rig_core::worktree;
 use rig_proto::frame::{FrameKind, decode_frame};
 use rig_proto::methods::{
-    AgentAttach, AgentAttachResult, AgentDetach, AgentDiff, AgentExit, AgentExitParams,
-    AgentIdParams, AgentInput, AgentInputParams, AgentKill, AgentList, AgentOutput,
-    AgentOutputParams, AgentResize, AgentResizeParams, AgentSpawn, AgentSpawnParams, Auth,
-    AuthParams, AuthResult, BuildCancel, BuildStart, BuildStartParams, JobGet, JobIdParams,
+    AgentAttach, AgentAttachResult, AgentCommit, AgentCommitParams, AgentDetach, AgentDiff,
+    AgentDiscard, AgentDiscardParams, AgentExit, AgentExitParams, AgentIdParams, AgentInput,
+    AgentInputParams, AgentKill, AgentList, AgentMerge, AgentOutput, AgentOutputParams, AgentPr,
+    AgentPrParams, AgentResize, AgentResizeParams, AgentShipInfo, AgentSpawn, AgentSpawnParams,
+    Auth, AuthParams, AuthResult, BuildCancel, BuildStart, BuildStartParams, JobGet, JobIdParams,
     JobList, Method, NodeAdd, NodeAddParams, NodeInfo, NodeInfoMethod, NodeList, NodeListResult,
     NodeNameParams, NodeParams, NodeRemove, NotificationMethod, PairClaim, PairClaimParams,
     PairStart, Project, ProjectClose, ProjectList, ProjectOpen, ProjectPathParams, ProjectSchemes,
@@ -537,6 +538,38 @@ async fn dispatch(state: &Arc<ServerState>, conn: &mut Connection, request: Requ
         AgentList::NAME => to_value(state.agents.list()),
         AgentDiff::NAME => match parse_params::<AgentIdParams>(&request) {
             Ok(p) => state.agents.diff(&p.id).await.and_then(to_value),
+            Err(e) => Err(e),
+        },
+        AgentShipInfo::NAME => match parse_params::<AgentIdParams>(&request) {
+            Ok(p) => state.agents.ship_info(&p.id).await.and_then(to_value),
+            Err(e) => Err(e),
+        },
+        AgentCommit::NAME => match parse_params::<AgentCommitParams>(&request) {
+            Ok(p) => state
+                .agents
+                .commit(&p.id, &p.message)
+                .await
+                .and_then(to_value),
+            Err(e) => Err(e),
+        },
+        AgentMerge::NAME => match parse_params::<AgentIdParams>(&request) {
+            Ok(p) => state.agents.merge(&p.id).await.and_then(to_value),
+            Err(e) => Err(e),
+        },
+        AgentDiscard::NAME => match parse_params::<AgentDiscardParams>(&request) {
+            Ok(p) => state
+                .agents
+                .discard(&p.id, p.kill.unwrap_or(false))
+                .await
+                .and_then(to_value),
+            Err(e) => Err(e),
+        },
+        AgentPr::NAME => match parse_params::<AgentPrParams>(&request) {
+            Ok(p) => state
+                .agents
+                .pr(&p.id, p.title.as_deref())
+                .await
+                .and_then(to_value),
             Err(e) => Err(e),
         },
         AgentAttach::NAME => {

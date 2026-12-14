@@ -394,3 +394,71 @@ dialog.new-agent footer {
 .agent-ui button.primary:hover {
   filter: brightness(1.08);
 }
+
+/* Ship bar: commit, merge, PR, discard */
+.ship {
+  border-bottom: 1px solid var(--line);
+}
+.ship-bar {
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+}
+.ship-message {
+  flex: 1 1 220px;
+  min-width: 160px;
+  min-height: 28px;
+  max-height: 120px;
+  resize: vertical;
+  font: inherit;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  padding: 5px 8px;
+}
+.ship-message:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+.agent-ui button.danger {
+  color: var(--red);
+}
+.agent-ui button.danger:hover {
+  border-color: var(--red);
+}
+.agent-ui button.danger-solid {
+  background: var(--red);
+  border-color: var(--red);
+  color: var(--accent-text);
+}
+.ship-result {
+  padding: var(--space-2) var(--space-3);
+  border-top: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.ship-result.ok {
+  color: var(--green);
+}
+.ship-result.warn {
+  color: var(--yellow);
+}
+.ship-result.error {
+  color: var(--red);
+  background: var(--danger-bg);
+}
+.ship-result a {
+  color: var(--accent);
+}
+.ship-result ul {
+  margin: var(--space-1) 0 0;
+  padding-left: 20px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text);
+}
+dialog.discard-agent code {
+  font-family: var(--font-mono);
+}

@@ -16,6 +16,7 @@ import { useJobs, type Jobs } from "../lib/jobs";
 import { availableTargets } from "../lib/targets";
 import { toBase64, utf8 } from "../lib/bytes"; // fix loop (stream A)
 import { pasteAndSubmit } from "../features/fix/fix"; // fix loop (stream A)
+import { useShipActions, type ShipActions } from "../features/agents/ship"; // ship (stream B)
 
 /** Tabs show agents by id and builds as `build:<job id>`. */
 export const BUILD_TAB = "build:";
@@ -63,6 +64,10 @@ export type Workspace = {
   // --- agents (stream E) ---
   /** Starts an agent with exact arguments and opens its tab; null on error. */
   spawnAgent: (params: AgentSpawnParams) => Promise<AgentInfo | null>;
+
+  // --- ship (stream B) ---
+  /** Commit, merge, PR or discard an agent's work (features/agents/ship.ts). */
+  ship: ShipActions;
 
   // --- onboarding (stream D) ---
   /** The pair-a-Mac dialog: open with a host filled in, or "" for none. */
@@ -139,6 +144,7 @@ export function WorkspaceProvider({ client, children }: { client: RigClient; chi
   }, []);
 
   const targets = useMemo(() => availableTargets(node, nodes), [node, nodes]);
+  const ship = useShipActions(client, refresh, closeTab); // ship (stream B)
 
   const ws: Workspace = {
     client,
@@ -255,6 +261,9 @@ export function WorkspaceProvider({ client, children }: { client: RigClient; chi
         return null;
       }
     },
+
+    // --- ship (stream B) ---
+    ship,
 
     // --- onboarding (stream D) ---
     pairing,

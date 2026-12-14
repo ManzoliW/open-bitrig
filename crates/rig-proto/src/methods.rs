@@ -305,6 +305,130 @@ pub struct AgentDiffResult {
 /// The most patch text `agent.diff` returns, in bytes.
 pub const AGENT_DIFF_MAX_PATCH: usize = 2 * 1024 * 1024;
 
+/// `agent.ship_info`: what the ship actions (commit, merge, PR) would work
+/// with, so the UI can label and enable them.
+pub struct AgentShipInfo;
+
+impl Method for AgentShipInfo {
+    const NAME: &'static str = "agent.ship_info";
+    type Params = AgentIdParams;
+    type Result = AgentShipInfoResult;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct AgentShipInfoResult {
+    /// The branch checked out in the repository's main checkout, which
+    /// `agent.merge` merges into; `null` when it is not on a branch.
+    pub into: Option<String>,
+    /// Files with uncommitted changes in the agent's worktree, untracked
+    /// files included: what `agent.commit` would commit.
+    pub uncommitted: u32,
+    /// Commits on the agent's branch that `into` does not have yet.
+    pub ahead: u32,
+    /// The GitHub CLI (`gh`) is on `PATH`, so `agent.pr` can work.
+    pub gh: bool,
+}
+
+/// `agent.commit`: stage everything in the agent's worktree (`git add -A`)
+/// and commit it with the user's git identity. Works while the agent runs.
+pub struct AgentCommit;
+
+impl Method for AgentCommit {
+    const NAME: &'static str = "agent.commit";
+    type Params = AgentCommitParams;
+    type Result = AgentCommitResult;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct AgentCommitParams {
+    pub id: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct AgentCommitResult {
+    /// The new commit's hash.
+    pub commit: String,
+}
+
+/// `agent.merge`: merge the agent's branch into the branch checked out in
+/// the repository's main checkout. Refuses when either checkout has
+/// uncommitted changes; never forces. A conflicting merge is aborted, which
+/// leaves the main checkout as it was, and reported as `conflict`.
+pub struct AgentMerge;
+
+impl Method for AgentMerge {
+    const NAME: &'static str = "agent.merge";
+    type Params = AgentIdParams;
+    type Result = AgentMergeResult;
+}
+
+/// What `agent.merge` did. `into` is the branch merged into.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+#[ts(export)]
+pub enum AgentMergeResult {
+    /// `into` already had every commit of the agent's branch.
+    UpToDate { into: String },
+    /// `into` moved forward to the agent's last commit.
+    FastForward { into: String, commit: String },
+    /// A merge commit joined the two branches.
+    MergeCommit { into: String, commit: String },
+    /// Both changed the same lines; the merge was aborted.
+    Conflict { into: String, paths: Vec<String> },
+}
+
+/// `agent.discard`: throw an agent's work away. Removes its worktree and
+/// deletes its branch, then drops it from `agent.list`.
+pub struct AgentDiscard;
+
+impl Method for AgentDiscard {
+    const NAME: &'static str = "agent.discard";
+    type Params = AgentDiscardParams;
+    type Result = ();
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct AgentDiscardParams {
+    pub id: String,
+    /// Stop the agent first if it is running; otherwise a running agent is
+    /// refused.
+    #[serde(default)]
+    #[ts(optional)]
+    pub kill: Option<bool>,
+}
+
+/// `agent.pr`: push the agent's branch to `origin` and open a pull request
+/// with the GitHub CLI (`gh pr create`).
+pub struct AgentPr;
+
+impl Method for AgentPr {
+    const NAME: &'static str = "agent.pr";
+    type Params = AgentPrParams;
+    type Result = AgentPrResult;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct AgentPrParams {
+    pub id: String,
+    /// Title of the pull request; by default `gh` takes it from the commits.
+    #[serde(default)]
+    #[ts(optional)]
+    pub title: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct AgentPrResult {
+    /// The pull request's web address.
+    pub url: String,
+}
+
 /// `agent.output` (pushed): new terminal output from an attached session.
 pub struct AgentOutput;
 
