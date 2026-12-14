@@ -99,7 +99,7 @@ test("errors go from a failed build to the agent whose worktree was built", asyn
 
   // The agent's tab is shown, so Source is its worktree and Build uses it.
   const source = toolbar.getByRole("combobox", { name: "Source" });
-  await expect(source.locator("option:checked")).toHaveText(/^cmd · rig\/cmd-/);
+  await expect(source.locator("option:checked")).toHaveText(new RegExp(`^${shell.cmd} · rig/${shell.cmd}-`));
   await toolbar.getByRole("button", { name: "Build", exact: true }).click();
   await expect.poll(() => fake.builds.length).toBe(1);
   expect(fake.builds[0].path).toBe(worktree);

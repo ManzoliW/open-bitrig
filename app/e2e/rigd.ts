@@ -1,7 +1,7 @@
 // Starts the workspace's debug rigd with its own home folder and port.
 
 import { spawn, execFileSync, type ChildProcess } from "node:child_process";
-import { mkdtempSync, readFileSync, writeFileSync, mkdirSync, existsSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync, mkdirSync, existsSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createServer } from "node:net";
@@ -30,7 +30,9 @@ export async function startRigd(): Promise<Rigd> {
   if (!existsSync(binary)) {
     throw new Error(`${binary} is missing; run \`cargo build -p rigd\``);
   }
-  const home = mkdtempSync(join(tmpdir(), "rig-e2e-"));
+  // The long form: on Windows the temp folder can be a short 8.3 name
+  // (RUNNER~1), and rigd reports paths in full.
+  const home = realpathSync.native(mkdtempSync(join(tmpdir(), "rig-e2e-")));
   const port = await freePort();
   const ui = join(root, "app", "dist");
   // TOML basic strings take backslashes as escapes; literal strings do not.
