@@ -233,11 +233,16 @@ impl Xcode {
         let mut chosen = Vec::new();
         for id in [DISPLAY_COVER, DISPLAY_INNER] {
             let display = preset.display(id).expect("the Duo has both displays");
-            if runtimes.is_none() && duo::existing(&sims, display).is_none() {
+            // The inner display runs on the cover's iOS when it can.
+            let runtime = chosen
+                .first()
+                .map(|cover: &Simulator| cover.runtime.clone());
+            let runtime = runtime.as_deref();
+            if runtimes.is_none() && duo::existing(&sims, display, runtime).is_none() {
                 // Without the runtimes, the fallback still finds one.
                 runtimes = self.runtimes_json().await.ok();
             }
-            let sim = match duo::choose(&sims, runtimes.as_deref(), display)? {
+            let sim = match duo::choose(&sims, runtimes.as_deref(), display, runtime)? {
                 duo::StandIn::Existing(sim) => sim,
                 duo::StandIn::Create(new) => {
                     let udid = self.create(&new).await?;

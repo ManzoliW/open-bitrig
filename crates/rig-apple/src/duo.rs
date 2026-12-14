@@ -5,7 +5,8 @@
 //! For each display, in order:
 //! 1. an existing simulator of one of the preset's stand-in types, best type
 //!    first, a booted one before one that is shut down, newer runtimes
-//!    first;
+//!    first; for the inner display, one on the cover's runtime goes before
+//!    all of these;
 //! 2. one rig made earlier (`rig Duo cover`, `rig Duo inner`);
 //! 3. a new one of the best stand-in type the newest iOS runtime supports,
 //!    named like that (created by the caller);
@@ -31,13 +32,25 @@ pub fn created_name(display: &str) -> String {
 }
 
 /// An existing simulator for `display`, without the last-resort fallback.
-pub fn existing(sims: &[Simulator], display: &DisplaySpec) -> Option<Simulator> {
+/// With `runtime` (the other display's, `iOS 17.5`), one on that runtime
+/// goes first: both halves of one device should run the same iOS, and a
+/// runtime the cover already runs on is one this Mac is known to manage.
+pub fn existing(
+    sims: &[Simulator],
+    display: &DisplaySpec,
+    runtime: Option<&str>,
+) -> Option<Simulator> {
     let ours = created_name(&display.id);
-    display
-        .stand_ins
-        .iter()
-        .chain(std::iter::once(&ours))
-        .find_map(|wanted| named(sims, wanted))
+    let wanted = || display.stand_ins.iter().chain(std::iter::once(&ours));
+    let on_runtime = runtime.and_then(|runtime| {
+        let same: Vec<Simulator> = sims
+            .iter()
+            .filter(|s| s.runtime == runtime)
+            .cloned()
+            .collect();
+        wanted().find_map(|name| named(&same, name))
+    });
+    on_runtime.or_else(|| wanted().find_map(|name| named(sims, name)))
 }
 
 /// The simulator called `name`, a booted one first.
@@ -76,13 +89,15 @@ pub fn smallest(sims: &[Simulator], display: &DisplaySpec) -> Option<Simulator> 
 }
 
 /// The stand-in for `display`, given the node's simulators and, when it has
-/// them, `simctl list runtimes -j` (needed only to create one).
+/// them, `simctl list runtimes -j` (needed only to create one). `runtime`:
+/// the other display's, preferred (see [`existing`]).
 pub fn choose(
     sims: &[Simulator],
     runtimes_json: Option<&str>,
     display: &DisplaySpec,
+    runtime: Option<&str>,
 ) -> Result<StandIn, AppleError> {
-    if let Some(sim) = existing(sims, display) {
+    if let Some(sim) = existing(sims, display, runtime) {
         return Ok(StandIn::Existing(sim));
     }
     if let Some(json) = runtimes_json {
@@ -147,11 +162,28 @@ mod tests {
         let sims = parse_devices(&fixture("simctl-devices-duo.json")).unwrap();
         let (cover, inner) = displays();
         assert_eq!(
-            existing_name(choose(&sims, None, &cover).unwrap()),
+            existing_name(choose(&sims, None, &cover, None).unwrap()),
             "iPhone SE (3rd generation) (iOS 26.2)"
         );
         assert_eq!(
-            existing_name(choose(&sims, None, &inner).unwrap()),
+            existing_name(choose(&sims, None, &inner, None).unwrap()),
+            "iPad mini (A17 Pro) (iOS 26.2)"
+        );
+    }
+
+    #[test]
+    fn the_inner_display_runs_the_covers_ios_when_it_can() {
+        let sims = parse_devices(&fixture("simctl-devices-duo.json")).unwrap();
+        let (_, inner) = displays();
+        // The cover is on iOS 18.6: a worse type on that runtime beats the
+        // best type on another.
+        assert_eq!(
+            existing_name(choose(&sims, None, &inner, Some("iOS 18.6")).unwrap()),
+            "iPad mini (6th generation) (iOS 18.6)"
+        );
+        // Nothing on the cover's runtime: the usual order.
+        assert_eq!(
+            existing_name(choose(&sims, None, &inner, Some("iOS 9.9")).unwrap()),
             "iPad mini (A17 Pro) (iOS 26.2)"
         );
     }
@@ -167,7 +199,7 @@ mod tests {
             .unwrap();
         old.state = "Booted".into();
         assert_eq!(
-            existing_name(choose(&sims, None, &cover).unwrap()),
+            existing_name(choose(&sims, None, &cover, None).unwrap()),
             "iPhone SE (3rd generation) (iOS 18.6)"
         );
     }
@@ -180,11 +212,13 @@ mod tests {
             sims.iter().filter(|s| s.name != gone).cloned().collect()
         };
         assert_eq!(
-            existing_name(choose(&without("iPhone SE (3rd generation)"), None, &cover).unwrap()),
+            existing_name(
+                choose(&without("iPhone SE (3rd generation)"), None, &cover, None).unwrap()
+            ),
             "iPhone 16e (iOS 26.2)"
         );
         assert_eq!(
-            existing_name(choose(&without("iPad mini (A17 Pro)"), None, &inner).unwrap()),
+            existing_name(choose(&without("iPad mini (A17 Pro)"), None, &inner, None).unwrap()),
             "iPad mini (6th generation) (iOS 18.6)"
         );
         let no_minis: Vec<Simulator> = sims
@@ -193,7 +227,7 @@ mod tests {
             .cloned()
             .collect();
         assert_eq!(
-            existing_name(choose(&no_minis, None, &inner).unwrap()),
+            existing_name(choose(&no_minis, None, &inner, None).unwrap()),
             "iPad (A16) (iOS 26.2)"
         );
     }
@@ -208,7 +242,7 @@ mod tests {
         let mut with_ours = sims.clone();
         with_ours.push(ours);
         let runtimes = fixture("simctl-runtimes.json");
-        match choose(&with_ours, Some(&runtimes), &cover).unwrap() {
+        match choose(&with_ours, Some(&runtimes), &cover, None).unwrap() {
             StandIn::Existing(sim) => assert_eq!(sim.udid, "OURS"),
             other => panic!("{other:?}"),
         }
@@ -221,7 +255,7 @@ mod tests {
         let runtimes = fixture("simctl-runtimes.json");
         let (cover, inner) = displays();
         assert_eq!(
-            choose(&sims, Some(&runtimes), &cover).unwrap(),
+            choose(&sims, Some(&runtimes), &cover, None).unwrap(),
             StandIn::Create(NewDevice {
                 name: "rig Duo cover".into(),
                 device_type: "com.apple.CoreSimulator.SimDeviceType.iPhone-SE-3rd-generation"
@@ -230,7 +264,7 @@ mod tests {
             })
         );
         assert_eq!(
-            choose(&sims, Some(&runtimes), &inner).unwrap(),
+            choose(&sims, Some(&runtimes), &inner, None).unwrap(),
             StandIn::Create(NewDevice {
                 name: "rig Duo inner".into(),
                 device_type: "com.apple.CoreSimulator.SimDeviceType.iPad-mini-A17-Pro".into(),
@@ -245,18 +279,18 @@ mod tests {
         let (cover, inner) = displays();
         // No runtimes to create from: the replay node, or simctl failing.
         assert_eq!(
-            existing_name(choose(&sims, None, &cover).unwrap()),
+            existing_name(choose(&sims, None, &cover, None).unwrap()),
             "iPhone 17 (iOS 26.2)"
         );
         assert_eq!(
-            existing_name(choose(&sims, None, &inner).unwrap()),
+            existing_name(choose(&sims, None, &inner, None).unwrap()),
             "iPad Pro 11-inch (M5) (iOS 26.2)"
         );
         let phones_only: Vec<Simulator> = sims
             .into_iter()
             .filter(|s| s.name.starts_with("iPhone"))
             .collect();
-        let err = choose(&phones_only, Some(r#"{"runtimes": []}"#), &inner)
+        let err = choose(&phones_only, Some(r#"{"runtimes": []}"#), &inner, None)
             .unwrap_err()
             .to_string();
         assert!(err.contains("no iPad simulator"), "{err}");
