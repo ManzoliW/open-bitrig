@@ -254,7 +254,8 @@ In the app's preview, a click taps where it lands, typing goes to the
 focused field and the wheel scrolls. It works on any Mac, including an old
 Intel one, and also where the simulator draws its screen black. rig loads
 a small helper into the Debug app it runs, which does all this through
-UIKit's public accessibility calls; your code doesn't change. Limits: only
+UIKit's accessibility calls (switching accessibility on, as UI tests do);
+your code doesn't change. Limits: only
 the app's own windows (no system alerts or keyboard), default actions
 rather than touches (no long press or drag), and iOS only for now. Off with
 `ui_control = false` under `[node]` on the Mac. See

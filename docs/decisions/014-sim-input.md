@@ -1,7 +1,15 @@
 # 014: Reading and driving the app's screen
 
-Status: built 2026-12-15 (branch `sim-input`); checked on CI's macOS runner.
-Not yet tried on the 2012 MacBook Pro.
+Status: built 2026-12-15 (branch `sim-input`). Tried from the Windows PC on
+the 2012 MacBook Pro (Intel HD 4000, iPhone SE 3rd gen on iOS 17.5, with
+the CPU-drawn preview):
+
+- `rig snapshot` listed HelloRig's four elements.
+- Two taps (by ref and by text) and a tap by point each counted, and the app
+  printed `tapped N times`.
+- `rig fill --id name --text Ada` showed "Hello, Ada!".
+- `rig press return` printed `submitted Ada`.
+- The CPU-drawn screenshot matched.
 
 ## The problem
 
@@ -24,8 +32,8 @@ idb has the same shape (private frameworks, a companion to install).
 ## What rig does instead
 
 rig already loads a helper into the Debug app it runs (013). The helper now
-also serves **UI control**, built only from public UIKit and accessibility
-calls:
+also serves **UI control**, built from public UIKit and accessibility calls
+plus one private switch (see 3):
 
 1. **One helper, two jobs.** `crates/rig-apple/src/helper.m` (was
    `cpu_preview.m`). rigd builds it once per source with the user's Xcode
@@ -45,7 +53,13 @@ calls:
 3. **The snapshot.** It walks the foreground scene's visible windows, back
    to front, collecting accessibility elements as VoiceOver would:
    `isAccessibilityElement`, else `accessibilityElements`, else subviews.
-   SwiftUI appears through its hosting view's elements. Each element gets a
+   SwiftUI appears through its hosting view's elements, but only while
+   accessibility is on: on the Mac, the first snapshot of HelloRig was
+   empty. When it loads, the helper calls `_AXSSetAutomationEnabled(1)` (and
+   `_AXSApplicationAccessibilitySetEnabled`) from the simulator's
+   `/usr/lib/libAccessibility.dylib`, the switch XCTest and KIF use, looked
+   up with `dlsym`. Where it is missing, the run goes on with UIKit's
+   elements only. Each element gets a
    ref (`e1`, `e2`…), a role from its traits (`button`, `text`, `textfield`,
    `switch`…), its label, value, accessibility identifier, frame in screen
    points, and whether it is enabled, selected or focused. Refs are held
