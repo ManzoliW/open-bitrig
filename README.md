@@ -251,7 +251,8 @@ rig wait "Hello, Ada!" --timeout 10     # until it shows (or --gone)
 ```
 
 In the app's preview, a click taps where it lands, typing goes to the
-focused field and the wheel scrolls. It works on any Mac, including an old
+focused field and the wheel scrolls (on an iPhone Duo, in the display shown,
+while it lies flat). It works on any Mac, including an old
 Intel one, and also where the simulator draws its screen black. rig loads
 a small helper into the Debug app it runs, which does all this through
 UIKit's accessibility calls (switching accessibility on, as UI tests do);

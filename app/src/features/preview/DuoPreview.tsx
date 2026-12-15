@@ -31,6 +31,7 @@ import {
 import { onFoldRequest } from "./duoEvents";
 import { formatFps } from "./geometry";
 import { RunPicker, ToolButton, useNote, useScreenshots } from "./parts";
+import { containedRect, relativePoint, screenProps, useSimInput, type Locate, type SimInput } from "./input";
 import { isBuilding, runPhase } from "./runs";
 import { useSimStream, type SimStreamState } from "./useSimStream";
 import "./duo.css";
@@ -114,6 +115,18 @@ export function DuoPreview({
   );
 
   const hasFrame = stream.src !== null;
+  // Clicks reach the display shown once it lies flat (closed, open tall or
+  // tent); a turning or partly folded book has no flat screen to map.
+  const flat = frameAt(angle, state.posture) === visible && (visible === "cover" || halfTilt(angle) < 1);
+  const locate: Locate = (e) => {
+    const img = imgs.current[visible];
+    if (!img) return null;
+    // The image box spans the whole display (both halves when open); the
+    // stand-in's screen is letterboxed inside it.
+    const screen = containedRect(img.getBoundingClientRect(), img.naturalWidth, img.naturalHeight);
+    return relativePoint(screen, e.clientX, e.clientY);
+  };
+  const input = useSimInput(client, sim.udid, live && hasFrame && flat, setNote, locate);
   const canShoot = live || hasFrame;
   const status = !live ? "stopped" : hasFrame ? "live" : "waiting";
   const statusText =
@@ -187,6 +200,7 @@ export function DuoPreview({
         imgRef={(display, img) => {
           imgs.current[display] = img;
         }}
+        input={input}
       />
       <div className="pv-note" role="status" aria-live="polite">
         {note && <span>{note}</span>}
@@ -210,6 +224,7 @@ function DuoStage({
   failed,
   badge,
   imgRef,
+  input,
 }: {
   angle: number;
   posture: PostureId;
@@ -220,6 +235,7 @@ function DuoStage({
   failed: boolean;
   badge: string | null;
   imgRef: (display: DisplayId, img: HTMLImageElement | null) => void;
+  input: SimInput | null;
 }) {
   const stage = useRef<HTMLDivElement>(null);
   const [box, setBox] = useState({ width: 0, height: 0 });
@@ -269,6 +285,7 @@ function DuoStage({
           src ? "" : "pv-skeleton",
           !src && busy ? "pv-busy" : "",
           !src && failed ? "pv-failed" : "",
+          input && src ? "pv-interactive" : "",
         ]
           .filter(Boolean)
           .join(" ")}
@@ -282,6 +299,7 @@ function DuoStage({
           ["--pv-duo-tilt" as string]: `${tilt}deg`,
           ["--pv-duo-shade" as string]: String(Math.min(0.55, tilt / 120)),
         }}
+        {...(input && src ? screenProps(input, name) : {})}
       >
         {drawn === "cover" || !src ? (
           <div className="pv-duo-screen">

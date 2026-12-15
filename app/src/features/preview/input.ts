@@ -21,6 +21,25 @@ export function relativePoint(
   return { x, y };
 }
 
+type Box = { left: number; top: number; width: number; height: number };
+
+/**
+ * Where an image of `natural` size is drawn inside `box` with
+ * `object-fit: contain`: centred, scaled to fit, letterboxed.
+ */
+export function containedRect(box: Box, naturalWidth: number, naturalHeight: number): Box {
+  if (naturalWidth <= 0 || naturalHeight <= 0 || box.width <= 0 || box.height <= 0) return box;
+  const scale = Math.min(box.width / naturalWidth, box.height / naturalHeight);
+  const width = naturalWidth * scale;
+  const height = naturalHeight * scale;
+  return {
+    left: box.left + (box.width - width) / 2,
+    top: box.top + (box.height - height) / 2,
+    width,
+    height,
+  };
+}
+
 type Key = { key: string; ctrlKey: boolean; metaKey: boolean; altKey: boolean };
 
 /**
@@ -57,21 +76,36 @@ const TYPE_BATCH_MS = 120;
 /** One scroll per this long, however fast the wheel turns. */
 const WHEEL_MS = 450;
 
+/** Where a pointer event lands on the app's screen, as fractions; null if off it. */
+export type Locate = (e: { clientX: number; clientY: number; currentTarget: HTMLElement }) => { x: number; y: number } | null;
+
+const onElement: Locate = (e) => relativePoint(e.currentTarget.getBoundingClientRect(), e.clientX, e.clientY);
+
 /**
  * Handlers for the preview's screen, acting on simulator `udid` while
- * `enabled`. `say` shows what happened.
+ * `enabled`. `say` shows what happened. `locate` maps a pointer to the
+ * screen (default: the element handling the event is the screen).
  */
-export function useSimInput(client: RigClient, udid: string, enabled: boolean, say: (note: string) => void) {
+export function useSimInput(
+  client: RigClient,
+  udid: string,
+  enabled: boolean,
+  say: (note: string) => void,
+  locate: Locate = onElement,
+) {
   const typed = useRef("");
+  // The simulator the waiting characters were typed into (a Duo can fold
+  // to the other one before they go).
+  const typedFor = useRef(udid);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastWheel = useRef(0);
   // Actions go one after another, in the order they were made.
   const queue = useRef<Promise<unknown>>(Promise.resolve());
 
-  const act = (action: UiAction, quiet = false) => {
+  const act = (action: UiAction, quiet = false, simulator = udid) => {
     queue.current = queue.current.then(async () => {
       try {
-        const acted = await client.call("sim.act", { simulator: udid, action });
+        const acted = await client.call("sim.act", { simulator, action });
         if (!quiet) say(acted.done);
       } catch (e) {
         say((e as Error).message);
@@ -84,7 +118,7 @@ export function useSimInput(client: RigClient, udid: string, enabled: boolean, s
     timer.current = null;
     const text = typed.current;
     typed.current = "";
-    if (text) act({ action: "type", text });
+    if (text) act({ action: "type", text }, false, typedFor.current);
   };
 
   // Typing still waiting goes out when the preview closes or switches.
@@ -96,7 +130,7 @@ export function useSimInput(client: RigClient, udid: string, enabled: boolean, s
 
   return {
     onClick(e: MouseEvent<HTMLElement>) {
-      const point = relativePoint(e.currentTarget.getBoundingClientRect(), e.clientX, e.clientY);
+      const point = locate(e);
       if (!point) return;
       flush();
       act({ action: "tap", target: { ...point, relative: true } });
@@ -106,6 +140,8 @@ export function useSimInput(client: RigClient, udid: string, enabled: boolean, s
       if (!input) return;
       e.preventDefault();
       if ("text" in input) {
+        if (typed.current && typedFor.current !== udid) flush();
+        typedFor.current = udid;
         typed.current += input.text;
         if (timer.current) clearTimeout(timer.current);
         timer.current = setTimeout(flush, TYPE_BATCH_MS);
@@ -126,7 +162,7 @@ export function useSimInput(client: RigClient, udid: string, enabled: boolean, s
       const now = Date.now();
       if (!direction || now - lastWheel.current < WHEEL_MS) return;
       lastWheel.current = now;
-      const point = relativePoint(e.currentTarget.getBoundingClientRect(), e.clientX, e.clientY);
+      const point = locate(e);
       const target = point ? { ...point, relative: true } : undefined;
       act({ action: "scroll", direction, target }, true);
     },
@@ -134,3 +170,14 @@ export function useSimInput(client: RigClient, udid: string, enabled: boolean, s
 }
 
 export type SimInput = NonNullable<ReturnType<typeof useSimInput>>;
+
+/** Props that make an element the app's screen: focusable, labelled, with the handlers. */
+export function screenProps(input: SimInput, name: string) {
+  return {
+    ...input,
+    tabIndex: 0,
+    role: "application",
+    "aria-label": `${name}: click to tap, type to enter text`,
+    title: "Click to tap · type into the focused field · scroll with the wheel",
+  };
+}

@@ -93,7 +93,8 @@ plus one private switch (see 3):
      the agent a round trip.
    - The preview: on a live iOS run, a click taps where it lands, typed
      keys go to the focused field (batched), paste types, and the wheel
-     scrolls the view under the pointer.
+     scrolls the view under the pointer. On an emulated iPhone Duo, input
+     goes to the display shown (cover or inner).
 
 `Xcode::Replay` answers from `fixtures/replay-run/ui.json`, so the whole
 path (CLI and MCP to the PC's rigd, then over a paired link to a replayed
@@ -122,9 +123,10 @@ runs HelloRig with the helper and checks four things:
   helper.
 - **iOS only.** Android errors for now. `uiautomator dump` and `adb shell
   input` would be the Android side.
-- **The Duo preview isn't clickable yet.** Its split, letterboxed halves
-  need their own click mapping. The CLI and MCP drive either display
-  (`--display` / `display`).
+- **The Duo preview takes clicks only while flat.** Closed, open tall or
+  tent, a click is mapped through the stand-in's letterboxed screen (across
+  both halves when open) to the display shown. Partly folded or mid-turn,
+  the halves are turned in 3D and clicks are ignored.
 
 ## Security
 
