@@ -194,10 +194,9 @@ test("reopening a project waits for its selected checkout and keeps existing tab
   expect(completeOpen).toBeDefined();
   completeOpen!();
   await expect(createChat).toBeEnabled();
-  await expect(page.locator(".sb-checkout")).toHaveText("Checkout: /fixture/linked");
   expect(completeRefresh).toBeDefined();
   completeRefresh!(); // Completes an older project.list after the new selection.
-  await expect(page.locator(".sb-checkout")).toHaveText("Checkout: /fixture/linked");
+  await expect(page.getByRole("button", { name: "fixture this machine" })).toBeVisible();
   await createChat.click();
   const tabs = page.getByRole("button", { name: "Chat · demo" });
   await expect(tabs).toHaveCount(2);

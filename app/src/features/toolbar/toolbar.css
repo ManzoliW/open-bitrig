@@ -232,3 +232,26 @@
     display: none;
   }
 }
+
+/* A quiet window toolbar, with a generous empty drag area. */
+.toolbar { gap: 10px; border-bottom-color: transparent; }
+.macos-window .toolbar { background: var(--bg); }
+.toolbar .panel-toggle, .toolbar .tb-new {
+  width: 36px;
+  height: 36px;
+  justify-content: center;
+  padding: 0;
+  color: var(--text);
+  background: color-mix(in srgb, var(--panel-2) 60%, transparent);
+  border: 1px solid color-mix(in srgb, var(--line) 80%, transparent);
+  border-radius: 50%;
+  box-shadow: inset 0 1px 1px rgba(255,255,255,.55);
+}
+.toolbar .panel-toggle[aria-pressed="true"] { color: var(--text); background: var(--panel-2); }
+.toolbar-title { font-size: 14px; font-weight: 600; color: var(--text); padding-left: 2px; }
+.toolbar .spacer { align-self: stretch; min-width: 40px; }
+@media (max-width: 850px) { .toolbar-title { display: block; } }
+.toolbar.sidebar-open .window-controls-space { width: max(76px, calc(var(--sidebar-width) - 62px)); }
+.macos-window .toolbar.sidebar-open {
+  background: linear-gradient(to right, var(--panel) 0, var(--panel) var(--sidebar-width), var(--bg) var(--sidebar-width));
+}

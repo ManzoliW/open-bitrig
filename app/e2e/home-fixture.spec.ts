@@ -17,8 +17,9 @@ test.afterAll(async () => { await server?.close(); });
 
 test("panels start closed and remember the user's choices", async ({ page }) => {
   await page.goto(`${base}/e2e/fixtures/visual.html`);
-  await expect(page.getByRole("heading", { name: "What will you build?" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "What app do you want to build?" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Show sidebar" })).toHaveAttribute("aria-pressed", "false");
+  await page.getByRole("button", { name: "Continue" }).click();
   await expect(page.getByRole("button", { name: "Show preview" })).toHaveAttribute("aria-pressed", "false");
   await expect(page.locator(".sidebar")).toBeHidden();
   await expect(page.getByText("No app running")).toBeHidden();
@@ -28,12 +29,14 @@ test("panels start closed and remember the user's choices", async ({ page }) => 
   await expect(page.getByRole("button", { name: "New chat for OpenBitRig (fixture)" })).toBeAttached();
   await expect(page.getByText("No app running")).toBeVisible();
   await page.reload();
+  await page.getByRole("button", { name: "Continue" }).click();
   await expect(page.getByRole("button", { name: "Hide sidebar" })).toHaveAttribute("aria-pressed", "true");
   await expect(page.getByRole("button", { name: "Hide preview" })).toHaveAttribute("aria-pressed", "true");
   await page.getByRole("button", { name: "Hide sidebar" }).click();
   await page.getByRole("button", { name: "Hide preview" }).click();
   await page.reload();
   await expect(page.getByRole("button", { name: "Show sidebar" })).toBeVisible();
+  await page.getByRole("button", { name: "Continue" }).click();
   await expect(page.getByRole("button", { name: "Show preview" })).toBeVisible();
 });
 

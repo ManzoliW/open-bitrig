@@ -12,7 +12,7 @@
         "dragDropEnabled": false,
         "titleBarStyle": "Overlay",
         "hiddenTitle": true,
-        "trafficLightPosition": { "x": 18, "y": 18 },
+        "trafficLightPosition": { "x": 28, "y": 28 },
         "transparent": true,
         "backgroundColor": "#00000000",
         "windowEffects": {

@@ -237,3 +237,33 @@
   color: var(--accent);
   background: var(--hover);
 }
+
+/* Workspace navigation follows the hierarchy of the desktop sidebar. */
+.sidebar { background: #252528; color: #dedee0; }
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) .sidebar { background: #ececef; color: #47474a; }
+}
+:root[data-theme="light"] .sidebar { background: #ececef; color: #47474a; }
+.sb-machine {
+  display: flex; align-items: center; gap: 9px; min-width: 0;
+  padding: 14px 16px 9px; font-size: 13px; font-weight: 600;
+}
+.sb-machine svg { flex: none; color: #858588; }
+.sb-machine span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sb-navigation { padding: 0 10px 8px; }
+.sb-nav-item {
+  width: 100%; min-height: 34px; display: flex; align-items: center; gap: 10px;
+  padding: 0 10px; border: 0; border-radius: 7px; background: transparent;
+  color: inherit; font-size: 13px; text-align: left;
+}
+.sb-nav-item:hover, .sb-nav-item.selected { background: rgba(125, 125, 132, .13); }
+.sb-search { margin: 4px 0; width: 100%; }
+.sb-header { height: 32px; padding: 0 14px 0 18px; }
+.sb-title { text-transform: none; letter-spacing: 0; font-size: 11px; color: #818185; }
+.sidebar .scroll { padding: 0 10px 12px; }
+.sb-toggle { padding: 8px 6px; gap: 7px; font-size: 13px; font-weight: 600; }
+.sb-chevron { width: 12px; }
+.sb-folder { color: #88888d; }
+.sb-children { padding-left: 24px; }
+.sb-row { position: relative; min-width: 0; }
+.sb-actions { position: absolute; right: 0; padding-left: 3px; background: var(--panel); }
