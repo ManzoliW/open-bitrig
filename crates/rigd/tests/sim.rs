@@ -34,6 +34,7 @@ async fn paired() -> (Server, Server, Client) {
         bind: "127.0.0.1".into(),
         port: 0,
         discovery: false,
+        cpu_preview: false,
     };
     let xcode = Some(Xcode::replay(fixture(), Duration::from_millis(20)));
     let mac_server = start_with(move |s| {

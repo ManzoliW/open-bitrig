@@ -625,6 +625,7 @@ pub fn node_run(
         scheme: options.scheme.clone(),
         configuration: options.configuration.clone(),
         udid: udid.clone(),
+        cpu_preview: state.node_config.cpu_preview,
     };
     let request = BuildRequest {
         root: dirs.tree,

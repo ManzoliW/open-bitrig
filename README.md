@@ -254,10 +254,22 @@ an approximation: size classes match, hinge events and the Duo-only iOS
 
 ### Old Macs
 
-On Macs too old for current macOS (such as a 2012 MacBook Pro running it
-through a patcher), the iOS 26 simulator can run apps but draws
-its screen black: `xcrun simctl io booted screenshot` shows the same. An
-older iOS runtime may draw.
+On Macs too old for current macOS (such as a 2012 MacBook Pro with an Intel
+HD 4000, running it through a patcher), the simulator runs apps but its
+screen is black or garbled, on iOS 26 and iOS 17 alike: the GPU cannot drive
+it. Turn on the **CPU-drawn preview** in that Mac's `~/.rig/config.toml`:
+
+```toml
+[node]
+cpu_preview = true
+```
+
+Then restart its `rigd`. On each run, rig builds a small helper with that Mac's
+Xcode (once) and loads it into the Debug app. Your code doesn't change. The
+app draws its own windows on the CPU, and the preview, `rig shot` and MCP
+screenshots show those frames, Duo runs included. Not shown: the status
+bar, the keyboard and anything drawn with Metal (games, maps, video). See
+[docs/decisions/013-cpu-preview.md](docs/decisions/013-cpu-preview.md).
 
 ## Agents
 
@@ -333,6 +345,7 @@ port = 7420
 bind = "0.0.0.0"     # the node listener, for paired machines (TLS)
 port = 7421
 discovery = true     # mDNS: advertise this node, find others
+cpu_preview = false  # Mac node: draw the app on the CPU for the preview (old GPUs)
 
 [log]
 level = "info"       # RUST_LOG overrides this

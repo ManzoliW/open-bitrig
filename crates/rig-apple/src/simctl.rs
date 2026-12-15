@@ -7,6 +7,7 @@ use rig_proto::methods::{JobStatus, Simulator};
 use tokio::process::Command;
 use tokio::sync::{mpsc, oneshot};
 
+use crate::cpu_preview;
 use crate::limit::{limits, output};
 use crate::sim::{NewDevice, default_device, find_app, parse_devices, products_dir};
 use crate::xcode::read_lines;
@@ -134,6 +135,56 @@ async fn terminate(udid: &str, bundle: &str, log: &LogSender) {
     }
 }
 
+/// Whether the app with `bundle` runs on simulator `udid`; `None` when
+/// that cannot be told (the call failed), which is not taken as stuck.
+async fn app_running(udid: &str, bundle: &str) -> Option<bool> {
+    let mut command = simctl();
+    command.args(["spawn", udid, "launchctl", "list"]);
+    output(command, "simctl spawn launchctl", Some(udid), limits::SPAWN)
+        .await
+        .ok()
+        .map(|list| crate::sim::lists_app(&list, bundle))
+}
+
+/// Shuts simulator `udid` down and boots it again, saying how it went.
+async fn restart(udid: &str, log: &LogSender) {
+    let _ = log.send(format!("rig: restarting simulator {udid}"));
+    let mut shutdown = simctl();
+    shutdown.args(["shutdown", udid]);
+    let restarted = match output(shutdown, "simctl shutdown", Some(udid), limits::SHUTDOWN).await {
+        Ok(_) => boot(udid).await,
+        Err(e) => Err(e),
+    };
+    let _ = log.send(match restarted {
+        Ok(()) => format!(
+            "rig: simulator {udid} restarted; try again. If it fails the same way, this Mac's GPU \
+             may not run this simulator (see docs/decisions/013-cpu-preview.md)"
+        ),
+        Err(e) => format!("rig: could not restart simulator {udid}: {e}"),
+    });
+}
+
+/// Loads the CPU-drawn preview's helper into the app `command` launches.
+/// Without it (the helper does not build), the run goes on as usual.
+async fn cpu_preview_env(
+    command: &mut Command,
+    udid: &str,
+    log: &LogSender,
+) -> Option<cpu_preview::Frames> {
+    let dylib = match cpu_preview::ensure_helper().await {
+        Ok(dylib) => dylib,
+        Err(e) => {
+            let _ = log.send(format!("rig: no CPU-drawn preview: {e}"));
+            return None;
+        }
+    };
+    let frames = cpu_preview::Frames::new(udid);
+    for (key, value) in cpu_preview::launch_env(&dylib, frames.dir()) {
+        command.env(key, value);
+    }
+    Some(frames)
+}
+
 pub async fn launch(
     request: LaunchRequest,
     log: LogSender,
@@ -179,6 +230,13 @@ pub async fn launch(
         .args([&request.udid, &bundle])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    // Removes the CPU-drawn frame when the run ends, however it ends, so
+    // screenshots go back to the simulator's screen.
+    let _frames = if request.cpu_preview {
+        cpu_preview_env(&mut command, &request.udid, &log).await
+    } else {
+        None
+    };
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(e) => return BuildOutcome::failed(format!("cannot run simctl launch: {e}")),
@@ -192,15 +250,38 @@ pub async fn launch(
 
     let mut exit = None;
     let mut stopped = false;
+    let mut stuck = false;
     let mut lines_open = true;
+    // Until the app prints something, or is seen running: a launch the
+    // simulator took and never did would otherwise wait forever.
+    let mut unconfirmed = true;
+    let check = tokio::time::sleep(limits::START);
+    tokio::pin!(check);
     while exit.is_none() || lines_open {
         tokio::select! {
             line = lines.recv(), if lines_open => match line {
                 Some(line) if crate::sim::is_launch_line(&line, &bundle) => {}
-                Some(line) => { let _ = log.send(line); }
+                Some(line) => { unconfirmed = false; let _ = log.send(line); }
                 None => lines_open = false,
             },
             status = child.wait(), if exit.is_none() => exit = Some(status),
+            () = &mut check, if unconfirmed && exit.is_none() => {
+                unconfirmed = false;
+                if app_running(&request.udid, &bundle).await == Some(false) {
+                    stuck = true;
+                    let _ = log.send(format!(
+                        "rig: the app did not start in {} s: the simulator took the request to \
+                         open it and did nothing",
+                        limits::START.as_secs(),
+                    ));
+                    let _ = child.kill().await;
+                    exit = Some(child.wait().await);
+                    // The request stays queued in the simulator and blocks
+                    // every later one (even `simctl terminate`) until it
+                    // restarts.
+                    restart(&request.udid, &log).await;
+                }
+            }
             _ = &mut cancel, if !stopped && exit.is_none() => {
                 stopped = true;
                 let _ = log.send("rig: stopping the app".to_owned());
@@ -218,6 +299,13 @@ pub async fn launch(
     }
     for reader in readers.into_iter().flatten() {
         let _ = reader.await;
+    }
+    if stuck {
+        return BuildOutcome::failed(format!(
+            "the app did not start on simulator {} in {} s",
+            request.udid,
+            limits::START.as_secs()
+        ));
     }
     if stopped {
         return BuildOutcome {
@@ -303,7 +391,9 @@ mod tests {
             scheme: None,
             configuration: None,
             udid: chosen.udid.clone(),
+            cpu_preview: false,
         };
+        let request_again = request.clone();
         let run = tokio::spawn(async move { Xcode::Real.launch(request, log, cancel).await });
         let mut seen = String::new();
         // A cold simulator on a busy CI runner can take minutes to start the app.
@@ -342,5 +432,47 @@ mod tests {
             .expect("the run stops")
             .unwrap();
         assert_eq!(outcome.status, JobStatus::Cancelled, "{outcome:?}");
+
+        // Again with the CPU-drawn preview: the helper is built with this
+        // Xcode, loaded into the app, and its frames become the screenshot.
+        let (log, mut lines) = mpsc::unbounded_channel();
+        let (stop, cancel) = oneshot::channel();
+        let request = LaunchRequest {
+            cpu_preview: true,
+            ..request_again
+        };
+        let udid = chosen.udid.clone();
+        let run = tokio::spawn(async move { Xcode::Real.launch(request, log, cancel).await });
+        let mut seen = String::new();
+        let frame = tokio::time::timeout(Duration::from_secs(300), async {
+            loop {
+                while let Ok(line) = lines.try_recv() {
+                    seen.push_str(&line);
+                    seen.push('\n');
+                }
+                if let Some(frame) = crate::cpu_preview::latest_frame(&udid) {
+                    return frame;
+                }
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+        })
+        .await;
+        let frame = frame.unwrap_or_else(|_| panic!("no CPU-drawn frame:\n{seen}"));
+        assert_eq!(&frame[1..4], b"PNG");
+        let shot = xcode.screenshot(&udid, ImageType::Jpeg).await.unwrap();
+        assert_eq!(&shot[1..4], b"PNG", "the screenshot is the app's frame");
+        if let Some(dir) = std::env::var_os("RIG_TEST_SHOTS") {
+            std::fs::write(Path::new(&dir).join("hellorig-cpu.png"), &frame).unwrap();
+        }
+        stop.send(()).unwrap();
+        let outcome = tokio::time::timeout(Duration::from_secs(30), run)
+            .await
+            .expect("the run stops")
+            .unwrap();
+        assert_eq!(outcome.status, JobStatus::Cancelled, "{outcome:?}");
+        assert!(
+            crate::cpu_preview::latest_frame(&udid).is_none(),
+            "the frame outlived the run"
+        );
     }
 }

@@ -31,10 +31,21 @@ pub(crate) mod limits {
     pub const BOOT: Duration = Duration::from_secs(900);
     /// `simctl install`.
     pub const INSTALL: Duration = Duration::from_secs(180);
+    /// An app that has printed nothing this long after `simctl launch` is
+    /// looked for in the simulator; not running means the launch is stuck
+    /// (a 2012 MacBook Pro's iPad simulator took the request to open it and
+    /// never did).
+    pub const START: Duration = Duration::from_secs(120);
+    /// `simctl shutdown`, restarting a simulator whose launch got stuck.
+    pub const SHUTDOWN: Duration = Duration::from_secs(60);
+    /// `simctl spawn … launchctl list`, looking for the app.
+    pub const SPAWN: Duration = Duration::from_secs(20);
     /// `simctl terminate`.
     pub const TERMINATE: Duration = Duration::from_secs(10);
     /// `simctl io screenshot`.
     pub const SCREENSHOT: Duration = Duration::from_secs(20);
+    /// `clang`, building the CPU-drawn preview's helper (one small file).
+    pub const COMPILE: Duration = Duration::from_secs(120);
     /// `plutil`, reading the app's bundle id.
     pub const PLUTIL: Duration = Duration::from_secs(10);
 }
