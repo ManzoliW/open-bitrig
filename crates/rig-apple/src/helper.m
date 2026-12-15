@@ -16,7 +16,9 @@
 //   request. Actions use public UIKit and accessibility calls
 //   (accessibilityActivate, UIControl actions, UITextInput), so they work
 //   on any Mac and also when the screen draws black; they reach the app's
-//   own windows only, not system alerts or the keyboard.
+//   own windows only, not system alerts or the keyboard. The one private
+//   call is the switch that makes SwiftUI build its accessibility elements
+//   (as UI tests do), looked up at run time.
 //
 // Nothing happens without RIG_DIR. See docs/decisions/013 and 014.
 
@@ -26,6 +28,7 @@
 #import <netinet/in.h>
 #import <sys/socket.h>
 #import <unistd.h>
+#import <dlfcn.h>
 
 static NSString *rigDir;
 
@@ -598,6 +601,23 @@ static NSDictionary *rigPerform(NSDictionary *request) {
     return @{@"ok": @NO, @"error": error ?: @"failed"};
 }
 
+// SwiftUI builds its accessibility elements only while something asks for
+// them (VoiceOver, or UI tests). Turn on the switch XCTest and KIF use, in
+// the simulator's own libAccessibility; looked up at run time, so a
+// runtime without it just gives UIKit's elements.
+static void rigEnableAccessibility(void) {
+    void *ax = dlopen("/usr/lib/libAccessibility.dylib", RTLD_LAZY | RTLD_LOCAL);
+    if (!ax) {
+        NSLog(@"rig: no libAccessibility; SwiftUI elements may be missing");
+        return;
+    }
+    void (*setAutomation)(int) = (void (*)(int))dlsym(ax, "_AXSSetAutomationEnabled");
+    if (setAutomation) setAutomation(1);
+    void (*setApp)(int) = (void (*)(int))dlsym(ax, "_AXSApplicationAccessibilitySetEnabled");
+    if (setApp) setApp(1);
+    if (!setAutomation && !setApp) NSLog(@"rig: cannot turn on accessibility; SwiftUI elements may be missing");
+}
+
 // ------------------------------------------------------------- the server
 
 static NSString *rigToken;
@@ -693,6 +713,7 @@ __attribute__((constructor)) static void rigLoad(void) {
     rigDir = [dir copy];
     BOOL frames = [env[@"RIG_FRAMES"] isEqualToString:@"1"];
     rigToken = [env[@"RIG_CONTROL_TOKEN"] copy];
+    if (rigToken.length) rigEnableAccessibility();
     [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidFinishLaunchingNotification
                                                     object:nil
                                                      queue:NSOperationQueue.mainQueue
