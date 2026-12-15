@@ -8,5 +8,8 @@ export default defineConfig({
   retries: 0,
   workers: 1,
   reporter: [["list"]],
-  use: { browserName: "chromium", trace: "retain-on-failure" },
+  // A click or a key that can't happen fails on its own line, rather than
+  // using up the whole test's time: macOS CI runners have hung one test a
+  // run, and the 60 s timeout didn't say where.
+  use: { browserName: "chromium", trace: "retain-on-failure", actionTimeout: 15_000 },
 });

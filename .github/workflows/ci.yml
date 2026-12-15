@@ -86,6 +86,14 @@ jobs:
         run: |
           npx playwright install --with-deps chromium
           npm run e2e
+      - name: Keep the end-to-end traces of failed tests
+        if: failure()
+        uses: actions/upload-artifact@v5
+        with:
+          name: e2e-traces-${{ matrix.os }}
+          path: app/test-results/
+          if-no-files-found: ignore
+          retention-days: 7
 
   desktop:
     name: desktop app (${{ matrix.os }})
