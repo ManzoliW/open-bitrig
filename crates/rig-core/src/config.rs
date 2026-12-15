@@ -55,6 +55,11 @@ pub struct NodeConfig {
     /// black). Debug apps get a small helper loaded into them; Metal
     /// content stays blank. See docs/decisions/013-cpu-preview.md.
     pub cpu_preview: bool,
+    /// On a Mac build node: let rig read the running app's accessibility
+    /// elements and act on them (tap, fill, type, scroll), for agents and
+    /// clicks on the preview. Debug apps run by rig get a small helper
+    /// loaded into them. See docs/decisions/014-sim-input.md.
+    pub ui_control: bool,
 }
 
 impl Default for NodeConfig {
@@ -64,6 +69,7 @@ impl Default for NodeConfig {
             port: rig_proto::DEFAULT_NODE_PORT,
             discovery: true,
             cpu_preview: false,
+            ui_control: true,
         }
     }
 }

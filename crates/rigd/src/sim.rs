@@ -28,10 +28,11 @@ use rig_core::client::Client;
 use rig_proto::frame::{FrameHeader, FrameKind, encode_frame};
 use rig_proto::methods::{
     BuildOptions, DuoSimulators, JobDone, JobDoneParams, JobInfo, JobStatus, NodeParams,
-    PLATFORM_ANDROID, PLATFORM_IOS, RunDisplay, RunStartParams, Screenshot, SimParams, SimStream,
-    SimctlBoot, SimctlDuo, SimctlList, SimctlRun, SimctlRunParams, SimctlScreenshot,
-    SimctlStreamParams, SimctlStreamStart, SimctlStreamStop, Simulator, StreamParams,
-    TARGET_IOS_SIM, UdidParams,
+    PLATFORM_ANDROID, PLATFORM_IOS, RunDisplay, RunStartParams, Screenshot, SimActParams,
+    SimParams, SimStream, SimWaitParams, SimctlAct, SimctlActParams, SimctlBoot, SimctlDuo,
+    SimctlList, SimctlRun, SimctlRunParams, SimctlScreenshot, SimctlSnapshot, SimctlStreamParams,
+    SimctlStreamStart, SimctlStreamStop, Simulator, StreamParams, TARGET_IOS_SIM, UdidParams,
+    UiActed, UiSnapshot, UiTree,
 };
 use rig_proto::presets::{DEVICE_IPHONE_DUO, DISPLAY_COVER, DISPLAY_INNER, find_preset};
 use rig_proto::rpc::RpcError;
@@ -144,6 +145,116 @@ pub async fn screenshot(state: &ServerState, params: SimParams) -> Result<Screen
         .await
         .map_err(|e| failed(format!("node {node}: {e}")))?;
     Ok(Screenshot { simulator, png })
+}
+
+// ------------------------------------------------------------ app UI
+
+/// How often `sim.wait` looks at the screen.
+const WAIT_STEP: Duration = Duration::from_millis(300);
+/// `sim.wait`'s default and longest wait.
+const WAIT_DEFAULT: Duration = Duration::from_secs(10);
+const WAIT_MOST: Duration = Duration::from_secs(120);
+
+/// The simulator a UI call is for: the one named; else the newest run's
+/// still going (on that node, when one is named); else the booted one.
+async fn ui_sim(
+    state: &ServerState,
+    node: Option<&str>,
+    simulator: Option<&str>,
+) -> Result<(String, Arc<Client>, Simulator), RpcError> {
+    if android::is_local(state, node, simulator).await {
+        return Err(failed(
+            "reading and driving the app's UI works on iOS simulators for now; on Android, use \
+             `adb shell uiautomator dump` and `adb shell input`",
+        ));
+    }
+    let newest_run = || {
+        state
+            .jobs
+            .list()
+            .into_iter()
+            .filter(|job| job.kind == "run" && job.status == JobStatus::Running)
+            .filter(|job| node.is_none_or(|node| node == job.node))
+            .find_map(|job| job.simulator.filter(|s| !s.is_android()))
+            .map(|s| s.udid)
+    };
+    let params = SimParams {
+        node: node.map(str::to_owned),
+        simulator: simulator.map(str::to_owned).or_else(newest_run),
+    };
+    looked_at(state, &params).await
+}
+
+async fn node_tree(node: &str, client: &Client, udid: &str) -> Result<UiTree, RpcError> {
+    client
+        .call::<SimctlSnapshot>(UdidParams {
+            udid: udid.to_owned(),
+        })
+        .await
+        .map_err(|e| failed(format!("node {node}: {e}")))
+}
+
+/// `sim.snapshot`.
+pub async fn ui_snapshot(state: &ServerState, params: SimParams) -> Result<UiSnapshot, RpcError> {
+    let (node, client, simulator) =
+        ui_sim(state, params.node.as_deref(), params.simulator.as_deref()).await?;
+    let tree = node_tree(&node, &client, &simulator.udid).await?;
+    Ok(UiSnapshot { simulator, tree })
+}
+
+/// `sim.act`.
+pub async fn ui_act(state: &ServerState, params: SimActParams) -> Result<UiActed, RpcError> {
+    let (node, client, simulator) =
+        ui_sim(state, params.node.as_deref(), params.simulator.as_deref()).await?;
+    let done = client
+        .call::<SimctlAct>(SimctlActParams {
+            udid: simulator.udid.clone(),
+            action: params.action,
+        })
+        .await
+        .map_err(|e| failed(format!("node {node}: {e}")))?;
+    Ok(UiActed { simulator, done })
+}
+
+/// `sim.wait`: looks at the screen until it shows the text (or, with
+/// `gone`, stops showing it). An app still starting is waited for too.
+pub async fn ui_wait(state: &ServerState, params: SimWaitParams) -> Result<UiSnapshot, RpcError> {
+    if params.text.trim().is_empty() {
+        return Err(RpcError::invalid_params("say what text to wait for"));
+    }
+    let limit = params
+        .timeout_ms
+        .map_or(WAIT_DEFAULT, Duration::from_millis)
+        .min(WAIT_MOST);
+    let (node, client, simulator) =
+        ui_sim(state, params.node.as_deref(), params.simulator.as_deref()).await?;
+    let deadline = Instant::now() + limit;
+    loop {
+        let looked = node_tree(&node, &client, &simulator.udid).await;
+        if let Ok(tree) = &looked
+            && tree.shows(&params.text) != params.gone
+        {
+            let tree = looked.expect("checked");
+            return Ok(UiSnapshot { simulator, tree });
+        }
+        if Instant::now() >= deadline {
+            let what = if params.gone {
+                "is still on screen"
+            } else {
+                "did not appear"
+            };
+            let screen = match looked {
+                Ok(tree) => format!("the screen has:\n{tree}"),
+                Err(e) => e.message,
+            };
+            return Err(failed(format!(
+                "{:?} {what} in {} s; {screen}",
+                params.text,
+                limit.as_secs_f64()
+            )));
+        }
+        tokio::time::sleep(WAIT_STEP).await;
+    }
 }
 
 /// Stream ids this PC gives nodes; unique while `rigd` runs.
@@ -600,6 +711,32 @@ impl<T> Drop for Tasks<T> {
     }
 }
 
+fn ui_control_on(state: &ServerState) -> Result<(), RpcError> {
+    if state.node_config.ui_control {
+        Ok(())
+    } else {
+        Err(failed(
+            "UI control is off on this Mac: set `ui_control = true` under [node] in its rig \
+             config, restart rigd and run the app again",
+        ))
+    }
+}
+
+/// `simctl.snapshot` on the node.
+pub async fn node_snapshot(state: &ServerState, udid: &str) -> Result<UiTree, RpcError> {
+    ui_control_on(state)?;
+    build::xcode(state)?.ui_snapshot(udid).await.map_err(failed)
+}
+
+/// `simctl.act` on the node.
+pub async fn node_act(state: &ServerState, params: SimctlActParams) -> Result<String, RpcError> {
+    ui_control_on(state)?;
+    build::xcode(state)?
+        .ui_act(&params.udid, &params.action)
+        .await
+        .map_err(failed)
+}
+
 /// `simctl.duo` on the node: the iPhone Duo's stand-ins.
 pub async fn node_duo(state: &ServerState) -> Result<DuoSimulators, RpcError> {
     build::xcode(state)?.duo_stand_ins().await.map_err(failed)
@@ -626,6 +763,7 @@ pub fn node_run(
         configuration: options.configuration.clone(),
         udid: udid.clone(),
         cpu_preview: state.node_config.cpu_preview,
+        ui_control: state.node_config.ui_control,
     };
     let request = BuildRequest {
         root: dirs.tree,

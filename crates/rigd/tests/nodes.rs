@@ -23,6 +23,7 @@ fn node_config() -> NodeConfig {
         port: 0,
         discovery: false,
         cpu_preview: false,
+        ui_control: true,
     }
 }
 

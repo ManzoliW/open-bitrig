@@ -12,15 +12,15 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use rig_proto::methods::{
-    BuildOptions, Diagnostic, DuoSimulators, JobStatus, Simulator, XcodeList,
+    BuildOptions, Diagnostic, DuoSimulators, JobStatus, Simulator, UiAction, UiTree, XcodeList,
 };
 use rig_proto::presets::{DISPLAY_COVER, DISPLAY_INNER, iphone_duo};
 use tokio::sync::{mpsc, oneshot};
 
 pub mod container;
-pub mod cpu_preview;
 pub mod destinations;
 pub mod duo;
+pub mod helper;
 mod limit;
 pub mod list;
 mod replay;
@@ -28,6 +28,7 @@ pub mod results;
 pub mod sim;
 #[cfg(target_os = "macos")]
 mod simctl;
+pub mod ui;
 #[cfg(target_os = "macos")]
 mod xcode;
 
@@ -81,9 +82,10 @@ pub struct LaunchRequest {
     /// Default: `Debug`, like the build.
     pub configuration: Option<String>,
     pub udid: String,
-    /// Draw the app's screen on the CPU for the preview (see
-    /// [`cpu_preview`]).
+    /// Draw the app's screen on the CPU for the preview (see [`helper`]).
     pub cpu_preview: bool,
+    /// Let rig read and drive the app's UI (see [`ui`]).
+    pub ui_control: bool,
 }
 
 /// A screenshot's file format.
@@ -202,11 +204,29 @@ impl Xcode {
             #[cfg(target_os = "macos")]
             // The app's own CPU-drawn frame while one is running with it:
             // the simulator's screen is black on the Macs that need it.
-            Xcode::Real => match cpu_preview::latest_frame(udid) {
+            Xcode::Real => match helper::latest_frame(udid) {
                 Some(frame) => Ok(frame),
                 None => simctl::screenshot(udid, kind).await,
             },
             Xcode::Replay { fixture, .. } => replay::screenshot(fixture, udid, kind),
+        }
+    }
+
+    /// The accessibility elements of the app rig runs on simulator `udid`.
+    pub async fn ui_snapshot(&self, udid: &str) -> Result<UiTree, AppleError> {
+        match self {
+            #[cfg(target_os = "macos")]
+            Xcode::Real => ui::snapshot(udid).await,
+            Xcode::Replay { fixture, .. } => replay::ui_snapshot(fixture, udid),
+        }
+    }
+
+    /// Does `action` in the app rig runs on simulator `udid`.
+    pub async fn ui_act(&self, udid: &str, action: &UiAction) -> Result<String, AppleError> {
+        match self {
+            #[cfg(target_os = "macos")]
+            Xcode::Real => ui::act(udid, action).await,
+            Xcode::Replay { fixture, .. } => replay::ui_act(fixture, udid, action),
         }
     }
 

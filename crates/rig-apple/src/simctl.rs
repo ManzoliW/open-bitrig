@@ -7,7 +7,7 @@ use rig_proto::methods::{JobStatus, Simulator};
 use tokio::process::Command;
 use tokio::sync::{mpsc, oneshot};
 
-use crate::cpu_preview;
+use crate::helper::{self, Features, RunDir};
 use crate::limit::{limits, output};
 use crate::sim::{NewDevice, default_device, find_app, parse_devices, products_dir};
 use crate::xcode::read_lines;
@@ -164,25 +164,35 @@ async fn restart(udid: &str, log: &LogSender) {
     });
 }
 
-/// Loads the CPU-drawn preview's helper into the app `command` launches.
-/// Without it (the helper does not build), the run goes on as usual.
-async fn cpu_preview_env(
+/// Loads rig's helper into the app `command` launches, for the CPU-drawn
+/// preview and UI control. Without it (the helper does not build), the run
+/// goes on as usual.
+async fn helper_env(
     command: &mut Command,
     udid: &str,
+    features: Features,
     log: &LogSender,
-) -> Option<cpu_preview::Frames> {
-    let dylib = match cpu_preview::ensure_helper().await {
+) -> Option<RunDir> {
+    let dylib = match helper::ensure_helper().await {
         Ok(dylib) => dylib,
         Err(e) => {
-            let _ = log.send(format!("rig: no CPU-drawn preview: {e}"));
+            let _ = log.send(format!(
+                "rig: no CPU-drawn preview or UI control (the helper did not build): {e}"
+            ));
             return None;
         }
     };
-    let frames = cpu_preview::Frames::new(udid);
-    for (key, value) in cpu_preview::launch_env(&dylib, frames.dir()) {
+    let run = match RunDir::new(udid, features) {
+        Ok(run) => run,
+        Err(e) => {
+            let _ = log.send(format!("rig: no CPU-drawn preview or UI control: {e}"));
+            return None;
+        }
+    };
+    for (key, value) in run.launch_env(&dylib, features) {
         command.env(key, value);
     }
-    Some(frames)
+    Some(run)
 }
 
 pub async fn launch(
@@ -230,10 +240,14 @@ pub async fn launch(
         .args([&request.udid, &bundle])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    // Removes the CPU-drawn frame when the run ends, however it ends, so
-    // screenshots go back to the simulator's screen.
-    let _frames = if request.cpu_preview {
-        cpu_preview_env(&mut command, &request.udid, &log).await
+    // Emptied when the run ends, however it ends, so screenshots go back
+    // to the simulator's screen and UI calls say no app runs.
+    let features = Features {
+        frames: request.cpu_preview,
+        control: request.ui_control,
+    };
+    let _run_dir = if features.any() {
+        helper_env(&mut command, &request.udid, features, &log).await
     } else {
         None
     };
@@ -333,7 +347,7 @@ pub async fn launch(
 mod tests {
     use std::path::Path;
 
-    use rig_proto::methods::BuildOptions;
+    use rig_proto::methods::{BuildOptions, UiAction, UiTarget};
 
     use super::*;
     use crate::{BuildRequest, Xcode, sim};
@@ -392,6 +406,7 @@ mod tests {
             configuration: None,
             udid: chosen.udid.clone(),
             cpu_preview: false,
+            ui_control: false,
         };
         let request_again = request.clone();
         let run = tokio::spawn(async move { Xcode::Real.launch(request, log, cancel).await });
@@ -433,12 +448,14 @@ mod tests {
             .unwrap();
         assert_eq!(outcome.status, JobStatus::Cancelled, "{outcome:?}");
 
-        // Again with the CPU-drawn preview: the helper is built with this
-        // Xcode, loaded into the app, and its frames become the screenshot.
+        // Again with the helper: it is built with this Xcode and loaded
+        // into the app, its frames become the screenshot, and it answers UI
+        // control.
         let (log, mut lines) = mpsc::unbounded_channel();
         let (stop, cancel) = oneshot::channel();
         let request = LaunchRequest {
             cpu_preview: true,
+            ui_control: true,
             ..request_again
         };
         let udid = chosen.udid.clone();
@@ -450,7 +467,7 @@ mod tests {
                     seen.push_str(&line);
                     seen.push('\n');
                 }
-                if let Some(frame) = crate::cpu_preview::latest_frame(&udid) {
+                if let Some(frame) = crate::helper::latest_frame(&udid) {
                     return frame;
                 }
                 tokio::time::sleep(Duration::from_millis(250)).await;
@@ -464,6 +481,63 @@ mod tests {
         if let Some(dir) = std::env::var_os("RIG_TEST_SHOTS") {
             std::fs::write(Path::new(&dir).join("hellorig-cpu.png"), &frame).unwrap();
         }
+
+        // UI control: the app's elements, then a tap, a fill and a return,
+        // each seen in the app's output and on its screen.
+        let shows = |text: &'static str| {
+            let udid = udid.clone();
+            async move {
+                let mut last = String::new();
+                let found = tokio::time::timeout(Duration::from_secs(60), async {
+                    loop {
+                        match xcode_ui_snapshot(&udid).await {
+                            Ok(tree) if tree.shows(text) => return tree,
+                            Ok(tree) => last = tree.to_string(),
+                            Err(e) => last = e.to_string(),
+                        }
+                        tokio::time::sleep(Duration::from_millis(300)).await;
+                    }
+                })
+                .await;
+                found.unwrap_or_else(|_| panic!("{text:?} never showed; the app showed:\n{last}"))
+            }
+        };
+        let tree = shows("Hello, rig!").await;
+        eprintln!("the app's elements:\n{tree}");
+        let button = tree
+            .elements
+            .iter()
+            .find(|e| e.label == "Tapped 0 times")
+            .unwrap_or_else(|| panic!("no counter button:\n{tree}"));
+        assert_eq!(button.role, "button", "{tree}");
+        let act = |action: UiAction| {
+            let udid = udid.clone();
+            async move { Xcode::Real.ui_act(&udid, &action).await.unwrap() }
+        };
+        let done = act(UiAction::Tap {
+            target: UiTarget::by_ref(&button.reference),
+        })
+        .await;
+        assert_eq!(done, "tapped button \"Tapped 0 times\"");
+        printed(&mut lines, "tapped 1 times").await;
+        shows("Tapped 1 times").await;
+
+        let name = UiTarget {
+            id: Some("name".into()),
+            ..UiTarget::default()
+        };
+        act(UiAction::Fill {
+            target: name,
+            text: "Ada".into(),
+        })
+        .await;
+        shows("Hello, Ada!").await;
+        act(UiAction::Press {
+            key: "return".into(),
+        })
+        .await;
+        printed(&mut lines, "submitted Ada").await;
+
         stop.send(()).unwrap();
         let outcome = tokio::time::timeout(Duration::from_secs(30), run)
             .await
@@ -471,8 +545,30 @@ mod tests {
             .unwrap();
         assert_eq!(outcome.status, JobStatus::Cancelled, "{outcome:?}");
         assert!(
-            crate::cpu_preview::latest_frame(&udid).is_none(),
+            crate::helper::latest_frame(&udid).is_none(),
             "the frame outlived the run"
         );
+        let ended = xcode_ui_snapshot(&udid).await.unwrap_err().to_string();
+        assert!(ended.contains("no app started by rig"), "{ended}");
+    }
+
+    /// Waits until the app prints a line with `text`.
+    async fn printed(lines: &mut mpsc::UnboundedReceiver<String>, text: &str) {
+        let mut seen = String::new();
+        let found = tokio::time::timeout(Duration::from_secs(30), async {
+            while let Some(line) = lines.recv().await {
+                seen.push_str(&line);
+                seen.push('\n');
+                if line.contains(text) {
+                    return;
+                }
+            }
+        })
+        .await;
+        assert!(found.is_ok(), "the app never printed {text:?}:\n{seen}");
+    }
+
+    async fn xcode_ui_snapshot(udid: &str) -> Result<rig_proto::methods::UiTree, AppleError> {
+        Xcode::Real.ui_snapshot(udid).await
     }
 }

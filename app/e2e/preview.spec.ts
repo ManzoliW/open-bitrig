@@ -1,6 +1,6 @@
 // The preview pane against a real rigd, with runs faked at the socket: the
 // page's WebSocket goes through Playwright, which answers `job.list`,
-// `sim.stream.*` and `sim.screenshot` itself, sends screen frames, and
+// `sim.stream.*`, `sim.screenshot` and `sim.act` itself, sends screen frames, and
 // passes everything else to rigd. No simulator needed.
 //
 // PREVIEW_SHOTS=<folder> also saves screenshots of each state in both themes.
@@ -103,11 +103,11 @@ function frame(sequence: number, payload: Buffer): Buffer {
   return Buffer.concat([header, payload]);
 }
 
-type Fake = { socket: WebSocketRoute; started: string[]; stopped: number[] };
+type Fake = { socket: WebSocketRoute; started: string[]; stopped: number[]; acts: any[] };
 
 /** Opens the UI with `jobs` as rigd's job list. */
 async function open(page: Page, jobs: JobInfo[], png?: Buffer): Promise<Fake> {
-  const fake = { started: [] as string[], stopped: [] as number[] } as Fake;
+  const fake = { started: [] as string[], stopped: [] as number[], acts: [] as any[] } as Fake;
   let done!: () => void;
   const ready = new Promise<void>((resolve) => (done = resolve));
   // Set before the page loads: a socket the app opens before the route
@@ -135,6 +135,9 @@ async function open(page: Page, jobs: JobInfo[], png?: Buffer): Promise<Fake> {
             simulator: sim(call.params.simulator),
             png: (png ?? Buffer.alloc(0)).toString("base64"),
           });
+        case "sim.act":
+          fake.acts.push({ simulator: call.params.simulator, ...call.params.action });
+          return reply(call.id, { simulator: sim(call.params.simulator), done: `did ${call.params.action.action}` });
         default:
           server.send(message);
       }
@@ -226,4 +229,41 @@ test("several runs: a picker chooses the screen, and the stream follows", async 
   await expect.poll(() => fake.stopped).toEqual([STREAM]);
   await expect(pane.getByText("Run failed")).toBeVisible();
   await shoot(page, "picker-failed");
+});
+
+test("clicks on a live iOS screen tap the app, and keys type into it", async ({ page }) => {
+  const fake = await open(page, [run("1", "running")]);
+  const pane = preview(page);
+  await expect.poll(() => fake.started).toEqual(["IOS-1"]);
+  await fake.socket.send(frame(1, appScreen(1206, 2622, 220)));
+  const screen = pane.getByRole("application", { name: /click to tap/ });
+  await expect(screen).toBeVisible();
+
+  const box = (await screen.boundingBox())!;
+  await page.mouse.click(box.x + box.width * 0.5, box.y + box.height * 0.25);
+  await expect.poll(() => fake.acts.length).toBe(1);
+  const tap = fake.acts[0];
+  expect(tap).toMatchObject({ simulator: "IOS-1", action: "tap", target: { relative: true } });
+  expect(tap.target.x).toBeCloseTo(0.5, 2);
+  expect(tap.target.y).toBeCloseTo(0.25, 2);
+  await expect(pane.getByText("did tap")).toBeVisible();
+
+  // Typed characters go together; Enter is a key of its own.
+  await page.keyboard.type("Ada");
+  await page.keyboard.press("Enter");
+  await expect
+    .poll(() => fake.acts.slice(1))
+    .toEqual([
+      { simulator: "IOS-1", action: "type", text: "Ada" },
+      { simulator: "IOS-1", action: "press", key: "return" },
+    ]);
+});
+
+test("an Android screen is not clickable yet", async ({ page }) => {
+  const fake = await open(page, [run("1", "running", pixel)]);
+  await expect.poll(() => fake.started).toEqual(["emulator-5554"]);
+  await fake.socket.send(frame(1, appScreen(1080, 2400, 140)));
+  const pane = preview(page);
+  await expect(pane.locator(".pv-device.pv-android img")).toHaveAttribute("src", /^blob:/);
+  await expect(pane.getByRole("application")).toHaveCount(0);
 });

@@ -13,6 +13,7 @@ import { useWorkspace } from "../../shell/store";
 import { formatFps, type Zoom } from "./geometry";
 import { RunPicker, ToolButton, useNote, useScreenshots, useStored } from "./parts";
 import { chosenRun, isBuilding, platformOf, previewRuns, runPhase, type Pick } from "./runs";
+import { useSimInput } from "./input";
 import { SimScreen } from "./SimScreen";
 import { useSimStream } from "./useSimStream";
 import "./preview.css";
@@ -75,6 +76,8 @@ function RunPreview({
   const shots = useScreenshots(client, sim.udid, sim.name, live, () => img.current, setNote);
 
   const hasFrame = stream.src !== null;
+  // iOS apps rig ran answer taps and keys (Android: not yet).
+  const input = useSimInput(client, sim.udid, live && hasFrame && platform === "ios", setNote);
   const canShoot = live || hasFrame;
   const status = !live ? "stopped" : hasFrame ? "live" : "waiting";
   const statusText =
@@ -134,6 +137,7 @@ function RunPreview({
         badge={isBuilding(run) ? "Building…" : null}
         onScale={setScale}
         imgRef={img}
+        input={input}
       />
       <div className="pv-note" role="status" aria-live="polite">
         {note && <span>{note}</span>}
