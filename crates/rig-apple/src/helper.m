@@ -221,9 +221,9 @@ static NSDictionary *rigSnapshot(void) {
             @"value": value,
             @"id": rigIdentifier(e),
             @"frame": @{@"x": @(f.origin.x), @"y": @(f.origin.y), @"width": @(f.size.width), @"height": @(f.size.height)},
-            @"enabled": @(!(t & UIAccessibilityTraitNotEnabled)),
-            @"selected": @(!!(t & UIAccessibilityTraitSelected)),
-            @"focused": @(rigFocused(e)),
+            @"enabled": (t & UIAccessibilityTraitNotEnabled) ? @NO : @YES,
+            @"selected": (t & UIAccessibilityTraitSelected) ? @YES : @NO,
+            @"focused": rigFocused(e) ? @YES : @NO,
         }];
     }
     UIScreen *screen = rigWindows().lastObject.windowScene.screen ?: UIScreen.mainScreen;
