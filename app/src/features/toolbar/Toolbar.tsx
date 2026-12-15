@@ -16,12 +16,14 @@ import {
   Plus,
   RefreshCw,
   Search,
+  Smartphone,
   Square,
   Sun,
   X,
 } from "lucide-react";
 import { sortedJobs, type JobState } from "../../lib/jobs";
-import { joinPath, targetName } from "../../lib/targets";
+import { DUO_TARGET, joinPath, runTarget, targetAvailable, targetName } from "../../lib/targets";
+import { requestFold } from "../preview/duoEvents";
 import { BUILD_TAB, useWorkspace } from "../../shell/store";
 import type { Command } from "../palette/Palette";
 import { Palette } from "../../shell/lazy";
@@ -44,7 +46,7 @@ import {
   type Selection,
   type SourcePick,
 } from "./selection";
-import { isMac, keyLabel, shortcutFor } from "./shortcuts";
+import { foldKeyLabel, isMac, keyLabel, shortcutFor } from "./shortcuts";
 import { currentTheme, toggleTheme, type Theme } from "./theme";
 import { useSchemes } from "./useSchemes";
 import "./toolbar.css";
@@ -86,7 +88,7 @@ export function Toolbar() {
   const source = chooseSource(ws.agents, project, lastAgent, sourcePick);
   const root = project ? sourceRoot(ws.agents, project, source) : null;
 
-  const target = sel && ws.targets.includes(sel.target) ? sel.target : "";
+  const target = sel && targetAvailable(sel.target, ws.targets) ? sel.target : "";
   // With no target picked rigd prefers a Mac, else this machine's Android SDK.
   const android =
     isAndroid(target) ||
@@ -109,7 +111,8 @@ export function Toolbar() {
         scheme: sel.scheme,
         destination: "",
         configuration: sel.configuration,
-        target,
+        // The emulated iPhone Duo is an iOS run on two simulators.
+        ...runTarget(target),
       };
       await (kind === "run" ? ws.run(path, options) : ws.build(path, options));
       setStarting(null);
@@ -130,8 +133,8 @@ export function Toolbar() {
   const [palette, setPalette] = useState(false);
 
   // Shortcuts, in the capture phase so a terminal does not see Ctrl+K.
-  const actions = useRef({ run, build, stop });
-  actions.current = { run, build, stop };
+  const actions = useRef({ run, build, stop, fold: requestFold });
+  actions.current = { run, build, stop, fold: requestFold };
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const inTerminal = e.target instanceof Element && e.target.closest(".xterm") !== null;
@@ -154,6 +157,9 @@ export function Toolbar() {
       if (canBuild)
         list.push({ id: "build", label: "Build", hint: keyLabel("b", mac), icon: <Hammer size={14} />, run: build });
     }
+    // The preview of an emulated iPhone Duo run listens for this.
+    if (sortedJobs(ws.jobs).some((j) => j.info.kind === "run" && j.info.duo))
+      list.push({ id: "duo-fold", label: "Fold / Unfold iPhone Duo", hint: foldKeyLabel(mac), icon: <Smartphone size={14} />, run: requestFold });
     if (running)
       list.push({ id: "stop", label: `Stop ${running.info.title}`, hint: keyLabel(".", mac), icon: <Square size={14} />, run: stop });
     for (const p of ws.projects) {
@@ -288,6 +294,11 @@ export function Toolbar() {
               {targetName(t)}
             </option>
           ))}
+          {ws.targets.includes("ios-sim") && (
+            <option value={DUO_TARGET} title="Two simulators stand in for its cover and inner displays; layout only">
+              {targetName(DUO_TARGET)}
+            </option>
+          )}
         </select>
         <select
           className="tb-select"

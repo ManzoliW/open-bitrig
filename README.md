@@ -70,7 +70,9 @@ Other MCP clients: the command is `rig mcp` on stdio. A typical loop: the
 agent edits Swift code, calls `build`, gets errors such as
 `HelloRig/ContentView.swift:8:13: error: Cannot find 'Txt' in scope`, fixes
 them, then calls `run` and `screenshot` to look at the result. `rigd` must
-be running and a Mac paired; the tools say so when not.
+be running and a Mac paired; the tools say so when not. For foldable
+layouts, `run` takes `device: "iphone-duo"` and `screenshot` takes
+`display: "cover"` or `"inner"` (see below).
 
 ## Build from source
 
@@ -226,6 +228,31 @@ For Android, `examples/HelloRigAndroid` is the matching sample app (see its READ
 
 In the app, **Run** (Ctrl+R) does the same, and the preview pane shows the
 simulator's screen live (a few frames a second, when it changes).
+
+### iPhone Duo layouts, on any Mac
+
+Apple's foldable iPhone Duo can only be simulated with Xcode 27.1 on Apple
+silicon. rig emulates its **layout** on any Mac with Xcode 26, Intel
+included: `--duo` runs one build on two simulators at once, a small iPhone
+for the cover display (compact width) and an iPad mini for the inner
+display (regular width), picking them from the Mac's simulators or creating
+`rig Duo cover` / `rig Duo inner`.
+
+```sh
+rig run examples/HelloRigDuo --duo      # both apps' output, prefixed [cover] / [inner]
+rig shot --display inner -o open.png    # the unfolded screen (default: cover)
+```
+
+In the app, pick **iPhone Duo (emulated)** as the run target: the preview
+shows a foldable frame with both streams; **Fold / Unfold** (Ctrl+Shift+F,
+or the palette) switches between the cover and the inner display, and the
+posture list adds partially folded and tent. Agents get the same through
+MCP (`run` with `device: "iphone-duo"`, `screenshot` with `display`). It is
+an approximation: size classes match, hinge events and the Duo-only iOS
+27.1 APIs are not emulated. See
+[docs/decisions/012-duo-emulation.md](docs/decisions/012-duo-emulation.md).
+
+### Old Macs
 
 On Macs too old for current macOS (such as a 2012 MacBook Pro running it
 through a patcher), the iOS 26 simulator can run apps but draws

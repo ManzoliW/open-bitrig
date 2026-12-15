@@ -10,6 +10,23 @@ export const TARGET_NAMES: [string, string][] = [
   ["android-device", "Android device (this machine)"],
 ];
 
+/**
+ * The toolbar's pseudo-target for an emulated iPhone Duo: an iOS run with
+ * `device: "iphone-duo"` (docs/decisions/012-duo-emulation.md).
+ */
+export const DUO_TARGET = "iphone-duo";
+export const DUO_TARGET_NAME = "iPhone Duo (emulated)";
+
+/** What `run.start` gets for a toolbar target: the Duo is an iOS run with a device. */
+export function runTarget(target: string): { target: string; device: string } {
+  return target === DUO_TARGET ? { target: "ios-sim", device: DUO_TARGET } : { target, device: "" };
+}
+
+/** Whether `target` can be picked with these advertised targets. */
+export function targetAvailable(target: string, targets: string[]): boolean {
+  return target === DUO_TARGET ? targets.includes("ios-sim") : targets.includes(target);
+}
+
 /** The targets this machine and the connected nodes advertise. */
 export function availableTargets(node: NodeInfo | null, nodes: NodeListResult | null): string[] {
   const all = new Set(node?.targets ?? []);
@@ -20,6 +37,7 @@ export function availableTargets(node: NodeInfo | null, nodes: NodeListResult | 
 }
 
 export function targetName(target: string): string {
+  if (target === DUO_TARGET) return DUO_TARGET_NAME;
   return TARGET_NAMES.find(([t]) => t === target)?.[1] ?? target;
 }
 

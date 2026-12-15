@@ -16,7 +16,8 @@ import {
   type SourcePick,
   type Store,
 } from "./selection";
-import { keyLabel, shortcutFor, type KeyLike } from "./shortcuts";
+import { foldKeyLabel, keyLabel, shortcutFor, type KeyLike } from "./shortcuts";
+import { DUO_TARGET, runTarget, targetAvailable, targetName } from "../../lib/targets";
 
 function memory(): Store & { data: Map<string, string> } {
   const data = new Map<string, string>();
@@ -167,5 +168,25 @@ describe("shortcuts", () => {
   it("labels keys per platform", () => {
     expect(keyLabel("k", false)).toBe("Ctrl+K");
     expect(keyLabel("k", true)).toBe("⌘K");
+    expect(foldKeyLabel(false)).toBe("Ctrl+Shift+F");
+    expect(foldKeyLabel(true)).toBe("⇧⌘F");
+  });
+
+  it("folds the iPhone Duo with Ctrl+Shift+F, not the log search's Ctrl+F", () => {
+    expect(shortcutFor(key("F", { ctrlKey: true, shiftKey: true }), false, false)).toBe("fold");
+    expect(shortcutFor(key("f", { metaKey: true, shiftKey: true }), true, false)).toBe("fold");
+    expect(shortcutFor(key("f", { ctrlKey: true }), false, false)).toBeNull();
+    expect(shortcutFor(key("f", { ctrlKey: true, shiftKey: true, altKey: true }), false, false)).toBeNull();
+    expect(shortcutFor(key("f", { ctrlKey: true, shiftKey: true }), false, true)).toBeNull();
+  });
+});
+
+describe("iPhone Duo target", () => {
+  it("is an iOS run with a device, offered with an iOS simulator target", () => {
+    expect(runTarget(DUO_TARGET)).toEqual({ target: "ios-sim", device: "iphone-duo" });
+    expect(runTarget("android-emu")).toEqual({ target: "android-emu", device: "" });
+    expect(targetAvailable(DUO_TARGET, ["ios-sim"])).toBe(true);
+    expect(targetAvailable(DUO_TARGET, ["android-emu"])).toBe(false);
+    expect(targetName(DUO_TARGET)).toBe("iPhone Duo (emulated)");
   });
 });

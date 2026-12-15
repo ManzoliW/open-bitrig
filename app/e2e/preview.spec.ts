@@ -108,36 +108,39 @@ type Fake = { socket: WebSocketRoute; started: string[]; stopped: number[] };
 /** Opens the UI with `jobs` as rigd's job list. */
 async function open(page: Page, jobs: JobInfo[], png?: Buffer): Promise<Fake> {
   const fake = { started: [] as string[], stopped: [] as number[] } as Fake;
-  const ready = new Promise<void>((done) => {
-    void page.routeWebSocket(/\/rpc$/, (socket) => {
-      fake.socket = socket;
-      const server = socket.connectToServer();
-      const reply = (id: number, result: unknown) =>
-        socket.send(JSON.stringify({ jsonrpc: "2.0", id, result }));
-      socket.onMessage((message) => {
-        const call = typeof message === "string" ? JSON.parse(message) : null;
-        const sim = (udid: string) => jobs.find((j) => j.simulator?.udid === udid)?.simulator;
-        switch (call?.method) {
-          case "job.list":
-            return reply(call.id, jobs);
-          case "sim.stream.start":
-            fake.started.push(call.params.simulator);
-            return reply(call.id, { stream: STREAM, simulator: sim(call.params.simulator) });
-          case "sim.stream.stop":
-            fake.stopped.push(call.params.stream);
-            return reply(call.id, null);
-          case "sim.screenshot":
-            return reply(call.id, {
-              simulator: sim(call.params.simulator),
-              png: (png ?? Buffer.alloc(0)).toString("base64"),
-            });
-          default:
-            server.send(message);
-        }
-      });
-      server.onMessage((message) => socket.send(message));
-      done();
+  let done!: () => void;
+  const ready = new Promise<void>((resolve) => (done = resolve));
+  // Set before the page loads: a socket the app opens before the route
+  // exists goes straight to rigd, and `ready` never comes (it hung slow
+  // macOS runners for the whole test timeout).
+  await page.routeWebSocket(/\/rpc$/, (socket) => {
+    fake.socket = socket;
+    const server = socket.connectToServer();
+    const reply = (id: number, result: unknown) =>
+      socket.send(JSON.stringify({ jsonrpc: "2.0", id, result }));
+    socket.onMessage((message) => {
+      const call = typeof message === "string" ? JSON.parse(message) : null;
+      const sim = (udid: string) => jobs.find((j) => j.simulator?.udid === udid)?.simulator;
+      switch (call?.method) {
+        case "job.list":
+          return reply(call.id, jobs);
+        case "sim.stream.start":
+          fake.started.push(call.params.simulator);
+          return reply(call.id, { stream: STREAM, simulator: sim(call.params.simulator) });
+        case "sim.stream.stop":
+          fake.stopped.push(call.params.stream);
+          return reply(call.id, null);
+        case "sim.screenshot":
+          return reply(call.id, {
+            simulator: sim(call.params.simulator),
+            png: (png ?? Buffer.alloc(0)).toString("base64"),
+          });
+        default:
+          server.send(message);
+      }
     });
+    server.onMessage((message) => socket.send(message));
+    done();
   });
   await page.goto(`${rigd.base}/#token=${rigd.token}`);
   await ready;

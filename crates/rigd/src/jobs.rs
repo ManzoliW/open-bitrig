@@ -11,8 +11,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use rig_proto::methods::{
-    Diagnostic, JobDetail, JobDiagnostic, JobDiagnosticParams, JobDone, JobDoneParams, JobInfo,
-    JobLog, JobLogParams, JobStarted, JobStatus, NotificationMethod, Severity, Simulator,
+    Diagnostic, DuoSimulators, JobDetail, JobDiagnostic, JobDiagnosticParams, JobDone,
+    JobDoneParams, JobInfo, JobLog, JobLogParams, JobStarted, JobStatus, NotificationMethod,
+    Severity, Simulator,
 };
 use rig_proto::rpc::{Notification, RpcError};
 use tokio::sync::{broadcast, oneshot};
@@ -88,6 +89,31 @@ impl Jobs {
         title: String,
         simulator: Option<Simulator>,
     ) -> (JobInfo, oneshot::Receiver<()>) {
+        self.start(kind, project, node, title, simulator, None)
+    }
+
+    /// Starts a run on an emulated iPhone Duo: its simulator is the
+    /// cover's, for clients that show one screen.
+    pub fn create_duo(
+        &self,
+        project: String,
+        node: String,
+        title: String,
+        duo: DuoSimulators,
+    ) -> (JobInfo, oneshot::Receiver<()>) {
+        let cover = duo.cover.clone();
+        self.start("run", project, node, title, Some(cover), Some(duo))
+    }
+
+    fn start(
+        &self,
+        kind: &str,
+        project: String,
+        node: String,
+        title: String,
+        simulator: Option<Simulator>,
+        duo: Option<DuoSimulators>,
+    ) -> (JobInfo, oneshot::Receiver<()>) {
         let id = self.next.fetch_add(1, Ordering::Relaxed).to_string();
         let info = JobInfo {
             id: id.clone(),
@@ -101,6 +127,7 @@ impl Jobs {
             errors: 0,
             warnings: 0,
             simulator,
+            duo,
         };
         let (cancel, cancelled) = oneshot::channel();
         {

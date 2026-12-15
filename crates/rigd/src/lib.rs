@@ -38,11 +38,11 @@ use rig_proto::methods::{
     NotificationMethod, PairClaim, PairClaimParams, PairStart, Project, ProjectChanged,
     ProjectChangedParams, ProjectClose, ProjectList, ProjectOpen, ProjectPathParams,
     ProjectSchemes, ProjectSchemesParams, RunStart, RunStartParams, RunStop, SimBoot, SimList,
-    SimParams, SimScreenshot, SimStreamStart, SimStreamStop, SimctlBoot, SimctlList, SimctlRun,
-    SimctlRunParams, SimctlScreenshot, SimctlStreamParams, SimctlStreamStart, SimctlStreamStop,
-    StreamParams, SyncBegin, SyncBeginResult, SyncCommit, SyncCommitParams, SyncCommitResult,
-    SyncFilesParams, SyncManifest, SyncManifestResult, SyncRun, SyncRunParams, UdidParams,
-    XcodeBuild, XcodeBuildParams, XcodeCancel, XcodeListMethod, XcodeListParams,
+    SimParams, SimScreenshot, SimStreamStart, SimStreamStop, SimctlBoot, SimctlDuo, SimctlList,
+    SimctlRun, SimctlRunParams, SimctlScreenshot, SimctlStreamParams, SimctlStreamStart,
+    SimctlStreamStop, StreamParams, SyncBegin, SyncBeginResult, SyncCommit, SyncCommitParams,
+    SyncCommitResult, SyncFilesParams, SyncManifest, SyncManifestResult, SyncRun, SyncRunParams,
+    UdidParams, XcodeBuild, XcodeBuildParams, XcodeCancel, XcodeListMethod, XcodeListParams,
 };
 use rig_proto::rpc::{Message, Notification, Request, Response, RpcError};
 use serde::Serialize;
@@ -304,7 +304,7 @@ impl Origin {
     /// Methods each listener serves. Paired machines get only what a build
     /// node needs; pairing and node management stay local.
     fn allows(self, method: &str) -> bool {
-        const NODE_ONLY: [&str; 12] = [
+        const NODE_ONLY: [&str; 13] = [
             SyncManifest::NAME,
             SyncBegin::NAME,
             SyncCommit::NAME,
@@ -317,6 +317,7 @@ impl Origin {
             SimctlStreamStart::NAME,
             SimctlStreamStop::NAME,
             SimctlRun::NAME,
+            SimctlDuo::NAME,
         ];
         match self {
             Origin::Local => !NODE_ONLY.contains(&method),
@@ -734,6 +735,7 @@ async fn dispatch(state: &Arc<ServerState>, conn: &mut Connection, request: Requ
             .and_then(|p| state.jobs.cancel(&p.job_id))
             .and_then(to_value),
         SimctlList::NAME => sim::node_list(state).await.and_then(to_value),
+        SimctlDuo::NAME => sim::node_duo(state).await.and_then(to_value),
         SimctlBoot::NAME => match parse_params::<UdidParams>(&request) {
             Ok(p) => sim::node_boot(state, &p.udid).await.and_then(to_value),
             Err(e) => Err(e),

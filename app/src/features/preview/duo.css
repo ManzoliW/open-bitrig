@@ -1,0 +1,198 @@
+/* The emulated iPhone Duo (decision 012): a foldable frame drawn in CSS.
+   The tokens are the preview's (preview.css); the hinge turns are driven
+   from JS through --pv-duo-tilt, so reduced motion is handled there. */
+
+.pv-duo-tag {
+  margin-left: 4px;
+  padding: 0 5px;
+  font-size: 10px;
+  font-weight: 500;
+  color: var(--muted);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  vertical-align: 1px;
+}
+
+.pv-duo-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3) 0;
+  min-width: 0;
+}
+.pv-duo-bar select {
+  flex: none;
+  font-size: 12px;
+  padding: 3px 6px;
+}
+/* The disclaimer wraps rather than hide: it says what is not emulated. */
+.pv-duo-note {
+  flex: 1;
+  min-width: 0;
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--muted);
+}
+
+.pv-duo-device {
+  margin: auto;
+  flex: none;
+  position: relative;
+  box-sizing: border-box;
+  background: var(--pv-bezel);
+  box-shadow:
+    0 0 0 1px var(--pv-bezel-edge),
+    var(--shadow);
+}
+.pv-duo-device.pv-duo-open {
+  background: none;
+  box-shadow: none;
+  perspective: 2400px;
+}
+
+.pv-duo-screen,
+.pv-duo-glass {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--pv-glass);
+}
+.pv-duo-screen {
+  border-radius: var(--pv-duo-radius);
+}
+.pv-skeleton .pv-duo-screen {
+  background: var(--pv-screen-off);
+}
+
+.pv-duo-fill,
+.pv-duo-whole {
+  position: absolute;
+  top: 0;
+  height: 100%;
+}
+.pv-duo-fill {
+  left: 0;
+  width: 100%;
+}
+/* A half shows its side of the whole screen. */
+.pv-duo-whole {
+  width: 200%;
+}
+.pv-duo-left .pv-duo-whole {
+  left: 0;
+}
+.pv-duo-right .pv-duo-whole {
+  left: -100%;
+}
+.pv-duo-fill img,
+.pv-duo-whole img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  /* The stand-in's screen keeps its shape inside the Duo's display. */
+  object-fit: contain;
+  user-select: none;
+}
+
+/* The open book: two halves, each with its own bezel, turning at the hinge. */
+.pv-duo-book {
+  position: relative;
+  display: flex;
+  width: 100%;
+  height: 100%;
+  transform-style: preserve-3d;
+}
+.pv-duo-half {
+  position: relative;
+  box-sizing: border-box;
+  width: 50%;
+  height: 100%;
+  background: var(--pv-bezel);
+  box-shadow: 0 0 0 1px var(--pv-bezel-edge);
+}
+.pv-duo-left {
+  padding: var(--pv-duo-bezel) 0 var(--pv-duo-bezel) var(--pv-duo-bezel);
+  border-radius: calc(var(--pv-duo-radius) + var(--pv-duo-bezel)) 0 0
+    calc(var(--pv-duo-radius) + var(--pv-duo-bezel));
+  transform-origin: right center;
+  transform: rotateY(var(--pv-duo-tilt));
+}
+.pv-duo-right {
+  padding: var(--pv-duo-bezel) var(--pv-duo-bezel) var(--pv-duo-bezel) 0;
+  border-radius: 0 calc(var(--pv-duo-radius) + var(--pv-duo-bezel))
+    calc(var(--pv-duo-radius) + var(--pv-duo-bezel)) 0;
+  transform-origin: left center;
+  transform: rotateY(calc(-1 * var(--pv-duo-tilt)));
+}
+.pv-duo-left .pv-duo-glass {
+  border-radius: var(--pv-duo-radius) 0 0 var(--pv-duo-radius);
+}
+.pv-duo-right .pv-duo-glass {
+  border-radius: 0 var(--pv-duo-radius) var(--pv-duo-radius) 0;
+}
+/* Shading: each half darkens towards the hinge as it turns. */
+.pv-duo-glass::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: var(--pv-duo-shade);
+}
+.pv-duo-left .pv-duo-glass::after {
+  background: linear-gradient(to left, rgba(0, 0, 0, 0.9), transparent 70%);
+}
+.pv-duo-right .pv-duo-glass::after {
+  background: linear-gradient(to right, rgba(0, 0, 0, 0.9), transparent 70%);
+}
+
+/* The fold, faint, down the middle of the open display. */
+.pv-duo-hinge {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 2px;
+  transform: translateX(-50%);
+  pointer-events: none;
+  background: linear-gradient(
+    to bottom,
+    transparent,
+    rgba(255, 255, 255, 0.16) 12%,
+    rgba(255, 255, 255, 0.16) 88%,
+    transparent
+  );
+  box-shadow: 0 0 6px rgba(0, 0, 0, 0.35);
+}
+.pv-duo-book .pv-duo-hinge {
+  top: var(--pv-duo-bezel);
+  bottom: var(--pv-duo-bezel);
+}
+
+.pv-duo-spinner {
+  width: 16px;
+  height: 16px;
+  border: 2px solid color-mix(in srgb, var(--text) 25%, transparent);
+  border-top-color: var(--text);
+  border-radius: 50%;
+  animation: pv-spin 0.9s linear infinite;
+}
+
+.pv-duo-posture {
+  position: absolute;
+  top: calc(var(--pv-duo-bezel) * 2);
+  right: calc(var(--pv-duo-bezel) * 2);
+  padding: 1px 7px;
+  font-size: 10px;
+  color: var(--text);
+  background: color-mix(in srgb, var(--panel) 85%, transparent);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pv-duo-spinner {
+    animation: none;
+  }
+}

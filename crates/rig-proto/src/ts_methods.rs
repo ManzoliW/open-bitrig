@@ -95,6 +95,7 @@ pub(crate) fn render(cfg: &Config) -> String {
         method::<SimctlStreamStart>(cfg, &mut imports),
         method::<SimctlStreamStop>(cfg, &mut imports),
         method::<SimctlRun>(cfg, &mut imports),
+        method::<SimctlDuo>(cfg, &mut imports),
         method::<AgentSpawn>(cfg, &mut imports),
         method::<AgentList>(cfg, &mut imports),
         method::<AgentAttach>(cfg, &mut imports),

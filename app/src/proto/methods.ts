@@ -19,6 +19,7 @@ import type { AgentSpawnParams } from "./AgentSpawnParams";
 import type { AuthParams } from "./AuthParams";
 import type { AuthResult } from "./AuthResult";
 import type { BuildStartParams } from "./BuildStartParams";
+import type { DuoSimulators } from "./DuoSimulators";
 import type { JobDetail } from "./JobDetail";
 import type { JobDiagnosticParams } from "./JobDiagnosticParams";
 import type { JobDoneParams } from "./JobDoneParams";
@@ -95,6 +96,7 @@ export type Methods = {
   "simctl.stream.start": { params: SimctlStreamParams; result: null };
   "simctl.stream.stop": { params: StreamParams; result: null };
   "simctl.run": { params: SimctlRunParams; result: null };
+  "simctl.duo": { params: null; result: DuoSimulators };
   "agent.spawn": { params: AgentSpawnParams; result: AgentInfo };
   "agent.list": { params: null; result: Array<AgentInfo> };
   "agent.attach": { params: AgentIdParams; result: AgentAttachResult };

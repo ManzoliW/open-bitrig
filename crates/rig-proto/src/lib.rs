@@ -10,6 +10,7 @@
 
 pub mod frame;
 pub mod methods;
+pub mod presets;
 pub mod rpc;
 #[cfg(test)]
 mod ts_methods;

@@ -60,8 +60,12 @@ enum Command {
         output: PathBuf,
         /// Simulator or Android device: name or id [default: the one the
         /// running run uses, else the booted one].
-        #[arg(long)]
+        #[arg(long, conflicts_with = "display")]
         simulator: Option<String>,
+        /// For an emulated iPhone Duo run (`rig run --duo`): `cover` (folded)
+        /// or `inner` (unfolded) [default: cover].
+        #[arg(long, value_parser = ["cover", "inner"])]
+        display: Option<String>,
         /// Node [default: the only paired node].
         #[arg(long)]
         node: Option<String>,
@@ -190,6 +194,11 @@ struct RunArgs {
     /// ios-sim when a Mac is paired; else android-emu].
     #[arg(short, long, value_parser = rig_proto::methods::TARGETS)]
     target: Option<String>,
+    /// Emulate Apple's foldable iPhone Duo (layout only): run on two iOS
+    /// simulators at once, a small iPhone for its cover display and an iPad
+    /// mini for its inner display. The Mac picks them, or creates them.
+    #[arg(long, conflicts_with = "simulator")]
+    duo: bool,
     /// Node to run on [default: the only paired node].
     #[arg(long)]
     node: Option<String>,
@@ -332,6 +341,9 @@ async fn main() -> anyhow::Result<()> {
                 node: args.node,
                 simulator: args.simulator,
                 target: args.target,
+                device: args
+                    .duo
+                    .then(|| rig_proto::presets::DEVICE_IPHONE_DUO.to_owned()),
                 build: rig_proto::methods::BuildOptions {
                     scheme: args.scheme,
                     destination: None,
@@ -346,10 +358,11 @@ async fn main() -> anyhow::Result<()> {
         Command::Shot {
             output,
             simulator,
+            display,
             node,
         } => {
             let client = connect_local(&config).await?;
-            let result = run::shot(&client, &output, node, simulator).await;
+            let result = run::shot(&client, &output, node, simulator, display).await;
             client.close().await;
             result
         }
@@ -566,6 +579,8 @@ mod tests {
                 "ABCD-1234",
             ],
             &["rig", "shot", "-o", "out.png"],
+            &["rig", "run", "examples/HelloRigDuo", "--duo"],
+            &["rig", "shot", "--display", "inner", "-o", "inner.png"],
             &["rig", "shot", "--simulator", "iPhone 17", "--node", "mac"],
             &["rig", "sim", "list"],
             &["rig", "sim", "list", "--platform", "android"],

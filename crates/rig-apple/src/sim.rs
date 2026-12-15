@@ -137,6 +137,38 @@ pub fn default_device(json: &str) -> Result<Option<NewDevice>, AppleError> {
     }))
 }
 
+/// A simulator of the first of `types` (device type names, best first) that
+/// an available iOS runtime supports, on the newest such runtime; named
+/// like its type. From `xcrun simctl list runtimes -j`.
+pub fn new_device_of(json: &str, types: &[&str]) -> Result<Option<NewDevice>, AppleError> {
+    let parsed: Runtimes = serde_json::from_str(json).map_err(|e| AppleError::Parse {
+        tool: "simctl list runtimes",
+        message: e.to_string(),
+    })?;
+    let mut runtimes: Vec<&Runtime> = parsed
+        .runtimes
+        .iter()
+        .filter(|r| r.is_available && r.platform == "iOS")
+        .collect();
+    runtimes.sort_by_key(|r| Reverse(version(&format!("iOS {}", r.version))));
+    for wanted in types {
+        for runtime in &runtimes {
+            if let Some(t) = runtime
+                .supported_device_types
+                .iter()
+                .find(|t| t.name.eq_ignore_ascii_case(wanted))
+            {
+                return Ok(Some(NewDevice {
+                    name: t.name.clone(),
+                    device_type: t.identifier.clone(),
+                    runtime: runtime.identifier.clone(),
+                }));
+            }
+        }
+    }
+    Ok(None)
+}
+
 /// `iOS 26.2` as numbers, for comparing.
 fn version(runtime: &str) -> Vec<u32> {
     runtime
