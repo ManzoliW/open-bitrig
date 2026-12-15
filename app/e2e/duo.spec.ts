@@ -104,10 +104,10 @@ function frame(stream: number, sequence: number, payload: Buffer): Buffer {
   return Buffer.concat([header, payload]);
 }
 
-type Fake = { socket: WebSocketRoute; started: string[]; stopped: number[]; shots: string[] };
+type Fake = { socket: WebSocketRoute; started: string[]; stopped: number[]; shots: string[]; acts: any[] };
 
 async function open(page: Page, jobs: JobInfo[]): Promise<Fake> {
-  const fake = { started: [] as string[], stopped: [] as number[], shots: [] as string[] } as Fake;
+  const fake = { started: [] as string[], stopped: [] as number[], shots: [] as string[], acts: [] as any[] } as Fake;
   const png = appScreen(8, 8, [0, 0, 0], 1);
   let done!: () => void;
   const ready = new Promise<void>((resolve) => (done = resolve));
@@ -144,6 +144,9 @@ async function open(page: Page, jobs: JobInfo[]): Promise<Fake> {
         case "sim.screenshot":
           fake.shots.push(call.params.simulator);
           return reply(call.id, { simulator: sim(call.params.simulator), png: png.toString("base64") });
+        case "sim.act":
+          fake.acts.push({ simulator: call.params.simulator, ...call.params.action });
+          return reply(call.id, { simulator: sim(call.params.simulator), done: `did ${call.params.action.action}` });
         default:
           server.send(message);
       }
@@ -249,4 +252,53 @@ test("the toolbar offers the emulated iPhone Duo with an iOS target", async ({ p
   await open(page, []);
   const target = page.getByRole("combobox", { name: "Run target" });
   await expect(target.locator("option", { hasText: "iPhone Duo (emulated)" })).toHaveCount(1);
+});
+
+test("clicks on the Duo tap the display shown, through the letterbox", async ({ page }) => {
+  const fake = await open(page, [duoRun()]);
+  const pane = preview(page);
+  await expect.poll(() => [...fake.started].sort()).toEqual([cover.udid, inner.udid]);
+  const phone = appScreen(75, 133, [52, 120, 246], 1);
+  const pad = appScreen(113, 150, [52, 199, 89], 2);
+  for (let i = 0; i < 3; i++) {
+    await fake.socket.send(frame(STREAMS[cover.udid], i, phone));
+    await fake.socket.send(frame(STREAMS[inner.udid], i, pad));
+    await page.waitForTimeout(100);
+  }
+  const stage = pane.locator(".pv-duo-stage");
+  await expect(stage).toHaveAttribute("data-display", "inner");
+
+  // Open tall: a point a quarter in from the left of the iPad's screen,
+  // which sits letterboxed across both halves of the book.
+  const img = pane.getByRole("img", { name: /inner display\) screen/ });
+  const box = (await img.boundingBox())!;
+  const scale = Math.min(box.width / 113, box.height / 150);
+  const shown = { w: 113 * scale, h: 150 * scale };
+  const left = box.x + (box.width - shown.w) / 2;
+  const top = box.y + (box.height - shown.h) / 2;
+  await expect(pane.getByRole("application", { name: /inner display/ })).toBeVisible();
+  await page.mouse.click(left + shown.w * 0.25, top + shown.h * 0.75);
+  await expect.poll(() => fake.acts.length).toBe(1);
+  expect(fake.acts[0]).toMatchObject({ simulator: inner.udid, action: "tap", target: { relative: true } });
+  expect(fake.acts[0].target.x).toBeCloseTo(0.25, 1);
+  expect(fake.acts[0].target.y).toBeCloseTo(0.75, 1);
+
+  // Typing goes to the display shown.
+  await page.keyboard.type("hi");
+  await expect.poll(() => fake.acts.at(-1)).toEqual({ simulator: inner.udid, action: "type", text: "hi" });
+
+  // Folded: the cover's iPhone.
+  await pane.getByRole("button", { name: /^Fold iPhone Duo/ }).click();
+  await expect(stage).toHaveAttribute("data-display", "cover");
+  const phoneImg = pane.getByRole("img", { name: /cover display\) screen/ });
+  const p = (await phoneImg.boundingBox())!;
+  await page.mouse.click(p.x + p.width / 2, p.y + p.height / 2);
+  await expect.poll(() => fake.acts.at(-1)?.simulator).toBe(cover.udid);
+  expect(fake.acts.at(-1).target.x).toBeCloseTo(0.5, 1);
+  expect(fake.acts.at(-1).target.y).toBeCloseTo(0.5, 1);
+
+  // Partially folded: no flat screen to click.
+  await pane.getByRole("combobox", { name: "Posture" }).selectOption("partially-folded");
+  await expect(stage).toHaveAttribute("data-posture", "partially-folded");
+  await expect(pane.getByRole("application")).toHaveCount(0);
 });

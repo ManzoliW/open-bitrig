@@ -13,7 +13,7 @@ import {
   type Platform,
   type Zoom,
 } from "./geometry";
-import type { SimInput } from "./input";
+import { screenProps, type SimInput } from "./input";
 
 type Props = {
   /** blob: URL of the newest frame, or null. */
@@ -122,15 +122,7 @@ export function SimScreen({
         <div
           className={input && src ? "pv-screen pv-interactive" : "pv-screen"}
           style={{ borderRadius: device.screenRadius * scale }}
-          {...(input && src
-            ? {
-                ...input,
-                tabIndex: 0,
-                role: "application",
-                "aria-label": `${name}: click to tap, type to enter text`,
-                title: "Click to tap · type into the focused field · scroll with the wheel",
-              }
-            : {})}
+          {...(input && src ? screenProps(input, name) : {})}
         >
           {src ? (
             <img ref={imgRef} src={src} alt={`${name} screen`} onLoad={onLoad} draggable={false} />
