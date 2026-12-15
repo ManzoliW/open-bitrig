@@ -36,6 +36,8 @@ pub(crate) mod limits {
     /// (a 2012 MacBook Pro's iPad simulator took the request to open it and
     /// never did).
     pub const START: Duration = Duration::from_secs(120);
+    /// `simctl shutdown`, restarting a simulator whose launch got stuck.
+    pub const SHUTDOWN: Duration = Duration::from_secs(60);
     /// `simctl spawn … launchctl list`, looking for the app.
     pub const SPAWN: Duration = Duration::from_secs(20);
     /// `simctl terminate`.

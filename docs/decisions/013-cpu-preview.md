@@ -69,9 +69,45 @@ loads it and gets a PNG frame.
   drawing. That's why it is opt-in rather than always on.
 - **Input** (taps from the preview) still goes through the simulator as
   before; only what you see comes from the app.
-- **It can't help an app that crashes** because its window scene finds no
-  display. On this Mac, the iPad mini stand-in's system apps did, but
-  HelloRigDuo didn't.
+- **It can't help when the simulator's render server hangs.** The app's own
+  Core Animation commits go through that server too, so the app never gets
+  a frame to draw. See below.
+
+## iPad simulators on an HD 4000: not usable
+
+The Duo's inner stand-in, an iPad mini (6th generation) on iOS 17.5, does
+not work on the 2012 MacBook Pro, with or without the helper.
+
+- **The render server stalls.** backboardd's render-server thread waits
+  forever in `CA::OGL::MetalContext::flush` → `-[_MTLCommandBuffer
+  waitUntilScheduled]`: the host's SimMetalHost never schedules its first
+  Metal command buffer.
+- **Every app launch stalls with it.** Every Core Animation commit in
+  SpringBoard blocks on that server, so SpringBoard logs "Received request
+  to open …" and then nothing.
+- **It happens even after a fresh boot,** with three minutes to settle and
+  the helper left out.
+- **It is the same fault as the earlier crashes.** The iPad's system apps
+  aborted with "did not receive a remote CAContext" and in `+[CADisplay
+  displays]`; that was the crash form of the same failure.
+- **Once, the app did start on this iPad,** without the helper; that was
+  probably timing.
+
+The iPhone SE stand-in gets past this. So on such a Mac the Duo's cover
+works, with its layout line and its CPU-drawn preview, and the inner
+display cannot run. An iPhone cannot stand in for it either: only iPads
+have a regular horizontal size class in portrait.
+
+Two guards came out of this, both in `simctl::launch`:
+
+- **A launch that never happens fails.** If the app has printed nothing
+  after `limits::START` (2 minutes), rig asks the simulator's `launchctl
+  list` whether it runs. If not, the run fails and says so. Before, it
+  waited forever: 30 minutes, until stopped by hand.
+- **The simulator is restarted.** The stuck open request stays queued in
+  the simulator's CoreSimulatorBridge and blocks every later request, even
+  `simctl terminate`, until it restarts. So rig shuts it down and boots it
+  again, and the next try starts clean.
 
 ## Not chosen
 

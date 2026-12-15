@@ -146,6 +146,24 @@ async fn app_running(udid: &str, bundle: &str) -> Option<bool> {
         .map(|list| crate::sim::lists_app(&list, bundle))
 }
 
+/// Shuts simulator `udid` down and boots it again, saying how it went.
+async fn restart(udid: &str, log: &LogSender) {
+    let _ = log.send(format!("rig: restarting simulator {udid}"));
+    let mut shutdown = simctl();
+    shutdown.args(["shutdown", udid]);
+    let restarted = match output(shutdown, "simctl shutdown", Some(udid), limits::SHUTDOWN).await {
+        Ok(_) => boot(udid).await,
+        Err(e) => Err(e),
+    };
+    let _ = log.send(match restarted {
+        Ok(()) => format!(
+            "rig: simulator {udid} restarted; try again. If it fails the same way, this Mac's GPU \
+             may not run this simulator (see docs/decisions/013-cpu-preview.md)"
+        ),
+        Err(e) => format!("rig: could not restart simulator {udid}: {e}"),
+    });
+}
+
 /// Loads the CPU-drawn preview's helper into the app `command` launches.
 /// Without it (the helper does not build), the run goes on as usual.
 async fn cpu_preview_env(
@@ -253,13 +271,15 @@ pub async fn launch(
                     stuck = true;
                     let _ = log.send(format!(
                         "rig: the app did not start in {} s: the simulator took the request to \
-                         open it and did nothing. On the Mac, run `xcrun simctl shutdown {}`, \
-                         wait a few minutes after it boots again, and try again",
+                         open it and did nothing",
                         limits::START.as_secs(),
-                        request.udid
                     ));
                     let _ = child.kill().await;
                     exit = Some(child.wait().await);
+                    // The request stays queued in the simulator and blocks
+                    // every later one (even `simctl terminate`) until it
+                    // restarts.
+                    restart(&request.udid, &log).await;
                 }
             }
             _ = &mut cancel, if !stopped && exit.is_none() => {
