@@ -135,6 +135,17 @@ async fn terminate(udid: &str, bundle: &str, log: &LogSender) {
     }
 }
 
+/// Whether the app with `bundle` runs on simulator `udid`; `None` when
+/// that cannot be told (the call failed), which is not taken as stuck.
+async fn app_running(udid: &str, bundle: &str) -> Option<bool> {
+    let mut command = simctl();
+    command.args(["spawn", udid, "launchctl", "list"]);
+    output(command, "simctl spawn launchctl", Some(udid), limits::SPAWN)
+        .await
+        .ok()
+        .map(|list| crate::sim::lists_app(&list, bundle))
+}
+
 /// Loads the CPU-drawn preview's helper into the app `command` launches.
 /// Without it (the helper does not build), the run goes on as usual.
 async fn cpu_preview_env(
@@ -221,15 +232,36 @@ pub async fn launch(
 
     let mut exit = None;
     let mut stopped = false;
+    let mut stuck = false;
     let mut lines_open = true;
+    // Until the app prints something, or is seen running: a launch the
+    // simulator took and never did would otherwise wait forever.
+    let mut unconfirmed = true;
+    let check = tokio::time::sleep(limits::START);
+    tokio::pin!(check);
     while exit.is_none() || lines_open {
         tokio::select! {
             line = lines.recv(), if lines_open => match line {
                 Some(line) if crate::sim::is_launch_line(&line, &bundle) => {}
-                Some(line) => { let _ = log.send(line); }
+                Some(line) => { unconfirmed = false; let _ = log.send(line); }
                 None => lines_open = false,
             },
             status = child.wait(), if exit.is_none() => exit = Some(status),
+            () = &mut check, if unconfirmed && exit.is_none() => {
+                unconfirmed = false;
+                if app_running(&request.udid, &bundle).await == Some(false) {
+                    stuck = true;
+                    let _ = log.send(format!(
+                        "rig: the app did not start in {} s: the simulator took the request to \
+                         open it and did nothing. On the Mac, run `xcrun simctl shutdown {}`, \
+                         wait a few minutes after it boots again, and try again",
+                        limits::START.as_secs(),
+                        request.udid
+                    ));
+                    let _ = child.kill().await;
+                    exit = Some(child.wait().await);
+                }
+            }
             _ = &mut cancel, if !stopped && exit.is_none() => {
                 stopped = true;
                 let _ = log.send("rig: stopping the app".to_owned());
@@ -247,6 +279,13 @@ pub async fn launch(
     }
     for reader in readers.into_iter().flatten() {
         let _ = reader.await;
+    }
+    if stuck {
+        return BuildOutcome::failed(format!(
+            "the app did not start on simulator {} in {} s",
+            request.udid,
+            limits::START.as_secs()
+        ));
     }
     if stopped {
         return BuildOutcome {

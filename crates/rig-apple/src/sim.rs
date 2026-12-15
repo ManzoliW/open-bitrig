@@ -301,9 +301,29 @@ pub fn is_launch_line(line: &str, bundle: &str) -> bool {
         .is_some_and(|pid| !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()))
 }
 
+/// Whether `launchctl list`, run inside a simulator, shows the app with
+/// `bundle`: iOS runs it as `UIKitApplication:<bundle>[<id>][...]`.
+pub fn lists_app(launchctl: &str, bundle: &str) -> bool {
+    let label = format!("UIKitApplication:{bundle}[");
+    launchctl.lines().any(|line| line.contains(&label))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_the_app_in_launchctl_list() {
+        let list = "PID\tStatus\tLabel\n\
+            21881\t0\tcom.apple.SpringBoard\n\
+            22191\t0\tUIKitApplication:dev.rig.HelloRigDuo[b2f4][rb-legacy]\n";
+        assert!(lists_app(list, "dev.rig.HelloRigDuo"));
+        assert!(
+            !lists_app(list, "dev.rig.HelloRig"),
+            "a prefix is another app"
+        );
+        assert!(!lists_app("PID\tStatus\tLabel\n", "dev.rig.HelloRigDuo"));
+    }
 
     fn sims() -> Vec<Simulator> {
         let text = std::fs::read_to_string(
