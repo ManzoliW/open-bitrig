@@ -42,6 +42,8 @@ function Layout() {
   const [previewOpen, setPreviewOpen] = useStoredPanel("rig.panel.preview");
   const [dialog, setDialog] = useState<"create" | "clone" | null>(null);
   const [pendingDraft, setPendingDraft] = useState("");
+  const [pendingModel, setPendingModel] = useState("");
+  const [models, setModels] = useState<Record<string, string>>({});
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [claudeSource, setClaudeSource] = useState<{ repo: string; checkout: string; model: string; draft: string } | null>(null);
   useEffect(preloadWhenIdle, []);
@@ -56,20 +58,23 @@ function Layout() {
     let unlisten: (() => void) | undefined;
     void import("@tauri-apps/api/event").then(({ listen }) => listen<string>("rig://menu", ({ payload }) => {
       if (payload === "new-chat") wsRef.current.setActive(null);
-      else if (payload === "new-project") { setPendingDraft(""); setDialog("create"); }
-      else if (payload === "clone-github") { setPendingDraft(""); setDialog("clone"); }
+      else if (payload === "new-project") { setPendingDraft(""); setPendingModel(""); setDialog("create"); }
+      else if (payload === "clone-github") { setPendingDraft(""); setPendingModel(""); setDialog("clone"); }
       else if (payload === "open-project") void addProject(wsRef.current.openProject).catch(wsRef.current.report);
     })).then((off) => { if (disposed) off(); else unlisten = off; }).catch(wsRef.current.report);
     return () => { disposed = true; unlisten?.(); };
   }, []);
-  const openChat = (project: Project, draft = "") => {
+  const openChat = (project: Project, draft = "", model = "") => {
+    if (model.startsWith("claude:")) { setClaudeSource({ repo: project.path, checkout: project.selected_checkout ?? project.path, model: model.slice(7), draft }); return; }
     const id = `chat:${encodeURIComponent(project.path)}:${encodeURIComponent(project.selected_checkout ?? project.path)}:${crypto.randomUUID()}`;
     setDrafts(old => ({ ...old, [id]: draft }));
+    setModels(old => ({ ...old, [id]: model }));
     ws.openTab(id);
   };
-  const create = (draft: string) => {
+  const create = (draft: string, model: string) => {
     if (!isTauri()) { ws.report(new Error("Creating a project is available in the desktop app.")); return; }
     setPendingDraft(draft);
+    setPendingModel(model);
     setDialog("create");
   };
   const [sidebar, setSidebar] = usePaneSize({ id: "sidebar", initial: 260, min: 180, max: 480 });
@@ -91,7 +96,7 @@ function Layout() {
               </button>
             </div>
           )}
-          <Tabs initialDrafts={drafts} onClaude={(repo, checkout, model, draft) => setClaudeSource({ repo, checkout, model, draft })} home={<Home projects={ws.projects} busy={ws.openingProject} onStart={(path, draft) => { const project = ws.projects.find(p => p.path === path); if (project) openChat(project, draft); }} onCreate={create} />} />
+          <Tabs initialDrafts={drafts} initialModels={models} onClaude={(repo, checkout, model, draft) => setClaudeSource({ repo, checkout, model, draft })} home={<Home projects={ws.projects} busy={ws.openingProject} onStart={(path, draft, model) => { const project = ws.projects.find(p => p.path === path); if (project) openChat(project, draft, model); }} onCreate={create} />} />
           <div style={{ display: ws.active ? "contents" : "none" }}><BottomDrawer /></div>
         </main>
         {previewOpen && <Splitter axis="x" side={1} size={preview} onSize={setPreview} label="Resize the preview" />}
@@ -100,7 +105,7 @@ function Layout() {
         </div>
       </div>
       {ws.active && <StatusBar />}
-      {dialog && <ProjectDialog mode={dialog} onClose={() => setDialog(null)} onCreated={async path => { const project = await ws.openProject(path); if (!project) throw new Error(`Project created at ${path}, but could not be opened. Use Project → Open Project to retry.`); openChat(project, pendingDraft); }} />}
+      {dialog && <ProjectDialog mode={dialog} onClose={() => setDialog(null)} onCreated={async path => { const project = await ws.openProject(path); if (!project) throw new Error(`Project created at ${path}, but could not be opened. Use Project → Open Project to retry.`); openChat(project, pendingDraft, pendingModel); }} />}
       {claudeSource && <Suspense fallback={null}><NewAgentDialog repo={claudeSource.repo} initialCheckout={claudeSource.checkout} initialProvider="claude" initialClaudeModel={claudeSource.model} initialPrompt={claudeSource.draft} onClose={() => setClaudeSource(null)} /></Suspense>}
     </div>
   );

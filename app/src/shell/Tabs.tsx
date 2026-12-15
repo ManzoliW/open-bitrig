@@ -12,7 +12,7 @@ import { BUILD_TAB, useWorkspace } from "./store";
 const chatParts = (id: string) => id.slice(5).split(":").map(decodeURIComponent);
 const chatRepo = (id: string) => chatParts(id)[0];
 
-export function Tabs({ home, initialDrafts = {}, onClaude }: { home?: ReactNode; initialDrafts?: Record<string, string>; onClaude?: (repo: string, checkout: string, model: string, draft: string) => void }) {
+export function Tabs({ home, initialDrafts = {}, initialModels = {}, onClaude }: { home?: ReactNode; initialDrafts?: Record<string, string>; initialModels?: Record<string, string>; onClaude?: (repo: string, checkout: string, model: string, draft: string) => void }) {
   const ws = useWorkspace();
   const { tabs, active, jobs } = ws;
   const byId = useMemo(() => new Map(ws.agents.map((a) => [a.id, a])), [ws.agents]);
@@ -74,7 +74,7 @@ export function Tabs({ home, initialDrafts = {}, onClaude }: { home?: ReactNode;
         </nav>
       )}
       <div className="terminals">
-        {tabs.filter(id => id.startsWith("chat:")).map(id => <AgentChat key={id} repo={chatRepo(id)} checkout={chatParts(id)[1]} visible={id === active} initialDraft={initialDrafts[id]} onClaude={onClaude ? (model, draft) => onClaude(chatRepo(id), chatParts(id)[1], model, draft) : undefined} />)}
+        {tabs.filter(id => id.startsWith("chat:")).map(id => <AgentChat key={id} repo={chatRepo(id)} checkout={chatParts(id)[1]} visible={id === active} initialDraft={initialDrafts[id]} initialModel={initialModels[id]} onClaude={onClaude ? (model, draft) => onClaude(chatRepo(id), chatParts(id)[1], model, draft) : undefined} />)}
         {tabs.map((id) => {
           if (!id.startsWith(BUILD_TAB)) return null;
           const job = jobs[id.slice(BUILD_TAB.length)];

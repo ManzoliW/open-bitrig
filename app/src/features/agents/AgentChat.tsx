@@ -13,14 +13,14 @@ type Message = { role: "user" | "assistant" | "notice"; text: string; itemId?: s
 type Connection = "disconnected" | "connecting" | "login" | "ready" | "unavailable";
 
 /** Structured Codex events only; PTY output belongs in the Terminal view. */
-export function AgentChat({ repo, checkout, visible, initialDraft = "", onClaude }: { repo: string; checkout: string; visible: boolean; initialDraft?: string; onClaude?: (model: string, draft: string) => void }) {
+export function AgentChat({ repo, checkout, visible, initialDraft = "", initialModel = "", onClaude }: { repo: string; checkout: string; visible: boolean; initialDraft?: string; initialModel?: string; onClaude?: (model: string, draft: string) => void }) {
   const socket = useRef<RigClient | null>(null);
   const alive = useRef(true);
   const inputId = useId();
   const [connection, setConnection] = useState<Connection>("disconnected");
   const [authMode, setAuthMode] = useState<"ChatGPT" | "API key" | "Unknown">("Unknown");
   const [models, setModels] = useState<Model[]>([]);
-  const [model, setModel] = useState("");
+  const [model, setModel] = useState(initialModel);
   const [messages, setMessages] = useState<Message[]>([]);
   const [draft, setDraft] = useState(initialDraft);
   const [working, setWorking] = useState(false);
@@ -108,7 +108,12 @@ export function AgentChat({ repo, checkout, visible, initialDraft = "", onClaude
       setAuthMode(mode.includes("key") ? "API key" : mode.includes("chatgpt") ? "ChatGPT" : "Unknown");
       const available = await transport.call("codex.models", null);
       setModels(available.models);
-      setModel(available.models.some(item => item.id === available.default_model) ? available.default_model! : available.models[0]?.id ?? "");
+      if (initialModel && !available.models.some(item => item.id === initialModel)) setMessages(previous => [...previous, { role: "notice", text: "The selected model is no longer available. Choose another model." }]);
+      setModel(current => {
+        if (current && available.models.some(item => item.id === current)) return current;
+        if (current) return "";
+        return available.models.some(item => item.id === available.default_model) ? available.default_model! : available.models[0]?.id ?? "";
+      });
       setConnection("ready");
     } catch { setConnection("unavailable"); }
   };
@@ -212,7 +217,7 @@ export function AgentChat({ repo, checkout, visible, initialDraft = "", onClaude
           <label className="sr-only" htmlFor={inputId}>Message</label>
           <textarea id={inputId} placeholder="Ask about this project…" value={draft} onChange={event => setDraft(event.target.value)} disabled={connection !== "ready" || working} rows={3} />
           <div className="chat-compose-actions">
-            <label className="chat-model"><span className="sr-only">Model</span><select value={model} onChange={event => { const value = event.target.value; if (value.startsWith("claude:")) onClaude?.(value.slice(7), draft); else setModel(value); }} disabled={working || (!onClaude && (connection !== "ready" || models.length === 0 || thread.current !== null))}><optgroup label="Codex">{models.length === 0 && <option value="">Connect Codex to load models</option>}{models.map(item => <option key={item.id} value={item.id} disabled={thread.current !== null}>{item.display_name}</option>)}</optgroup>{onClaude && <optgroup label="Claude Code · opens terminal"><option value="claude:default">Default</option><option value="claude:sonnet">Sonnet</option><option value="claude:opus">Opus</option><option value="claude:haiku">Haiku</option></optgroup>}</select><ChevronDown size={13} aria-hidden="true" /></label>
+            <label className="chat-model"><span className="sr-only">Model</span><select value={model} onChange={event => { const value = event.target.value; if (value.startsWith("claude:")) onClaude?.(value.slice(7), draft); else setModel(value); }} disabled={working || (!onClaude && (connection !== "ready" || models.length === 0 || thread.current !== null))}><optgroup label="Codex">{(!model || models.length === 0) && <option value="">{models.length === 0 ? "Connect Codex to load models" : "Choose a model"}</option>}{models.map(item => <option key={item.id} value={item.id} disabled={thread.current !== null}>{item.display_name}</option>)}</optgroup>{onClaude && <optgroup label="Claude Code · opens terminal"><option value="claude:default">Default</option><option value="claude:sonnet">Sonnet</option><option value="claude:opus">Opus</option><option value="claude:haiku">Haiku</option></optgroup>}</select><ChevronDown size={13} aria-hidden="true" /></label>
             {working ? <button type="button" onClick={() => void cancel()} disabled={cancelling || !turn}>{cancelling ? "Stopping…" : "Stop"}</button> : <button className="chat-send" type="submit" aria-label="Send message" disabled={connection !== "ready" || !model || !draft.trim()}><ArrowUp size={16} /></button>}
           </div>
         </form>

@@ -1,12 +1,14 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { ArrowUp, ChevronDown, Laptop, Monitor, Plus, Smartphone, SquarePlus, Tablet, Watch, Glasses } from "lucide-react";
+import { RigClient } from "../../lib/rpc";
+import { findConnection } from "../../lib/connection";
 import type { Project } from "../../proto/Project";
 import "./home.css";
 
 type HomeProps = {
   projects: Project[];
-  onStart: (projectPath: string, draft: string) => void;
-  onCreate: (draft: string) => void;
+  onStart: (projectPath: string, draft: string, model: string) => void;
+  onCreate: (draft: string, model: string) => void;
   busy?: boolean;
 };
 
@@ -24,6 +26,37 @@ export function Home({ projects, onStart, onCreate, busy = false }: HomeProps) {
   const [draft, setDraft] = useState("");
   const [selected, setSelected] = useState(() => projects[0]?.path ?? "");
   const [platform, setPlatform] = useState("");
+  const [models, setModels] = useState<{ id: string; display_name: string }[]>([]);
+  const [model, setModel] = useState("");
+  const [modelStatus, setModelStatus] = useState<"idle" | "loading" | "ready" | "login" | "error">("idle");
+  const modelSocket = useRef<RigClient | null>(null);
+  const modelLoading = useRef(false);
+  const mounted = useRef(false);
+  const modelRequest = useRef(0);
+  const loadModels = async () => {
+    if (modelLoading.current) return;
+    modelLoading.current = true;
+    const request = ++modelRequest.current;
+    setModelStatus("loading");
+    let client: RigClient | null = null;
+    try {
+      const found = await findConnection();
+      if (!found.token) throw new Error("No local connection");
+      client = await RigClient.connect(found.url, found.token);
+      if (!mounted.current || modelRequest.current !== request) return;
+      modelSocket.current = client;
+      await client.call("codex.start", null);
+      const account = await client.call("codex.account", null);
+      if (!account.authenticated) { if (mounted.current && modelRequest.current === request) setModelStatus("login"); return; }
+      const result = await client.call("codex.models", null);
+      if (!mounted.current || modelRequest.current !== request) return;
+      setModels(result.models);
+      setModel(current => current.startsWith("claude:") || result.models.some(item => item.id === current) ? current : result.models.some(item => item.id === result.default_model) ? result.default_model! : result.models[0]?.id ?? "");
+      setModelStatus("ready");
+    } catch { if (mounted.current && modelRequest.current === request) setModelStatus("error"); }
+    finally { client?.close(); if (modelSocket.current === client) modelSocket.current = null; if (modelRequest.current === request) modelLoading.current = false; }
+  };
+  useEffect(() => { mounted.current = true; void loadModels(); return () => { mounted.current = false; modelRequest.current++; modelLoading.current = false; modelSocket.current?.close(); modelSocket.current = null; }; }, []);
   const messageId = useId();
   const projectId = useId();
 
@@ -56,7 +89,7 @@ export function Home({ projects, onStart, onCreate, busy = false }: HomeProps) {
 
       <form className="home-composer" onSubmit={(event) => {
         event.preventDefault();
-        if (canStart) onStart(selected, draftWithPlatform);
+        if (canStart) onStart(selected, draftWithPlatform, model);
       }}>
         <div className="home-project-row">
           <div className="home-project-picker">
@@ -68,14 +101,24 @@ export function Home({ projects, onStart, onCreate, busy = false }: HomeProps) {
             </select>
             <ChevronDown size={14} aria-hidden="true" />
           </div>
-          <button className="home-new-project" type="button" onClick={() => onCreate(draftWithPlatform)} disabled={busy} title="Create a project">
+          <button className="home-new-project" type="button" onClick={() => onCreate(draftWithPlatform, model)} disabled={busy} title="Create a project">
             <Plus size={16} aria-hidden="true" /><span>New project</span>
           </button>
         </div>
         <label className="home-sr-only" htmlFor={messageId}>Describe what you want to build</label>
         <textarea id={messageId} value={draft} onChange={(event) => setDraft(event.target.value)} placeholder="Describe what you want to build…" rows={2} disabled={busy} />
         <div className="home-actions">
-          <span>Choose a model in the conversation</span>
+          <div className="home-models">
+            <label className="home-model"><span className="home-sr-only">Model</span><select value={model} onChange={event => setModel(event.target.value)}>
+              {!model && <option value="">Choose a model</option>}
+              {models.length > 0 && <optgroup label="Codex">{models.map(item => <option key={item.id} value={item.id}>{item.display_name}</option>)}</optgroup>}
+              <optgroup label="Claude Code · opens terminal"><option value="claude:default">Claude · Default</option><option value="claude:sonnet">Claude · Sonnet</option><option value="claude:opus">Claude · Opus</option><option value="claude:haiku">Claude · Haiku</option></optgroup>
+            </select><ChevronDown size={13} aria-hidden="true" /></label>
+            {modelStatus !== "ready" && <button type="button" className="home-load-models" disabled={modelStatus === "loading"} onClick={() => void loadModels()}>{modelStatus === "loading" ? "Loading Codex…" : modelStatus === "idle" ? "Connect Codex" : "Retry Codex"}</button>}
+            {modelStatus === "login" && <span role="status">Sign in to Codex, then retry.</span>}
+            {modelStatus === "error" && <span role="status">Codex unavailable.</span>}
+            {modelStatus === "ready" && models.length === 0 && <span role="status">No Codex models available.</span>}
+          </div>
           <button className="home-submit" type="submit" aria-label="Continue" title="Continue to conversation" disabled={!canStart}>
             <ArrowUp size={20} aria-hidden="true" />
           </button>

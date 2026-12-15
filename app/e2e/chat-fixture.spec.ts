@@ -64,12 +64,12 @@ test("selecting Claude Sonnet opens its terminal setup without starting an agent
   await expect(dialog.getByLabel("Claude model")).toHaveValue("sonnet");
   await expect(dialog.getByText("Sign in and approve actions in the terminal.", { exact: false })).toBeVisible();
   expect(calls).not.toContain("agent.spawn");
-  expect(calls).not.toContain("codex.start");
+  expect(calls).not.toContain("codex.thread.start");
   await dialog.getByRole("button", { name: "Cancel" }).click();
   await expect(dialog).toHaveCount(0);
   await expect(chat.getByLabel("Message", { exact: true })).toHaveValue(draft);
   expect(calls).not.toContain("agent.spawn");
-  expect(calls).not.toContain("codex.start");
+  expect(calls).not.toContain("codex.thread.start");
 });
 
 test("streamed Markdown renders safely while user text stays literal", async ({ page }) => {
@@ -240,10 +240,10 @@ test("project chat uses explicit connection and structured fixture events", asyn
   await expect(page.getByText("Work with an agent")).toBeVisible();
   await expect(page.getByText("Source checkout:", { exact: false })).toContainText("/fixture/demo-feature");
   await expect(page.getByText("Uncommitted and untracked changes are not included.", { exact: false })).toBeVisible();
-  expect(calls.some(call => call.method.startsWith("codex."))).toBe(false);
+  expect(calls.some(call => call.method === "codex.thread.start" || call.method === "codex.worktree.create")).toBe(false);
   expect(calls.some(call => call.method === "agent.spawn")).toBe(false);
   await page.getByRole("button", { name: "Connect", exact: true }).click();
-  await page.getByLabel("Model").selectOption("fixture-b");
+  await page.locator(".agent-chat:visible").getByLabel("Model").selectOption("fixture-b");
   await page.getByLabel("Message", { exact: true }).fill("Hello");
   await page.getByRole("button", { name: "Send message" }).click();
   await expect(page.getByText("Fixture response")).toBeVisible();

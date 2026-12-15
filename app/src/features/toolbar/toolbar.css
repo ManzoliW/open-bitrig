@@ -253,5 +253,5 @@
 @media (max-width: 850px) { .toolbar-title { display: block; } }
 .toolbar.sidebar-open .window-controls-space { width: max(76px, calc(var(--sidebar-width) - 62px)); }
 .macos-window .toolbar.sidebar-open {
-  background: linear-gradient(to right, var(--panel) 0, var(--panel) var(--sidebar-width), var(--bg) var(--sidebar-width));
+  background: linear-gradient(to right, var(--sidebar-bg) 0, var(--sidebar-bg) var(--sidebar-width), var(--bg) var(--sidebar-width));
 }

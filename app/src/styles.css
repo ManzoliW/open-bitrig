@@ -4,6 +4,7 @@
 :root {
   --bg: #15171c;
   --panel: #1c1f26;
+  --sidebar-bg: #252528;
   --panel-2: #232731;
   --hover: #2a2f3a;
   --line: #2d323d;
@@ -39,6 +40,7 @@
   :root:not([data-theme="dark"]) {
     --bg: #ffffff;
     --panel: #f6f7f9;
+    --sidebar-bg: #ececef;
     --panel-2: #eceef2;
     --hover: #e4e7ec;
     --line: #dde1e7;
@@ -57,6 +59,7 @@
 :root[data-theme="light"] {
   --bg: #ffffff;
   --panel: #f6f7f9;
+  --sidebar-bg: #ececef;
   --panel-2: #eceef2;
   --hover: #e4e7ec;
   --line: #dde1e7;

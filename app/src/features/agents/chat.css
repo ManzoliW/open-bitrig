@@ -43,7 +43,7 @@
 .chat-connection button { flex: none; }
 .chat-compose { border: 1px solid var(--line); background: var(--panel); border-radius: 16px; padding: 14px; }
 .chat-compose:focus-within { border-color: var(--accent); }
-.chat-compose textarea { display: block; width: 100%; resize: vertical; min-height: 54px; max-height: 200px; border: 0; outline: 0; padding: 2px; font: inherit; color: var(--text); background: transparent; }
+.chat-compose textarea { display: block; width: 100%; resize: none; min-height: 54px; max-height: 200px; border: 0; outline: 0; padding: 2px; font: inherit; color: var(--text); background: transparent; }
 .chat-compose-actions { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
 .chat-model { position: relative; display: inline-flex; align-items: center; min-width: 0; }
 .chat-model select { appearance: none; max-width: 260px; padding: 6px 28px 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2); color: var(--text); font: inherit; }

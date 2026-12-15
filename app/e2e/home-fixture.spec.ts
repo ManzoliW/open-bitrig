@@ -74,3 +74,18 @@ test("a project and draft enter a chat without starting a provider", async ({ pa
   await expect(page.locator(".agent-chat:visible").getByRole("button", { name: "Connect", exact: true })).toBeVisible();
   await expect(page.getByText("Fixture response", { exact: false })).toHaveCount(0);
 });
+
+test("selects a discovered Codex model before opening the conversation", async ({ page }) => {
+  await page.goto(`${base}/e2e/fixtures/visual.html`);
+  await expect(page.getByLabel("Model")).toHaveValue("fixture-model");
+  await page.getByLabel("Model").selectOption("fixture-model-b");
+  await page.getByLabel("Describe what you want to build").fill("Test selection");
+  await page.getByRole("button", { name: "Continue" }).click();
+  await page.locator(".agent-chat:visible").getByRole("button", { name: "Connect", exact: true }).click();
+  await expect(page.locator(".agent-chat:visible").getByLabel("Model")).toHaveValue("fixture-model-b");
+  await expect(page.locator(".agent-chat:visible").getByLabel("Message", { exact: true })).toHaveValue("Test selection");
+  await page.locator(".agent-chat:visible").getByRole("button", { name: "Send message" }).click();
+  await expect(page.getByText("Fixture response:", { exact: false })).toBeVisible();
+  const calls = await page.evaluate(() => (window as unknown as { fixtureCalls: {method: string; params: unknown}[] }).fixtureCalls);
+  expect(calls.find(call => call.method === "codex.thread.start")?.params).toEqual({ cwd: "/fixture/worktree", model: "fixture-model-b" });
+});

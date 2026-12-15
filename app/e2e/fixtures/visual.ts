@@ -1,9 +1,12 @@
+const fixtureCalls: { method: string; params?: unknown }[] = [];
+Object.assign(window, { fixtureCalls });
 // Visual-only in-browser RPC fixture. It does not contact rigd or any provider.
 class FixtureSocket extends EventTarget {
   binaryType = "arraybuffer";
   constructor(_url: string) { super(); queueMicrotask(() => this.dispatchEvent(new Event("open"))); }
   send(raw: string) {
     const request = JSON.parse(raw);
+    fixtureCalls.push(request);
     const results: Record<string, unknown> = {
       auth: { protocol_version: 1 },
       "project.list": [{ name: "OpenBitRig (fixture)", path: "/fixture/open-bitrig", selected_checkout: "/fixture/open-bitrig-feature" }],
@@ -11,7 +14,7 @@ class FixtureSocket extends EventTarget {
       "node.info": { name: "fixture", version: "test", protocol_version: 1, os: "macos", arch: "aarch64", uptime_ms: 0, targets: [] },
       "node.list": { paired: [], discovered: [] },
       "codex.start": null, "codex.account": { authenticated: true, auth_mode: "chatgpt" },
-      "codex.models": { models: [{ id: "fixture-model", display_name: "Fixture model" }], default_model: "fixture-model" },
+      "codex.models": { models: [{ id: "fixture-model", display_name: "Fixture model" }, { id: "fixture-model-b", display_name: "Fixture model B" }], default_model: "fixture-model" },
       "codex.worktree.create": { path: "/fixture/worktree", branch: "fixture", source_checkout: "/fixture/open-bitrig-feature", base_commit: "f01a02b03c" },
       "codex.thread.start": { thread_id: "visual-thread" },
       "codex.turn.start": { turn_id: "visual-turn" }, "codex.turn.cancel": null,
