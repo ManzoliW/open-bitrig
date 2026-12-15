@@ -291,6 +291,11 @@ pub struct AgentSpawnParams {
     pub args: Vec<String>,
     /// Any folder inside the git repository to work on.
     pub repo: String,
+    /// Optional checkout to use as the starting point for a new branch.
+    /// Must belong to `repo`; older clients can omit this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub checkout: Option<String>,
     /// Branch for the worktree: created if missing, checked out if it exists.
     /// Defaults to `rig/<cmd>-<id>`.
     #[serde(default)]

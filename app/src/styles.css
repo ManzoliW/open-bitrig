@@ -9,7 +9,7 @@
   --line: #2d323d;
   --text: #d8dce4;
   --muted: #8a92a3;
-  --accent: #7aa2f7;
+  --accent: #a99aff;
   --accent-text: #0d1117;
   --green: #4fc27a;
   --red: #f0716b;
@@ -44,7 +44,7 @@
     --line: #dde1e7;
     --text: #1d2129;
     --muted: #646c7a;
-    --accent: #2f6fe4;
+    --accent: #6754d8;
     --accent-text: #ffffff;
     --green: #1f9d55;
     --red: #d64545;
@@ -62,7 +62,7 @@
   --line: #dde1e7;
   --text: #1d2129;
   --muted: #646c7a;
-  --accent: #2f6fe4;
+  --accent: #6754d8;
   --accent-text: #ffffff;
   --green: #1f9d55;
   --red: #d64545;
@@ -82,6 +82,12 @@ body,
   height: 100%;
   margin: 0;
 }
+
+/* The native window material is visible only in the title bar. Keep working
+   surfaces opaque for contrast in both themes. */
+:root.macos-window, .macos-window body, .macos-window #root, .macos-window .workspace { background: transparent; }
+.macos-window .toolbar { background: transparent; height: 52px; }
+.macos-window .workspace-body { background: var(--bg); }
 
 code {
   font-family: var(--font-mono);
@@ -179,6 +185,7 @@ input:focus {
   display: flex;
   flex-direction: column;
   height: 100%;
+  background: var(--bg);
 }
 .workspace-body {
   flex: 1;
@@ -413,6 +420,8 @@ input:focus {
   min-height: 0;
   position: relative;
 }
+.home-layer { position: absolute; inset: 0; min-width: 0; min-height: 0; }
+.home-layer > .home { flex: 1; }
 .agent-terminal {
   position: absolute;
   inset: 0;

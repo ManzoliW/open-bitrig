@@ -12,7 +12,7 @@ type Message = { role: "user" | "assistant" | "notice"; text: string };
 type Connection = "disconnected" | "connecting" | "login" | "ready" | "unavailable";
 
 /** Structured Codex events only; PTY output belongs in the Terminal view. */
-export function AgentChat({ repo, checkout, visible }: { repo: string; checkout: string; visible: boolean }) {
+export function AgentChat({ repo, checkout, visible, initialDraft = "", onClaude }: { repo: string; checkout: string; visible: boolean; initialDraft?: string; onClaude?: (model: string, draft: string) => void }) {
   const socket = useRef<RigClient | null>(null);
   const alive = useRef(true);
   const inputId = useId();
@@ -21,7 +21,7 @@ export function AgentChat({ repo, checkout, visible }: { repo: string; checkout:
   const [models, setModels] = useState<Model[]>([]);
   const [model, setModel] = useState("");
   const [messages, setMessages] = useState<Message[]>([]);
-  const [draft, setDraft] = useState("");
+  const [draft, setDraft] = useState(initialDraft);
   const [working, setWorking] = useState(false);
   const thread = useRef<string | null>(null);
   const worktree = useRef<string | null>(null);
@@ -183,11 +183,11 @@ export function AgentChat({ repo, checkout, visible }: { repo: string; checkout:
           <label className="sr-only" htmlFor={inputId}>Message</label>
           <textarea id={inputId} placeholder="Ask about this project…" value={draft} onChange={event => setDraft(event.target.value)} disabled={connection !== "ready" || working} rows={3} />
           <div className="chat-compose-actions">
-            <label className="chat-model"><span className="sr-only">Model</span><select value={model} onChange={event => setModel(event.target.value)} disabled={connection !== "ready" || models.length === 0 || thread.current !== null}><optgroup label="Codex">{models.length === 0 && <option value="">No models available</option>}{models.map(item => <option key={item.id} value={item.id}>{item.display_name}</option>)}</optgroup></select><ChevronDown size={13} aria-hidden="true" /></label>
+            <label className="chat-model"><span className="sr-only">Model</span><select value={model} onChange={event => { const value = event.target.value; if (value.startsWith("claude:")) onClaude?.(value.slice(7), draft); else setModel(value); }} disabled={working || (!onClaude && (connection !== "ready" || models.length === 0 || thread.current !== null))}><optgroup label="Codex">{models.length === 0 && <option value="">Connect Codex to load models</option>}{models.map(item => <option key={item.id} value={item.id} disabled={thread.current !== null}>{item.display_name}</option>)}</optgroup>{onClaude && <optgroup label="Claude Code · opens terminal"><option value="claude:default">Default</option><option value="claude:sonnet">Sonnet</option><option value="claude:opus">Opus</option><option value="claude:haiku">Haiku</option></optgroup>}</select><ChevronDown size={13} aria-hidden="true" /></label>
             {working ? <button type="button" onClick={() => void cancel()} disabled={cancelling || !turn}>{cancelling ? "Stopping…" : "Stop"}</button> : <button className="chat-send" type="submit" aria-label="Send message" disabled={connection !== "ready" || !model || !draft.trim()}><ArrowUp size={16} /></button>}
           </div>
         </form>
-        <p className="chat-footnote">Claude Code is available in Terminal. Approval requests in chat are declined in this version.</p>
+        <p className="chat-footnote">{onClaude && <button type="button" className="link" onClick={() => onClaude("default", draft)}>Open Claude Code</button>} · Claude Code runs in its own terminal. Codex approval requests in this chat are declined.</p>
       </div>
     </section>
   );

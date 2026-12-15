@@ -29,11 +29,47 @@ test("provider failures do not reveal backend errors", async ({ page }) => {
     socket.send(JSON.stringify({ jsonrpc: "2.0", id: request.id, result: results[request.method] ?? null }));
   }));
   await page.goto(`${base}/#token=fixture-token`);
+  await page.getByRole("button", { name: "Show sidebar" }).click();
   await page.getByRole("button", { name: "New chat for demo" }).click();
   await page.getByRole("button", { name: "Connect", exact: true }).click();
   await expect(page.getByText("Codex is unavailable.", { exact: false })).toBeVisible();
   await expect(page.getByRole("button", { name: "Retry" })).toBeVisible();
   await expect(page.locator("body")).not.toContainText("fixture-private-token");
+});
+
+test("selecting Claude Sonnet opens its terminal setup without starting an agent", async ({ page }) => {
+  const calls: string[] = [];
+  await page.routeWebSocket("**/rpc", socket => socket.onMessage(raw => {
+    const request = JSON.parse(String(raw));
+    calls.push(request.method);
+    const results: Record<string, unknown> = {
+      auth: { protocol_version: 1 },
+      "project.list": [{ name: "demo", path: "/fixture/demo", selected_checkout: "/fixture/demo-feature" }],
+      "agent.list": [], "job.list": [],
+      "node.info": { name: "fixture", version: "test", protocol_version: 1, os: "macos", arch: "aarch64", uptime_ms: 0, targets: [] },
+      "node.list": { paired: [], discovered: [] },
+    };
+    socket.send(JSON.stringify({ jsonrpc: "2.0", id: request.id, result: results[request.method] ?? null }));
+  }));
+  await page.goto(`${base}/#token=fixture-token`);
+  const draft = "Improve the project";
+  await page.getByLabel("Describe what you want to build").fill(draft);
+  await page.getByRole("button", { name: "Continue" }).click();
+  const chat = page.locator(".agent-chat:visible");
+  await expect(chat.getByLabel("Message", { exact: true })).toHaveValue(draft);
+  await chat.getByLabel("Model").selectOption("claude:sonnet");
+  const dialog = page.getByRole("dialog", { name: "New agent" });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole("button", { name: /Claude Code/ })).toHaveAttribute("aria-pressed", "true");
+  await expect(dialog.getByLabel("Claude model")).toHaveValue("sonnet");
+  await expect(dialog.getByText("Sign in and approve actions in the terminal.", { exact: false })).toBeVisible();
+  expect(calls).not.toContain("agent.spawn");
+  expect(calls).not.toContain("codex.start");
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(chat.getByLabel("Message", { exact: true })).toHaveValue(draft);
+  expect(calls).not.toContain("agent.spawn");
+  expect(calls).not.toContain("codex.start");
 });
 test.afterAll(async () => { await server?.close(); });
 
@@ -65,6 +101,7 @@ test("reopening a project waits for its selected checkout and keeps existing tab
     }
   }));
   await page.goto(`${base}/#token=fixture-token`);
+  await page.getByRole("button", { name: "Show sidebar" }).click();
   const createChat = page.getByRole("button", { name: "New chat for demo" });
   await createChat.click();
   await expect(page.getByText("Source checkout:", { exact: false })).toContainText("/fixture/demo");
@@ -117,6 +154,7 @@ test("project chat uses explicit connection and structured fixture events", asyn
     });
   });
   await page.goto(`${base}/#token=fixture-token`);
+  await page.getByRole("button", { name: "Show sidebar" }).click();
   await page.getByRole("button", { name: "New chat for demo" }).click();
   await expect(page.getByText("Work with an agent")).toBeVisible();
   await expect(page.getByText("Source checkout:", { exact: false })).toContainText("/fixture/demo-feature");

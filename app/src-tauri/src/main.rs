@@ -10,6 +10,7 @@
 mod daemon;
 #[cfg(target_os = "macos")]
 mod mac_daemon;
+mod project_menu;
 mod update;
 
 use rig_core::client::local_url;
@@ -189,12 +190,16 @@ fn main() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         // "Open rig at login" in the palette; nothing is registered until then.
         .plugin(tauri_plugin_autostart::Builder::new().build())
+        .menu(project_menu::menu)
+        .on_menu_event(project_menu::handle)
         .manage(update::Pending::default())
         .invoke_handler(tauri::generate_handler![
             connection,
             start_rigd,
             autostart,
             open_codex_login,
+            project_menu::clone_github,
+            project_menu::create_project,
             update::update_check,
             update::update_install
         ]);

@@ -76,6 +76,16 @@ impl ProjectStorage {
     }
 }
 
+impl Drop for ProjectStorage {
+    fn drop(&mut self) {
+        // A subprocess forked by another thread can briefly inherit the open
+        // file description before exec closes its descriptor. Explicitly
+        // release the advisory lock so that inheritance cannot extend it
+        // past this storage owner's lifetime.
+        let _ = self._lock.unlock();
+    }
+}
+
 fn stop_child(child: &mut Child) {
     if matches!(child.try_wait(), Ok(None)) {
         // rigd handles SIGINT by stopping its own agents before exiting.

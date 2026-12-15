@@ -18,7 +18,7 @@ export async function pickFolder(title = "Add project"): Promise<string | null> 
 export const ADD_PROJECT_INPUT = "add-project-input";
 
 /** Adds a project the best way this host allows. */
-export async function addProject(openProject: (path: string) => Promise<void>) {
+export async function addProject(openProject: (path: string) => Promise<unknown>) {
   if (inDesktopApp()) {
     const path = await pickFolder();
     if (path) await openProject(path);

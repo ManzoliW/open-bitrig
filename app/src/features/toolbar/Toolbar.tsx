@@ -3,6 +3,7 @@
 // also owns the command palette and the global shortcuts.
 
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { isTauri } from "@tauri-apps/api/core";
 import {
   Bot,
   CircleCheck,
@@ -12,6 +13,8 @@ import {
   Hammer,
   LoaderCircle,
   Moon,
+  PanelLeft,
+  PanelRight,
   Play,
   Plus,
   RefreshCw,
@@ -55,7 +58,9 @@ import "./toolbar.css";
 
 const ICON = 15;
 
-export function Toolbar() {
+export function Toolbar({ sidebarOpen, previewOpen, onToggleSidebar, onTogglePreview, onNewChat }: {
+  sidebarOpen: boolean; previewOpen: boolean; onToggleSidebar: () => void; onTogglePreview: () => void; onNewChat: () => void;
+}) {
   const ws = useWorkspace();
   const mac = useMemo(() => isMac(), []);
 
@@ -137,6 +142,7 @@ export function Toolbar() {
   actions.current = { run, build, stop, fold: requestFold };
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (document.querySelector("dialog[open]")) return;
       const inTerminal = e.target instanceof Element && e.target.closest(".xterm") !== null;
       const hit = shortcutFor(e, mac, inTerminal);
       if (!hit) return;
@@ -217,10 +223,15 @@ export function Toolbar() {
 
   const noProject = !project || !sel;
   return (
-    <header className="toolbar">
-      <span className="brand">rig</span>
+    <header className="toolbar" data-tauri-drag-region>
+      {mac && isTauri() && <span className="window-controls-space" data-tauri-drag-region aria-hidden="true" />}
+      <button className="tb-button tb-icon panel-toggle" aria-label={sidebarOpen ? "Hide sidebar" : "Show sidebar"} aria-pressed={sidebarOpen} title="Projects" onClick={onToggleSidebar}><PanelLeft size={17} /></button>
+      <button className="tb-button tb-new" onClick={onNewChat} aria-label="New chat"><Plus size={15} /> <span>New chat</span></button>
+      <span className="toolbar-title" data-tauri-drag-region>{project ? ws.projects.find(p => p.path === project)?.name : "OpenBitRig"}</span>
 
-      <div className="tb-group" role="group" aria-label="What to run">
+      <details className="tb-configuration">
+        <summary title="Build and run settings"><Hammer size={14} /> <span>Build settings</span></summary>
+      <div className="tb-popover" role="group" aria-label="What to run">
         <select
           className="tb-select tb-project"
           aria-label="Project"
@@ -311,8 +322,9 @@ export function Toolbar() {
           <option>Release</option>
         </select>
       </div>
+      </details>
 
-      <div className="tb-group" role="group" aria-label="Actions">
+      {previewOpen && <div className="tb-group" role="group" aria-label="Actions">
         <button
           className="tb-button tb-run"
           aria-label="Run"
@@ -342,7 +354,7 @@ export function Toolbar() {
         >
           <Square size={ICON - 2} fill="currentColor" />
         </button>
-      </div>
+      </div>}
 
       {newest && <JobBadge job={newest} onOpen={() => ws.openTab(BUILD_TAB + newest.info.id)} />}
 
@@ -366,6 +378,7 @@ export function Toolbar() {
       >
         {theme === "dark" ? <Sun size={ICON} /> : <Moon size={ICON} />}
       </button>
+      <button className="tb-button tb-icon panel-toggle" aria-label={previewOpen ? "Hide preview" : "Show preview"} aria-pressed={previewOpen} title="Preview" onClick={onTogglePreview}><PanelRight size={17} /></button>
 
       {/* Loaded on first open; the shortcut above lives in this chunk. */}
       {palette && (

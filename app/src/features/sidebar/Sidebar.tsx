@@ -110,7 +110,7 @@ export function IconButton({
   );
 }
 
-function AddProjectInput({ onOpen }: { onOpen: (path: string) => Promise<void> }) {
+function AddProjectInput({ onOpen }: { onOpen: (path: string) => Promise<unknown> }) {
   const [path, setPath] = useState("");
   const submit = async (e: FormEvent) => {
     e.preventDefault();

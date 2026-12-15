@@ -67,9 +67,9 @@ export type Workspace = {
   clearError: () => void;
   openTab: (id: string) => void;
   closeTab: (id: string) => void;
-  setActive: (id: string) => void;
+  setActive: (id: string | null) => void;
   loadJob: (id: string) => Promise<void>;
-  openProject: (path: string) => Promise<void>;
+  openProject: (path: string) => Promise<Project | null>;
   closeProject: (path: string) => Promise<void>;
   spawn: (repo: string, cmd: string, branch: string, args: string) => Promise<boolean>;
   stopAgent: (id: string) => Promise<void>;
@@ -213,8 +213,10 @@ export function WorkspaceProvider({ client, children }: { client: RigClient; chi
         // project.changed follows; show it now all the same.
         projectRevision.current++;
         setProjects((list) => (list.some((p) => p.path === project.path) ? list.map((p) => p.path === project.path ? project : p) : [...list, project]));
+        return project;
       } catch (e) {
         report(e);
+        return null;
       } finally {
         setOpeningProjects((count) => count - 1);
       }

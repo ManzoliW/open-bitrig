@@ -2,7 +2,23 @@
 .toolbar {
   gap: var(--space-3);
   min-width: 0;
+  position: relative;
+  z-index: 10;
 }
+.window-controls-space { width: 76px; height: 100%; flex: none; }
+.toolbar-title { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.toolbar .panel-toggle { border: 0; background: transparent; color: var(--muted); height: 32px; }
+.toolbar .panel-toggle[aria-pressed="true"] { color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.toolbar .tb-new { height: 32px; border: 0; background: transparent; font-weight: 600; }
+.tb-configuration { position: relative; flex: none; }
+.tb-configuration summary { cursor: pointer; list-style: none; display: flex; align-items: center; gap: 6px; height: 32px; padding: 0 10px; color: var(--muted); border-radius: 8px; }
+.tb-configuration summary::-webkit-details-marker { display: none; }
+.tb-configuration summary:hover, .tb-configuration[open] summary { background: var(--hover); color: var(--text); }
+.tb-popover { position: absolute; top: 40px; right: 0; width: min(360px, calc(100vw - 24px)); display: flex; flex-direction: column; align-items: stretch; gap: 9px; padding: 14px; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--shadow); }
+.tb-popover .tb-select, .tb-popover .tb-input, .tb-popover .tb-folder, .tb-popover .tb-scheme { width: 100%; max-width: none; min-height: 32px; }
+.tb-popover .tb-scheme .tb-select { flex: 1; }
+.tb-popover .tb-scheme .tb-reload { height: 32px; }
+@media (max-width: 850px) { .toolbar-title, .tb-new span, .tb-configuration summary span, .tb-palette kbd { display: none; } .toolbar { gap: 4px; } }
 .toolbar .brand {
   margin-right: var(--space-1);
 }

@@ -37,6 +37,7 @@ pub async fn new(client: &Client, options: NewOptions<'_>) -> anyhow::Result<()>
             cmd: options.cmd,
             args: options.args,
             repo: repo.to_string_lossy().into_owned(),
+            checkout: None,
             branch: options.branch,
             base: options.base,
             cols,

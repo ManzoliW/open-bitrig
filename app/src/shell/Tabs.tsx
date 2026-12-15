@@ -1,7 +1,7 @@
 // The centre: a tab per open agent terminal or build, and their contents.
 // Every open tab stays mounted so terminals keep their state.
 
-import { useMemo } from "react";
+import { useMemo, type ReactNode } from "react";
 import { AgentView } from "../features/agents/AgentView";
 import { AgentChat } from "../features/agents/AgentChat";
 import { AttentionBadge, StatusDot } from "../features/agents/AgentList";
@@ -12,7 +12,7 @@ import { BUILD_TAB, useWorkspace } from "./store";
 const chatParts = (id: string) => id.slice(5).split(":").map(decodeURIComponent);
 const chatRepo = (id: string) => chatParts(id)[0];
 
-export function Tabs() {
+export function Tabs({ home, initialDrafts = {}, onClaude }: { home?: ReactNode; initialDrafts?: Record<string, string>; onClaude?: (repo: string, checkout: string, model: string, draft: string) => void }) {
   const ws = useWorkspace();
   const { tabs, active, jobs } = ws;
   const byId = useMemo(() => new Map(ws.agents.map((a) => [a.id, a])), [ws.agents]);
@@ -74,7 +74,7 @@ export function Tabs() {
         </nav>
       )}
       <div className="terminals">
-        {tabs.filter(id => id.startsWith("chat:")).map(id => <AgentChat key={id} repo={chatRepo(id)} checkout={chatParts(id)[1]} visible={id === active} />)}
+        {tabs.filter(id => id.startsWith("chat:")).map(id => <AgentChat key={id} repo={chatRepo(id)} checkout={chatParts(id)[1]} visible={id === active} initialDraft={initialDrafts[id]} onClaude={onClaude ? (model, draft) => onClaude(chatRepo(id), chatParts(id)[1], model, draft) : undefined} />)}
         {tabs.map((id) => {
           if (!id.startsWith(BUILD_TAB)) return null;
           const job = jobs[id.slice(BUILD_TAB.length)];
@@ -100,11 +100,9 @@ export function Tabs() {
               onExit={() => void ws.refresh()}
             />
           ))}
-        {tabs.length === 0 && (
-          <div className="empty muted">
-            Pick an agent or a build on the left, or start one in a project.
-          </div>
-        )}
+        <div className="home-layer" style={{ display: active ? "none" : "flex" }}>
+          {home ?? <div className="empty muted">Start a conversation to begin.</div>}
+        </div>
       </div>
     </>
   );

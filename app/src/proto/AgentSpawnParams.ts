@@ -10,6 +10,11 @@ cmd: string, args?: Array<string>,
  */
 repo: string, 
 /**
+ * Optional checkout to use as the starting point for a new branch.
+ * Must belong to `repo`; older clients can omit this field.
+ */
+checkout?: string, 
+/**
  * Branch for the worktree: created if missing, checked out if it exists.
  * Defaults to `rig/<cmd>-<id>`.
  */

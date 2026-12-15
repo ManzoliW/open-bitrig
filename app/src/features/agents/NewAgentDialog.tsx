@@ -27,12 +27,16 @@ function presets(os: string | undefined): Preset[] {
   ];
 }
 
-export function NewAgentDialog({ repo, onClose }: { repo: string; onClose: () => void }) {
+export function NewAgentDialog({ repo, onClose, initialProvider = "claude", initialCheckout, initialClaudeModel, initialPrompt }: { repo: string; onClose: () => void; initialProvider?: "claude" | "codex"; initialCheckout?: string; initialClaudeModel?: string; initialPrompt?: string }) {
   const ws = useWorkspace();
   const dialog = useRef<HTMLDialogElement>(null);
   const choices = presets(ws.node?.os);
-  const [cmd, setCmd] = useState(choices[0].cmd);
-  const [args, setArgs] = useState(choices[0].args);
+  const selected = choices.find((choice) => choice.cmd === initialProvider) ?? choices[0];
+  const [cmd, setCmd] = useState(selected.cmd);
+  const [args, setArgs] = useState(selected.args);
+  const [claudeModel, setClaudeModel] = useState(
+    initialClaudeModel && ["sonnet", "opus", "haiku"].includes(initialClaudeModel) ? initialClaudeModel : "",
+  );
   const [branch, setBranch] = useState("");
   const [project, setProject] = useState(repo);
   const [busy, setBusy] = useState(false);
@@ -49,8 +53,9 @@ export function NewAgentDialog({ repo, onClose }: { repo: string; onClose: () =>
     setBusy(true);
     const agent = await ws.spawnAgent({
       cmd: cmd.trim(),
-      args: splitArgs(args),
+      args: [...splitArgs(args), ...(cmd.trim() === "claude" && claudeModel ? ["--model", claudeModel] : [])],
       repo: project,
+      checkout: project === repo ? initialCheckout : undefined,
       branch: branch.trim() || undefined,
     });
     setBusy(false);
@@ -125,6 +130,25 @@ export function NewAgentDialog({ repo, onClose }: { repo: string; onClose: () =>
             spellCheck={false}
           />
         </label>
+        {cmd.trim() === "claude" && (
+          <label>
+            Claude model
+            <select value={claudeModel} onChange={(e) => setClaudeModel(e.target.value)}>
+              <option value="">Claude Code default</option>
+              <option value="sonnet">Sonnet</option>
+              <option value="opus">Opus</option>
+              <option value="haiku">Haiku</option>
+            </select>
+            <span className="muted small">Model availability depends on your Claude Code account. Sign in and approve actions in the terminal.</span>
+          </label>
+        )}
+        {initialPrompt && (
+          <label>
+            Your draft
+            <textarea value={initialPrompt} readOnly rows={4} aria-label="Your draft" />
+            <span className="muted small">Copy this draft and paste it into the terminal after starting Claude Code.</span>
+          </label>
+        )}
         <label>
           Branch
           <input

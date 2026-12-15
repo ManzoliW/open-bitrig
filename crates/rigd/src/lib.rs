@@ -709,7 +709,72 @@ async fn dispatch(state: &Arc<ServerState>, conn: &mut Connection, request: Requ
             Err(e) => Err(e),
         },
         AgentSpawn::NAME => match parse_params::<AgentSpawnParams>(&request) {
-            Ok(params) => state.agents.spawn(params).await.and_then(to_value),
+            Ok(mut params) => {
+                // When no base was requested, a project opened through a linked
+                // checkout should start at that checkout's committed HEAD.
+                // Explicit bases and unregistered repositories keep their
+                // existing semantics.
+                if params.base.is_some() && params.checkout.is_some() {
+                    return Response::err(
+                        Some(id),
+                        RpcError::invalid_params("Choose either a checkout or an explicit base"),
+                    );
+                }
+                let selected = if params.base.is_none() && params.checkout.is_some() {
+                    params.checkout.clone()
+                } else if params.base.is_none() {
+                    let repo = std::fs::canonicalize(&params.repo).ok();
+                    state
+                        .projects
+                        .lock()
+                        .await
+                        .list()
+                        .into_iter()
+                        .find_map(|p| {
+                            (std::fs::canonicalize(&p.path).ok() == repo && repo.is_some())
+                                .then_some(p.selected_checkout)
+                                .flatten()
+                        })
+                } else {
+                    None
+                };
+                async {
+                    if let Some(selected) = selected {
+                        let checkout = checkout_root(Path::new(&selected)).await?;
+                        let common = git_read_with_timeout(
+                            async {
+                                worktree::repo_root(&checkout).await.map_err(|_| {
+                                    RpcError::failed("Cannot inspect project repository")
+                                })
+                            },
+                            GIT_READ_TIMEOUT,
+                        )
+                        .await?;
+                        let common = std::fs::canonicalize(common)
+                            .map_err(|_| RpcError::invalid_params("Invalid checkout repository"))?;
+                        let repo = std::fs::canonicalize(&params.repo)
+                            .map_err(|_| RpcError::invalid_params("Invalid project repository"))?;
+                        if common != repo {
+                            return Err(RpcError::invalid_params(
+                                "Checkout does not belong to this project",
+                            ));
+                        }
+                        params.base = Some(
+                            git_read_with_timeout(
+                                async {
+                                    worktree::head(&checkout)
+                                        .await
+                                        .map_err(|_| RpcError::failed("Cannot read checkout HEAD"))
+                                },
+                                GIT_READ_TIMEOUT,
+                            )
+                            .await?,
+                        );
+                    }
+                    state.agents.spawn(params).await.and_then(to_value)
+                }
+                .await
+            }
             Err(e) => Err(e),
         },
         AgentList::NAME => to_value(state.agents.list()),

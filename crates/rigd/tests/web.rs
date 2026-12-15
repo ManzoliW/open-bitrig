@@ -112,6 +112,7 @@ async fn project_list_follows_open_and_close() {
             cmd: "git".into(),
             args: vec!["--version".into()],
             repo: sub.to_string_lossy().into_owned(),
+            checkout: None,
             branch: None,
             base: None,
             cols: 80,

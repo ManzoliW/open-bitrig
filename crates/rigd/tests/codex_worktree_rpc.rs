@@ -5,7 +5,8 @@ mod common;
 use common::{git, start};
 use rig_core::client::{Client, ClientError};
 use rig_proto::methods::{
-    CodexWorktreeCreate, CodexWorktreeParams, ProjectOpen, ProjectPathParams,
+    AgentSpawn, AgentSpawnParams, CodexWorktreeCreate, CodexWorktreeParams, ProjectOpen,
+    ProjectPathParams,
 };
 use rig_proto::rpc::code;
 use std::path::Path;
@@ -65,6 +66,84 @@ async fn chat_worktree_rpc_uses_selected_checkout_and_rejects_other_repositories
     let linked_path = std::fs::canonicalize(&linked).unwrap();
     assert_eq!(project.path, string(&main_path));
     assert_eq!(project.selected_checkout.as_deref(), linked_path.to_str());
+
+    // The terminal-based Claude Code flow shares the project's selected base.
+    // A shell fixture proves the real spawn route without running a provider.
+    #[cfg(unix)]
+    {
+        // Another tab may change the project's current checkout. This tab's
+        // explicitly captured checkout must still determine its base.
+        client
+            .call::<ProjectOpen>(ProjectPathParams {
+                path: string(&repo),
+            })
+            .await
+            .unwrap();
+        let terminal = client
+            .call::<AgentSpawn>(AgentSpawnParams {
+                cmd: "sh".into(),
+                args: vec!["-c".into(), "exit 0".into()],
+                repo: project.path.clone(),
+                checkout: Some(string(&linked_path)),
+                branch: None,
+                base: None,
+                cols: 80,
+                rows: 24,
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            git(Path::new(&terminal.worktree), &["rev-parse", "HEAD"]),
+            linked_head
+        );
+        assert_eq!(
+            std::fs::read_to_string(Path::new(&terminal.worktree).join("file")).unwrap(),
+            "feature committed\n"
+        );
+        assert!(!Path::new(&terminal.worktree).join("untracked").exists());
+
+        // A requested branch must not silently reuse an existing branch at a
+        // different commit when the caller supplied a checkout.
+        git(&repo, &["branch", "existing-branch", &main_head]);
+        let collision = client
+            .call::<AgentSpawn>(AgentSpawnParams {
+                cmd: "sh".into(),
+                args: vec!["-c".into(), "exit 0".into()],
+                repo: project.path.clone(),
+                checkout: Some(string(&linked_path)),
+                branch: Some("existing-branch".into()),
+                base: None,
+                cols: 80,
+                rows: 24,
+            })
+            .await;
+        assert!(matches!(collision, Err(ClientError::Rpc(e)) if e.code == code::FAILED));
+        assert_eq!(git(&repo, &["rev-parse", "existing-branch"]), main_head);
+        assert!(
+            !git(&repo, &["worktree", "list", "--porcelain"])
+                .contains("refs/heads/existing-branch")
+        );
+
+        let bad = client
+            .call::<AgentSpawn>(AgentSpawnParams {
+                cmd: "sh".into(),
+                args: vec!["-c".into(), "exit 0".into()],
+                repo: project.path.clone(),
+                checkout: Some(string(&other)),
+                branch: None,
+                base: None,
+                cols: 80,
+                rows: 24,
+            })
+            .await;
+        assert!(matches!(bad, Err(ClientError::Rpc(e)) if e.code == code::INVALID_PARAMS));
+        client
+            .call::<ProjectOpen>(ProjectPathParams {
+                path: string(&linked),
+            })
+            .await
+            .unwrap();
+    }
 
     // Omitted checkout uses the stored selection, not the main checkout.
     let created = client
