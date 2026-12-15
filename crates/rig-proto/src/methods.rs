@@ -40,6 +40,125 @@ pub struct AuthResult {
 /// `node.info`: who this `rigd` is and what it runs on.
 pub struct NodeInfoMethod;
 
+// The Codex app-server bridge is available only on an authenticated,
+// loopback-only local connection. It never passes raw account objects.
+macro_rules! codex_method {
+    ($name:ident, $wire:literal, $params:ty, $result:ty) => {
+        pub struct $name;
+        impl Method for $name {
+            const NAME: &'static str = $wire;
+            type Params = $params;
+            type Result = $result;
+        }
+    };
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct CodexAccountResult {
+    pub authenticated: bool,
+    pub auth_mode: Option<String>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct CodexLoginResult {
+    pub auth_url: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct CodexModel {
+    pub id: String,
+    pub display_name: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct CodexModelsResult {
+    pub models: Vec<CodexModel>,
+    pub default_model: Option<String>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct CodexThreadParams {
+    pub cwd: String,
+    pub model: Option<String>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct CodexThreadResult {
+    pub thread_id: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct CodexTurnParams {
+    pub thread_id: String,
+    pub text: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct CodexTurnResult {
+    pub turn_id: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct CodexCancelParams {
+    pub thread_id: String,
+    pub turn_id: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct CodexWorktreeParams {
+    pub repo: String,
+    #[serde(default)]
+    #[ts(optional)]
+    pub checkout: Option<String>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct CodexWorktreeResult {
+    pub path: String,
+    pub branch: String,
+    pub source_checkout: String,
+    pub base_commit: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct CodexEventParams {
+    pub kind: String,
+    pub thread_id: Option<String>,
+    pub turn_id: Option<String>,
+    pub text: Option<String>,
+}
+
+codex_method!(CodexStart, "codex.start", (), ());
+codex_method!(CodexStop, "codex.stop", (), ());
+codex_method!(CodexAccount, "codex.account", (), CodexAccountResult);
+codex_method!(CodexLoginStart, "codex.login.start", (), CodexLoginResult);
+codex_method!(CodexModels, "codex.models", (), CodexModelsResult);
+codex_method!(
+    CodexThreadStart,
+    "codex.thread.start",
+    CodexThreadParams,
+    CodexThreadResult
+);
+codex_method!(
+    CodexTurnStart,
+    "codex.turn.start",
+    CodexTurnParams,
+    CodexTurnResult
+);
+codex_method!(CodexTurnCancel, "codex.turn.cancel", CodexCancelParams, ());
+codex_method!(
+    CodexWorktreeCreate,
+    "codex.worktree.create",
+    CodexWorktreeParams,
+    CodexWorktreeResult
+);
+pub struct CodexEvent;
+impl NotificationMethod for CodexEvent {
+    const NAME: &'static str = "codex.event";
+    type Params = CodexEventParams;
+}
+
 impl Method for NodeInfoMethod {
     const NAME: &'static str = "node.info";
     type Params = ();
@@ -114,6 +233,43 @@ pub struct AgentInfo {
     /// The repository the worktree belongs to.
     pub repo: String,
     pub status: AgentStatus,
+    /// When the session started, in milliseconds since the Unix epoch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(type = "number", optional)]
+    pub started_ms: Option<u64>,
+    /// Whether the agent needs the user. Cleared by `agent.input` and
+    /// `agent.seen`. See docs/decisions/010-ui-overhaul.md » Agent attention
+    /// and push.
+    #[serde(default)]
+    pub attention: AgentAttention,
+    /// The text of the notification the agent sent (OSC 9, OSC 777 or
+    /// OSC 99), when that is what asked for attention.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub attention_message: Option<String>,
+    /// When the agent last wrote to its terminal, in milliseconds since the
+    /// Unix epoch. Up to date in `agent.list`; `agent.changed` is not sent
+    /// for output alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(type = "number", optional)]
+    pub last_output_ms: Option<u64>,
+}
+
+/// Whether an agent needs the user, as `rigd` sees it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum AgentAttention {
+    /// Nothing to look at.
+    #[default]
+    None,
+    /// Running and waiting for the user: it rang the bell, sent a terminal
+    /// notification, or went quiet after a burst of output.
+    Waiting,
+    /// The process exited with code 0.
+    Done,
+    /// The process exited with another code (not when it was killed).
+    Failed,
 }
 
 /// `agent.spawn`: create a worktree and start a command in it.
@@ -246,6 +402,185 @@ impl Method for AgentKill {
     type Result = ();
 }
 
+/// `agent.diff`: what an agent changed in its worktree, compared with the
+/// commit its branch was at when the session started. Includes commits made
+/// since, uncommitted edits and untracked files (not ignored ones).
+pub struct AgentDiff;
+
+impl Method for AgentDiff {
+    const NAME: &'static str = "agent.diff";
+    type Params = AgentIdParams;
+    type Result = AgentDiffResult;
+}
+
+/// How a file changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum DiffStatus {
+    Added,
+    Modified,
+    Deleted,
+    Renamed,
+}
+
+/// One changed file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct DiffFile {
+    /// Path relative to the worktree, with `/` separators (as git prints it).
+    pub path: String,
+    /// The path before a rename.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub old_path: Option<String>,
+    pub status: DiffStatus,
+    pub additions: u32,
+    pub deletions: u32,
+    /// Binary files have no line counts and no text in the patch.
+    #[serde(default)]
+    pub binary: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct AgentDiffResult {
+    /// The commit compared against.
+    pub base: String,
+    pub files: Vec<DiffFile>,
+    /// Unified diff of every file, cut at a line boundary when `truncated`.
+    pub patch: String,
+    /// The patch was longer than [`AGENT_DIFF_MAX_PATCH`] bytes.
+    pub truncated: bool,
+}
+
+/// The most patch text `agent.diff` returns, in bytes.
+pub const AGENT_DIFF_MAX_PATCH: usize = 2 * 1024 * 1024;
+
+/// `agent.ship_info`: what the ship actions (commit, merge, PR) would work
+/// with, so the UI can label and enable them.
+pub struct AgentShipInfo;
+
+impl Method for AgentShipInfo {
+    const NAME: &'static str = "agent.ship_info";
+    type Params = AgentIdParams;
+    type Result = AgentShipInfoResult;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct AgentShipInfoResult {
+    /// The branch checked out in the repository's main checkout, which
+    /// `agent.merge` merges into; `null` when it is not on a branch.
+    pub into: Option<String>,
+    /// Files with uncommitted changes in the agent's worktree, untracked
+    /// files included: what `agent.commit` would commit.
+    pub uncommitted: u32,
+    /// Commits on the agent's branch that `into` does not have yet.
+    pub ahead: u32,
+    /// The GitHub CLI (`gh`) is on `PATH`, so `agent.pr` can work.
+    pub gh: bool,
+}
+
+/// `agent.commit`: stage everything in the agent's worktree (`git add -A`)
+/// and commit it with the user's git identity. Works while the agent runs.
+pub struct AgentCommit;
+
+impl Method for AgentCommit {
+    const NAME: &'static str = "agent.commit";
+    type Params = AgentCommitParams;
+    type Result = AgentCommitResult;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct AgentCommitParams {
+    pub id: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct AgentCommitResult {
+    /// The new commit's hash.
+    pub commit: String,
+}
+
+/// `agent.merge`: merge the agent's branch into the branch checked out in
+/// the repository's main checkout. Refuses when either checkout has
+/// uncommitted changes; never forces. A conflicting merge is aborted, which
+/// leaves the main checkout as it was, and reported as `conflict`.
+pub struct AgentMerge;
+
+impl Method for AgentMerge {
+    const NAME: &'static str = "agent.merge";
+    type Params = AgentIdParams;
+    type Result = AgentMergeResult;
+}
+
+/// What `agent.merge` did. `into` is the branch merged into.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+#[ts(export)]
+pub enum AgentMergeResult {
+    /// `into` already had every commit of the agent's branch.
+    UpToDate { into: String },
+    /// `into` moved forward to the agent's last commit.
+    FastForward { into: String, commit: String },
+    /// A merge commit joined the two branches.
+    MergeCommit { into: String, commit: String },
+    /// Both changed the same lines; the merge was aborted.
+    Conflict { into: String, paths: Vec<String> },
+}
+
+/// `agent.discard`: throw an agent's work away. Removes its worktree and
+/// deletes its branch, then drops it from `agent.list`.
+pub struct AgentDiscard;
+
+impl Method for AgentDiscard {
+    const NAME: &'static str = "agent.discard";
+    type Params = AgentDiscardParams;
+    type Result = ();
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct AgentDiscardParams {
+    pub id: String,
+    /// Stop the agent first if it is running; otherwise a running agent is
+    /// refused.
+    #[serde(default)]
+    #[ts(optional)]
+    pub kill: Option<bool>,
+}
+
+/// `agent.pr`: push the agent's branch to `origin` and open a pull request
+/// with the GitHub CLI (`gh pr create`).
+pub struct AgentPr;
+
+impl Method for AgentPr {
+    const NAME: &'static str = "agent.pr";
+    type Params = AgentPrParams;
+    type Result = AgentPrResult;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct AgentPrParams {
+    pub id: String,
+    /// Title of the pull request; by default `gh` takes it from the commits.
+    #[serde(default)]
+    #[ts(optional)]
+    pub title: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct AgentPrResult {
+    /// The pull request's web address.
+    pub url: String,
+}
+
 /// `agent.output` (pushed): new terminal output from an attached session.
 pub struct AgentOutput;
 
@@ -278,6 +613,58 @@ pub struct AgentExitParams {
     pub code: Option<i32>,
 }
 
+/// `agent.seen`: the user has looked at the agent; clears its attention.
+pub struct AgentSeen;
+
+impl Method for AgentSeen {
+    const NAME: &'static str = "agent.seen";
+    type Params = AgentIdParams;
+    type Result = ();
+}
+
+// Workspace notifications. Every authenticated local client receives them,
+// unasked, like `job.*`: a client fetches the lists once, then applies these.
+
+/// `agent.changed` (pushed): a session started, or its status or attention
+/// changed. Carries the whole, current [`AgentInfo`].
+pub struct AgentChanged;
+
+impl NotificationMethod for AgentChanged {
+    const NAME: &'static str = "agent.changed";
+    type Params = AgentInfo;
+}
+
+/// `agent.removed` (pushed): a session left `agent.list` (`agent.discard`).
+pub struct AgentRemoved;
+
+impl NotificationMethod for AgentRemoved {
+    const NAME: &'static str = "agent.removed";
+    type Params = AgentIdParams;
+}
+
+/// `project.changed` (pushed): the project list after an open or a close.
+pub struct ProjectChanged;
+
+impl NotificationMethod for ProjectChanged {
+    const NAME: &'static str = "project.changed";
+    type Params = ProjectChangedParams;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ProjectChangedParams {
+    pub projects: Vec<Project>,
+}
+
+/// `node.changed` (pushed): what `node.list` returns, after a node was
+/// paired or removed, a link went up or down, or discovery saw a change.
+pub struct NodeChanged;
+
+impl NotificationMethod for NodeChanged {
+    const NAME: &'static str = "node.changed";
+    type Params = NodeListResult;
+}
+
 // -------------------------------------------------------------- projects
 //
 // A project is a git repository the user works on. Agents run in worktrees
@@ -292,6 +679,10 @@ pub struct Project {
     /// Absolute path of the repository's main folder. Agents' `repo` field
     /// holds the same path.
     pub path: String,
+    /// Checkout selected when this project was opened; older records omit it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub selected_checkout: Option<String>,
 }
 
 /// `project.open`: add a repository to the project list. Opening one that is
@@ -665,6 +1056,33 @@ pub struct JobInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub simulator: Option<Simulator>,
+    /// An emulated iPhone Duo run (`device: "iphone-duo"`): the simulators
+    /// standing in for its two displays. `simulator` is then the cover's,
+    /// for clients that show one screen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub duo: Option<DuoSimulators>,
+}
+
+/// The two simulators of an emulated iPhone Duo.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct DuoSimulators {
+    /// Stands in for the cover display (compact width): a small iPhone.
+    pub cover: Simulator,
+    /// Stands in for the inner display (regular width): an iPad mini.
+    pub inner: Simulator,
+}
+
+impl DuoSimulators {
+    /// The simulator for display `cover` or `inner` (any case).
+    pub fn display(&self, id: &str) -> Option<&Simulator> {
+        match id.trim().to_ascii_lowercase().as_str() {
+            crate::presets::DISPLAY_COVER => Some(&self.cover),
+            crate::presets::DISPLAY_INNER => Some(&self.inner),
+            _ => None,
+        }
+    }
 }
 
 /// How bad a diagnostic is.
@@ -1130,6 +1548,14 @@ pub struct RunStartParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub target: Option<String>,
+    /// A device rig emulates: `iphone-duo` runs the app on two iOS
+    /// simulators at once, a small iPhone for the Duo's cover display and an
+    /// iPad mini for its inner one (layout only; see
+    /// docs/decisions/012-duo-emulation.md). The node picks them, or creates
+    /// them, and `simulator` is ignored. iOS only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub device: Option<String>,
     /// `destination` is ignored: the simulator decides it.
     #[serde(flatten)]
     pub build: BuildOptions,
@@ -1222,8 +1648,375 @@ pub struct SimctlRunParams {
     #[serde(default)]
     pub dir: String,
     pub udid: String,
+    /// More than one simulator (an emulated iPhone Duo): the app is built
+    /// once for `udid`, then installed and launched on each of these at
+    /// once, its output prefixed `[label]`. `udid` should be among them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<RunDisplay>>", optional)]
+    pub displays: Vec<RunDisplay>,
     #[serde(flatten)]
     pub build: BuildOptions,
+}
+
+/// One simulator of a run on several, and its label in the log.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct RunDisplay {
+    /// Such as `cover` or `inner`.
+    pub label: String,
+    pub udid: String,
+}
+
+/// `simctl.duo` (PC to node): the two simulators that stand in for an
+/// iPhone Duo's displays, picked from the node's simulators, or created
+/// (`rig Duo cover`, `rig Duo inner`) when none fits.
+pub struct SimctlDuo;
+
+impl Method for SimctlDuo {
+    const NAME: &'static str = "simctl.duo";
+    type Params = ();
+    type Result = DuoSimulators;
+}
+
+// ------------------------------------------------------------ app UI
+//
+// Reading and driving the running app's screen through its accessibility
+// elements, for agents and for clicks on the preview. iOS only: the app
+// must have been started by `run.start` (its helper answers these; see
+// docs/decisions/014-sim-input.md). The PC passes them on as
+// `simctl.snapshot` and `simctl.act`.
+
+/// The element an action is for: give one way of naming it. `ref` comes
+/// from the newest `sim.snapshot`; `text` matches an element's label or
+/// value (whole, then in part, ignoring case); `id` is its accessibility
+/// identifier; `x` and `y` are a point on the screen.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct UiTarget {
+    #[serde(rename = "ref", default, skip_serializing_if = "Option::is_none")]
+    #[ts(rename = "ref", optional)]
+    pub reference: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub id: Option<String>,
+    /// Points from the screen's top left, as in [`UiElement::frame`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub x: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub y: Option<f64>,
+    /// `x` and `y` are fractions of the screen's width and height (0 to 1),
+    /// as from a click on a screenshot.
+    #[serde(default, skip_serializing_if = "is_false")]
+    #[ts(as = "Option<bool>", optional)]
+    pub relative: bool,
+}
+
+fn is_false(b: &bool) -> bool {
+    !b
+}
+
+impl UiTarget {
+    pub fn by_ref(reference: impl Into<String>) -> Self {
+        Self {
+            reference: Some(reference.into()),
+            ..Self::default()
+        }
+    }
+
+    pub fn by_text(text: impl Into<String>) -> Self {
+        Self {
+            text: Some(text.into()),
+            ..Self::default()
+        }
+    }
+
+    /// Reads `e4` as a ref and anything else as text.
+    pub fn parse(said: &str) -> Self {
+        let is_ref = said.len() > 1
+            && said.starts_with('e')
+            && said[1..].bytes().all(|b| b.is_ascii_digit());
+        if is_ref {
+            Self::by_ref(said)
+        } else {
+            Self::by_text(said)
+        }
+    }
+
+    /// Whether it names an element at all.
+    pub fn is_set(&self) -> bool {
+        self.reference.is_some()
+            || self.text.is_some()
+            || self.id.is_some()
+            || (self.x.is_some() && self.y.is_some())
+    }
+}
+
+impl std::fmt::Display for UiTarget {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match (&self.reference, &self.id, &self.text, self.x, self.y) {
+            (Some(r), ..) => write!(f, "{r}"),
+            (_, Some(id), ..) => write!(f, "id {id:?}"),
+            (_, _, Some(text), ..) => write!(f, "{text:?}"),
+            (_, _, _, Some(x), Some(y)) if self.relative => {
+                write!(f, "{:.0}%, {:.0}%", x * 100.0, y * 100.0)
+            }
+            (_, _, _, Some(x), Some(y)) => write!(f, "{x:.0}, {y:.0}"),
+            _ => write!(f, "nothing"),
+        }
+    }
+}
+
+/// Something to do in the app.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum UiAction {
+    /// Its default action: a button's, a row's, a switch's; a text field
+    /// takes the keyboard focus.
+    Tap { target: UiTarget },
+    /// Replaces a text field's text, as typing over it would.
+    Fill { target: UiTarget, text: String },
+    /// Types into the field that has the keyboard focus.
+    Type { text: String },
+    /// `return`, `delete`, `tab`, `space`, or `escape` (hides the
+    /// keyboard), in the focused field.
+    Press { key: String },
+    /// Most of a page `up`, `down`, `left` or `right`, in the target's
+    /// scroll view, or the largest one on screen.
+    Scroll {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        target: Option<UiTarget>,
+        direction: String,
+    },
+}
+
+/// A rectangle in points, from the screen's top left.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct UiRect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+/// One accessibility element on the app's screen.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct UiElement {
+    /// `e1`, `e2`...: names it in actions until the next snapshot.
+    #[serde(rename = "ref")]
+    #[ts(rename = "ref")]
+    pub reference: String,
+    /// `button`, `text`, `textfield`, `switch`, `link`, `heading`,
+    /// `image`, `adjustable`, `tabbar`, `key`, `control` or `element`.
+    pub role: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub value: String,
+    /// The accessibility identifier, if the app set one.
+    #[serde(default)]
+    pub id: String,
+    pub frame: UiRect,
+    #[serde(default = "yes")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub selected: bool,
+    /// Has the keyboard focus.
+    #[serde(default)]
+    pub focused: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl UiElement {
+    /// Whether it shows `text` (case ignored), in its label or value.
+    pub fn shows(&self, text: &str) -> bool {
+        let text = text.to_lowercase();
+        self.label.to_lowercase().contains(&text) || self.value.to_lowercase().contains(&text)
+    }
+}
+
+/// The screen's size in points.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct UiScreen {
+    pub width: f64,
+    pub height: f64,
+    /// Pixels per point.
+    pub scale: f64,
+}
+
+/// The app's screen as accessibility elements, front-most window last.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct UiTree {
+    /// The app's bundle id.
+    pub app: String,
+    pub screen: UiScreen,
+    pub elements: Vec<UiElement>,
+}
+
+impl UiTree {
+    /// Whether some element shows `text`.
+    pub fn shows(&self, text: &str) -> bool {
+        self.elements.iter().any(|e| e.shows(text))
+    }
+}
+
+/// One line per element, for agents and the CLI:
+/// `button "Tapped 0 times" [ref=e3]`.
+impl std::fmt::Display for UiTree {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.elements.is_empty() {
+            return write!(
+                f,
+                "{}: no accessibility elements on screen",
+                if self.app.is_empty() {
+                    "the app"
+                } else {
+                    &self.app
+                }
+            );
+        }
+        for (i, e) in self.elements.iter().enumerate() {
+            if i > 0 {
+                writeln!(f)?;
+            }
+            write!(f, "{}", e.role)?;
+            if !e.label.is_empty() {
+                write!(f, " {:?}", e.label)?;
+            }
+            if !e.value.is_empty() && e.value != e.label {
+                write!(f, " value={:?}", e.value)?;
+            }
+            if !e.id.is_empty() {
+                write!(f, " id={:?}", e.id)?;
+            }
+            write!(f, " [ref={}]", e.reference)?;
+            if !e.enabled {
+                write!(f, " disabled")?;
+            }
+            if e.selected {
+                write!(f, " selected")?;
+            }
+            if e.focused {
+                write!(f, " focused")?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// `sim.snapshot` (local): the running app's accessibility elements.
+/// Default simulator: the newest run's, else the booted one.
+pub struct SimSnapshot;
+
+impl Method for SimSnapshot {
+    const NAME: &'static str = "sim.snapshot";
+    type Params = SimParams;
+    type Result = UiSnapshot;
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct UiSnapshot {
+    pub simulator: Simulator,
+    pub tree: UiTree,
+}
+
+/// `sim.act` (local): do something in the running app. Returns at once,
+/// saying what was done; the screen changes after.
+pub struct SimAct;
+
+impl Method for SimAct {
+    const NAME: &'static str = "sim.act";
+    type Params = SimActParams;
+    type Result = UiActed;
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SimActParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub node: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub simulator: Option<String>,
+    pub action: UiAction,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct UiActed {
+    pub simulator: Simulator,
+    /// Such as `tapped button "Save"`.
+    pub done: String,
+}
+
+/// `sim.wait` (local): wait until the running app shows `text` (or, with
+/// `gone`, no longer does); returns the screen then.
+pub struct SimWait;
+
+impl Method for SimWait {
+    const NAME: &'static str = "sim.wait";
+    type Params = SimWaitParams;
+    type Result = UiSnapshot;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SimWaitParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub node: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub simulator: Option<String>,
+    /// Text in an element's label or value, case ignored.
+    pub text: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    #[ts(as = "Option<bool>", optional)]
+    pub gone: bool,
+    /// Default 10 000; at most 120 000.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub timeout_ms: Option<u64>,
+}
+
+/// `simctl.snapshot` (PC to node): the app's elements on simulator `udid`.
+pub struct SimctlSnapshot;
+
+impl Method for SimctlSnapshot {
+    const NAME: &'static str = "simctl.snapshot";
+    type Params = UdidParams;
+    type Result = UiTree;
+}
+
+/// `simctl.act` (PC to node): what was done.
+pub struct SimctlAct;
+
+impl Method for SimctlAct {
+    const NAME: &'static str = "simctl.act";
+    type Params = SimctlActParams;
+    type Result = String;
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SimctlActParams {
+    pub udid: String,
+    pub action: UiAction,
 }
 
 #[cfg(test)]
@@ -1272,6 +2065,91 @@ mod tests {
         assert!(info.targets.is_empty());
         let run: RunStartParams = serde_json::from_value(json!({"path": "/src/app"})).unwrap();
         assert_eq!(run.target, None);
+        assert_eq!(run.device, None);
+        let node_run: SimctlRunParams = serde_json::from_value(
+            json!({"job_id": "1", "project": "p", "udid": "A", "scheme": "App"}),
+        )
+        .unwrap();
+        assert!(node_run.displays.is_empty());
+        assert!(
+            !serde_json::to_value(&node_run)
+                .unwrap()
+                .as_object()
+                .unwrap()
+                .contains_key("displays")
+        );
+    }
+
+    #[test]
+    fn ui_actions_on_the_wire() {
+        let tap = UiAction::Tap {
+            target: UiTarget::parse("e4"),
+        };
+        assert_eq!(
+            serde_json::to_value(&tap).unwrap(),
+            json!({"action": "tap", "target": {"ref": "e4"}})
+        );
+        let fill: UiAction = serde_json::from_value(
+            json!({"action": "fill", "target": {"text": "Name"}, "text": "Ada"}),
+        )
+        .unwrap();
+        assert_eq!(
+            fill,
+            UiAction::Fill {
+                target: UiTarget::by_text("Name"),
+                text: "Ada".into()
+            }
+        );
+        let click: UiTarget =
+            serde_json::from_value(json!({"x": 0.5, "y": 0.25, "relative": true})).unwrap();
+        assert!(click.is_set());
+        assert_eq!(click.to_string(), "50%, 25%");
+        let scroll: UiAction =
+            serde_json::from_value(json!({"action": "scroll", "direction": "down"})).unwrap();
+        assert_eq!(
+            scroll,
+            UiAction::Scroll {
+                target: None,
+                direction: "down".into()
+            }
+        );
+        // Anything but e<digits> is text.
+        assert_eq!(UiTarget::parse("e"), UiTarget::by_text("e"));
+        assert_eq!(UiTarget::parse("edit"), UiTarget::by_text("edit"));
+        assert!(!UiTarget::default().is_set());
+    }
+
+    #[test]
+    fn ui_trees_read_as_lines() {
+        let tree: UiTree = serde_json::from_value(json!({
+            "app": "dev.rig.HelloRig",
+            "screen": {"width": 390.0, "height": 844.0, "scale": 3.0},
+            "elements": [
+                {"ref": "e1", "role": "text", "label": "Hello, rig!", "value": "", "id": "",
+                 "frame": {"x": 100.0, "y": 300.0, "width": 190.0, "height": 40.0}},
+                {"ref": "e2", "role": "textfield", "label": "Your name", "value": "Ada",
+                 "id": "name", "frame": {"x": 20.0, "y": 400.0, "width": 350.0, "height": 34.0},
+                 "focused": true},
+                {"ref": "e3", "role": "button", "label": "Send", "value": "", "id": "",
+                 "frame": {"x": 20.0, "y": 450.0, "width": 80.0, "height": 44.0},
+                 "enabled": false}
+            ]
+        }))
+        .unwrap();
+        assert_eq!(
+            tree.to_string(),
+            "text \"Hello, rig!\" [ref=e1]\n\
+             textfield \"Your name\" value=\"Ada\" id=\"name\" [ref=e2] focused\n\
+             button \"Send\" [ref=e3] disabled"
+        );
+        assert!(tree.shows("hello, RIG"));
+        assert!(tree.shows("ada"));
+        assert!(!tree.shows("Bob"));
+        assert!(
+            UiTree::default()
+                .to_string()
+                .contains("no accessibility elements")
+        );
     }
 
     #[test]

@@ -28,19 +28,25 @@ use rig_core::tls::Identity;
 use rig_core::worktree;
 use rig_proto::frame::{FrameKind, decode_frame};
 use rig_proto::methods::{
-    AgentAttach, AgentAttachResult, AgentDetach, AgentExit, AgentExitParams, AgentIdParams,
-    AgentInput, AgentInputParams, AgentKill, AgentList, AgentOutput, AgentOutputParams,
-    AgentResize, AgentResizeParams, AgentSpawn, AgentSpawnParams, Auth, AuthParams, AuthResult,
-    BuildCancel, BuildStart, BuildStartParams, JobGet, JobIdParams, JobList, Method, NodeAdd,
-    NodeAddParams, NodeInfo, NodeInfoMethod, NodeList, NodeListResult, NodeNameParams, NodeParams,
-    NodeRemove, NotificationMethod, PairClaim, PairClaimParams, PairStart, Project, ProjectClose,
-    ProjectList, ProjectOpen, ProjectPathParams, ProjectSchemes, ProjectSchemesParams, RunStart,
-    RunStartParams, RunStop, SimBoot, SimList, SimParams, SimScreenshot, SimStreamStart,
-    SimStreamStop, SimctlBoot, SimctlList, SimctlRun, SimctlRunParams, SimctlScreenshot,
-    SimctlStreamParams, SimctlStreamStart, SimctlStreamStop, StreamParams, SyncBegin,
-    SyncBeginResult, SyncCommit, SyncCommitParams, SyncCommitResult, SyncFilesParams, SyncManifest,
-    SyncManifestResult, SyncRun, SyncRunParams, UdidParams, XcodeBuild, XcodeBuildParams,
-    XcodeCancel, XcodeListMethod, XcodeListParams,
+    AgentAttach, AgentAttachResult, AgentCommit, AgentCommitParams, AgentDetach, AgentDiff,
+    AgentDiscard, AgentDiscardParams, AgentExit, AgentExitParams, AgentIdParams, AgentInput,
+    AgentInputParams, AgentKill, AgentList, AgentMerge, AgentOutput, AgentOutputParams, AgentPr,
+    AgentPrParams, AgentResize, AgentResizeParams, AgentSeen, AgentShipInfo, AgentSpawn,
+    AgentSpawnParams, Auth, AuthParams, AuthResult, BuildCancel, BuildStart, BuildStartParams,
+    CodexAccount, CodexCancelParams, CodexLoginStart, CodexModels, CodexStart, CodexStop,
+    CodexThreadParams, CodexThreadStart, CodexTurnCancel, CodexTurnParams, CodexTurnStart,
+    CodexWorktreeCreate, CodexWorktreeParams, JobGet, JobIdParams, JobList, Method, NodeAdd,
+    NodeAddParams, NodeChanged, NodeInfo, NodeInfoMethod, NodeList, NodeListResult, NodeNameParams,
+    NodeParams, NodeRemove, NotificationMethod, PairClaim, PairClaimParams, PairStart, Project,
+    ProjectChanged, ProjectChangedParams, ProjectClose, ProjectList, ProjectOpen,
+    ProjectPathParams, ProjectSchemes, ProjectSchemesParams, RunStart, RunStartParams, RunStop,
+    SimAct, SimActParams, SimBoot, SimList, SimParams, SimScreenshot, SimSnapshot, SimStreamStart,
+    SimStreamStop, SimWait, SimWaitParams, SimctlAct, SimctlActParams, SimctlBoot, SimctlDuo,
+    SimctlList, SimctlRun, SimctlRunParams, SimctlScreenshot, SimctlSnapshot, SimctlStreamParams,
+    SimctlStreamStart, SimctlStreamStop, StreamParams, SyncBegin, SyncBeginResult, SyncCommit,
+    SyncCommitParams, SyncCommitResult, SyncFilesParams, SyncManifest, SyncManifestResult, SyncRun,
+    SyncRunParams, UdidParams, XcodeBuild, XcodeBuildParams, XcodeCancel, XcodeListMethod,
+    XcodeListParams,
 };
 use rig_proto::rpc::{Message, Notification, Request, Response, RpcError};
 use serde::Serialize;
@@ -51,9 +57,12 @@ use tokio::task::JoinHandle;
 
 pub mod agents;
 pub mod android;
+pub mod attention;
 pub mod build;
+pub mod codex;
 pub mod discovery;
 pub mod env;
+pub mod events;
 pub mod jobs;
 pub mod node_server;
 pub mod nodes;
@@ -63,6 +72,7 @@ pub mod ui;
 
 use agents::Agents;
 use discovery::Discovery;
+use events::Events;
 use jobs::Jobs;
 use node_server::NodeListener;
 use nodes::Nodes;
@@ -79,6 +89,8 @@ pub struct ServerState {
     started: Instant,
     name: String,
     agents: Agents,
+    /// `agent.*`, `project.changed` and `node.changed` for local clients.
+    events: Events,
     home: PathBuf,
     projects: tokio::sync::Mutex<ProjectStore>,
     ui_dir: Option<PathBuf>,
@@ -99,6 +111,7 @@ pub struct ServerState {
     android: Option<Arc<rig_android::Android>>,
     node_builds: build::Busy,
     runs: sim::Runs,
+    codex_worktree_lock: tokio::sync::Mutex<()>,
 }
 
 /// Errors from setting up a [`ServerState`].
@@ -118,10 +131,12 @@ impl ServerState {
     pub fn new(tokens: TokenStore, home: PathBuf) -> Result<Self, StateError> {
         let host = gethostname::gethostname().to_string_lossy().into_owned();
         let name = host.trim_end_matches(".local").to_owned();
+        let events = Events::default();
         Ok(Self {
             tokens: RwLock::new(tokens),
             started: Instant::now(),
-            agents: Agents::new(home.join("worktrees")),
+            agents: Agents::new(home.join("worktrees"), events.clone()),
+            events,
             projects: tokio::sync::Mutex::new(ProjectStore::load(&home)?),
             node_config: NodeConfig::default(),
             identity: OnceLock::new(),
@@ -135,6 +150,7 @@ impl ServerState {
             android: rig_android::Android::system().map(Arc::new),
             node_builds: build::Busy::default(),
             runs: sim::Runs::default(),
+            codex_worktree_lock: tokio::sync::Mutex::new(()),
             name,
             home,
             ui_dir: None,
@@ -185,6 +201,7 @@ impl ServerState {
     /// Starts background work: links to paired nodes, and the node listener
     /// if a machine is paired with this one.
     pub async fn start(self: &Arc<Self>) -> Result<(), RpcError> {
+        push_node_changes(self);
         self.nodes.start_links();
         if node_server::has_peers(self) {
             node_server::ensure_listening(self).await?;
@@ -294,7 +311,7 @@ impl Origin {
     /// Methods each listener serves. Paired machines get only what a build
     /// node needs; pairing and node management stay local.
     fn allows(self, method: &str) -> bool {
-        const NODE_ONLY: [&str; 12] = [
+        const NODE_ONLY: [&str; 15] = [
             SyncManifest::NAME,
             SyncBegin::NAME,
             SyncCommit::NAME,
@@ -307,6 +324,9 @@ impl Origin {
             SimctlStreamStart::NAME,
             SimctlStreamStop::NAME,
             SimctlRun::NAME,
+            SimctlDuo::NAME,
+            SimctlSnapshot::NAME,
+            SimctlAct::NAME,
         ];
         match self {
             Origin::Local => !NODE_ONLY.contains(&method),
@@ -326,6 +346,8 @@ enum UploadSlot {
 struct Connection {
     /// Text messages to send; a writer task drains it into the socket.
     out: mpsc::UnboundedSender<String>,
+    /// Bounded Codex notifications: a slow socket backpressures its process.
+    codex_out: mpsc::Sender<String>,
     /// Tasks forwarding agent output to this client, by session id.
     attached: HashMap<String, JoinHandle<()>>,
     origin: Origin,
@@ -335,13 +357,17 @@ struct Connection {
     next_stream: u32,
     /// Builds this peer started here, by job id; dropping one cancels it.
     builds: HashMap<String, tokio::sync::oneshot::Sender<()>>,
-    /// Forwards `job.*` notifications to a local client.
-    job_events: Option<JoinHandle<()>>,
+    /// Forward `job.*` and workspace notifications to a local client.
+    forwards: Vec<JoinHandle<()>>,
     /// Binary frames to send. Bounded: a stream waits, or drops a frame,
     /// rather than queue images a slow client cannot take.
     frames: mpsc::Sender<Vec<u8>>,
     /// Screen streams sending to this client, by stream id.
     streams: HashMap<u32, JoinHandle<()>>,
+    codex: Option<codex::Codex>,
+    codex_worktrees: Vec<PathBuf>,
+    codex_threads: std::collections::HashSet<String>,
+    codex_turns: HashMap<String, String>,
 }
 
 impl Connection {
@@ -357,7 +383,7 @@ impl Drop for Connection {
         for (_, task) in self.attached.drain() {
             task.abort();
         }
-        if let Some(task) = self.job_events.take() {
+        for task in self.forwards.drain(..) {
             task.abort();
         }
         for (_, task) in self.streams.drain() {
@@ -395,6 +421,7 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<ServerState>, origin: O
 
     let (mut sink, mut stream) = socket.split();
     let (out, mut outbox) = mpsc::unbounded_channel::<String>();
+    let (codex_out, mut codex_box) = mpsc::channel::<String>(8);
     let (frames, mut frame_box) = mpsc::channel::<Vec<u8>>(FRAME_BACKLOG);
     let writer = tokio::spawn(async move {
         loop {
@@ -405,6 +432,7 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<ServerState>, origin: O
                     Some(text) => WsMessage::Text(text.into()),
                     None => break,
                 },
+                Some(text) = codex_box.recv() => WsMessage::Text(text.into()),
                 Some(frame) = frame_box.recv() => WsMessage::Binary(frame.into()),
             };
             if sink.send(message).await.is_err() {
@@ -415,18 +443,28 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<ServerState>, origin: O
     });
     let mut conn = Connection {
         out,
+        codex_out,
         attached: HashMap::new(),
         origin,
         peer,
         uploads: HashMap::new(),
         next_stream: 1,
         builds: HashMap::new(),
-        job_events: None,
+        forwards: Vec::new(),
         frames,
         streams: HashMap::new(),
+        codex: None,
+        codex_worktrees: Vec::new(),
+        codex_threads: std::collections::HashSet::new(),
+        codex_turns: HashMap::new(),
     };
     if origin == Origin::Local {
-        conn.job_events = Some(forward_job_events(&state, conn.out.clone()));
+        // Every authenticated local client hears about every job and every
+        // change to the agent, project and node lists; nodes do not.
+        conn.forwards = vec![
+            forward(state.jobs.subscribe(), conn.out.clone(), "job"),
+            forward(state.events.subscribe(), conn.out.clone(), "workspace"),
+        ];
     }
 
     while let Some(Ok(message)) = stream.next().await {
@@ -527,14 +565,190 @@ async fn dispatch(state: &Arc<ServerState>, conn: &mut Connection, request: Requ
     if !conn.origin.allows(&request.method) {
         return Response::err(Some(id), RpcError::method_not_found(&request.method));
     }
+    // Origin::Local identifies the normal listener, which may be configured
+    // on a non-loopback interface. Never expose the bridge on that listener.
+    if request.method.starts_with("codex.")
+        && (!state.loopback_only || conn.origin != Origin::Local || conn.peer != "local")
+    {
+        return Response::err(Some(id), RpcError::method_not_found(&request.method));
+    }
     let result = match request.method.as_str() {
         NodeInfoMethod::NAME => to_value(state.node_info()),
         Auth::NAME => Err(RpcError::invalid_request("already authenticated")),
+        CodexStart::NAME => {
+            if conn.codex.as_mut().is_some_and(|codex| !codex.running()) {
+                conn.codex = None;
+                conn.codex_threads.clear();
+                conn.codex_turns.clear();
+            }
+            if conn.codex.is_none() {
+                match codex::Codex::start(conn.codex_out.clone()).await {
+                    Ok(codex) => {
+                        conn.codex = Some(codex);
+                        to_value(())
+                    }
+                    Err(e) => Err(e),
+                }
+            } else {
+                to_value(())
+            }
+        }
+        CodexStop::NAME => {
+            conn.codex = None;
+            conn.codex_threads.clear();
+            conn.codex_turns.clear();
+            to_value(())
+        }
+        CodexAccount::NAME => match &conn.codex {
+            Some(codex) => codex.account().await.and_then(to_value),
+            None => Err(RpcError::failed("Codex is not started")),
+        },
+        CodexLoginStart::NAME => match &conn.codex {
+            Some(codex) => codex
+                .login()
+                .await
+                .map(|auth_url| rig_proto::methods::CodexLoginResult { auth_url })
+                .and_then(to_value),
+            None => Err(RpcError::failed("Codex is not started")),
+        },
+        CodexModels::NAME => match &conn.codex {
+            Some(codex) => codex.models().await.and_then(to_value),
+            None => Err(RpcError::failed("Codex is not started")),
+        },
+        CodexWorktreeCreate::NAME => match parse_params::<CodexWorktreeParams>(&request) {
+            Ok(p) => {
+                let repo = std::fs::canonicalize(&p.repo);
+                let projects = state.projects.lock().await.list();
+                let project = repo.as_ref().ok().and_then(|path| {
+                    projects.iter().find(|project| {
+                        std::fs::canonicalize(&project.path)
+                            .is_ok_and(|candidate| candidate == *path)
+                    })
+                });
+                if project.is_none() {
+                    Err(RpcError::invalid_params("Select an open project"))
+                } else {
+                    let repo = repo.expect("checked above");
+                    let source = p
+                        .checkout
+                        .or_else(|| project.and_then(|p| p.selected_checkout.clone()))
+                        .unwrap_or_else(|| repo.to_string_lossy().into_owned());
+                    let root = state.home.join("worktrees");
+                    let _guard = state.codex_worktree_lock.lock().await;
+                    match create_chat_worktree(&repo, Path::new(&source), &root).await {
+                        Ok(result) => {
+                            conn.codex_worktrees.push(PathBuf::from(&result.path));
+                            to_value(result)
+                        }
+                        Err(e) => Err(e),
+                    }
+                }
+            }
+            Err(e) => Err(e),
+        },
+        CodexThreadStart::NAME => match parse_params::<CodexThreadParams>(&request) {
+            Ok(p) => {
+                let cwd = std::fs::canonicalize(&p.cwd);
+                let allowed = cwd.as_ref().is_ok_and(|path| {
+                    conn.codex_worktrees.iter().any(|tree| {
+                        std::fs::canonicalize(tree).is_ok_and(|candidate| candidate == *path)
+                    })
+                });
+                if !allowed {
+                    Err(RpcError::invalid_params(
+                        "Select a worktree created by this chat connection",
+                    ))
+                } else if let Some(codex) = &conn.codex {
+                    let path = cwd.expect("checked above");
+                    match codex
+                        .thread(&path.to_string_lossy(), p.model.as_deref())
+                        .await
+                    {
+                        Ok(thread_id) => {
+                            conn.codex_threads.insert(thread_id.clone());
+                            to_value(rig_proto::methods::CodexThreadResult { thread_id })
+                        }
+                        Err(e) => Err(e),
+                    }
+                } else {
+                    Err(RpcError::failed("Codex is not started"))
+                }
+            }
+            Err(e) => Err(e),
+        },
+        CodexTurnStart::NAME => match parse_params::<CodexTurnParams>(&request) {
+            Ok(p) if p.text.trim().is_empty() || p.text.len() > 100_000 => Err(
+                RpcError::invalid_params("Message must contain 1 to 100000 bytes"),
+            ),
+            Ok(p) if !conn.codex_threads.contains(&p.thread_id) => {
+                Err(RpcError::invalid_params("Unknown Codex thread"))
+            }
+            Ok(p) => match &conn.codex {
+                Some(codex) => match codex.turn(&p.thread_id, &p.text).await {
+                    Ok(turn_id) => {
+                        conn.codex_turns.insert(turn_id.clone(), p.thread_id);
+                        to_value(rig_proto::methods::CodexTurnResult { turn_id })
+                    }
+                    Err(e) => Err(e),
+                },
+                None => Err(RpcError::failed("Codex is not started")),
+            },
+            Err(e) => Err(e),
+        },
+        CodexTurnCancel::NAME => match parse_params::<CodexCancelParams>(&request) {
+            Ok(p) if conn.codex_turns.get(&p.turn_id) != Some(&p.thread_id) => {
+                Err(RpcError::invalid_params("Unknown Codex turn"))
+            }
+            Ok(p) => match &conn.codex {
+                Some(codex) => codex
+                    .cancel(&p.thread_id, &p.turn_id)
+                    .await
+                    .and_then(to_value),
+                None => Err(RpcError::failed("Codex is not started")),
+            },
+            Err(e) => Err(e),
+        },
         AgentSpawn::NAME => match parse_params::<AgentSpawnParams>(&request) {
             Ok(params) => state.agents.spawn(params).await.and_then(to_value),
             Err(e) => Err(e),
         },
         AgentList::NAME => to_value(state.agents.list()),
+        AgentDiff::NAME => match parse_params::<AgentIdParams>(&request) {
+            Ok(p) => state.agents.diff(&p.id).await.and_then(to_value),
+            Err(e) => Err(e),
+        },
+        AgentShipInfo::NAME => match parse_params::<AgentIdParams>(&request) {
+            Ok(p) => state.agents.ship_info(&p.id).await.and_then(to_value),
+            Err(e) => Err(e),
+        },
+        AgentCommit::NAME => match parse_params::<AgentCommitParams>(&request) {
+            Ok(p) => state
+                .agents
+                .commit(&p.id, &p.message)
+                .await
+                .and_then(to_value),
+            Err(e) => Err(e),
+        },
+        AgentMerge::NAME => match parse_params::<AgentIdParams>(&request) {
+            Ok(p) => state.agents.merge(&p.id).await.and_then(to_value),
+            Err(e) => Err(e),
+        },
+        AgentDiscard::NAME => match parse_params::<AgentDiscardParams>(&request) {
+            Ok(p) => state
+                .agents
+                .discard(&p.id, p.kill.unwrap_or(false))
+                .await
+                .and_then(to_value),
+            Err(e) => Err(e),
+        },
+        AgentPr::NAME => match parse_params::<AgentPrParams>(&request) {
+            Ok(p) => state
+                .agents
+                .pr(&p.id, p.title.as_deref())
+                .await
+                .and_then(to_value),
+            Err(e) => Err(e),
+        },
         AgentAttach::NAME => {
             parse_params::<AgentIdParams>(&request).and_then(|p| attach(state, conn, &p.id))
         }
@@ -548,19 +762,16 @@ async fn dispatch(state: &Arc<ServerState>, conn: &mut Connection, request: Requ
             let data = BASE64
                 .decode(&p.data)
                 .map_err(|e| RpcError::invalid_params(format!("data is not base64: {e}")))?;
-            let (_, session) = state.agents.get(&p.id)?;
-            session
-                .write(&data)
-                .map_err(|e| RpcError::failed(e.to_string()))?;
+            state.agents.input(&p.id, &data)?;
             to_value(())
         }),
         AgentResize::NAME => parse_params::<AgentResizeParams>(&request).and_then(|p| {
-            let (_, session) = state.agents.get(&p.id)?;
-            session
-                .resize(p.cols, p.rows)
-                .map_err(|e| RpcError::failed(e.to_string()))?;
+            state.agents.resize(&p.id, p.cols, p.rows)?;
             to_value(())
         }),
+        AgentSeen::NAME => parse_params::<AgentIdParams>(&request)
+            .and_then(|p| state.agents.seen(&p.id))
+            .and_then(to_value),
         AgentKill::NAME => parse_params::<AgentIdParams>(&request).and_then(|p| {
             let (_, session) = state.agents.get(&p.id)?;
             session
@@ -678,6 +889,26 @@ async fn dispatch(state: &Arc<ServerState>, conn: &mut Connection, request: Requ
                 }
                 to_value(())
             }),
+        SimSnapshot::NAME => match parse_params::<SimParams>(&request) {
+            Ok(p) => sim::ui_snapshot(state, p).await.and_then(to_value),
+            Err(e) => Err(e),
+        },
+        SimAct::NAME => match parse_params::<SimActParams>(&request) {
+            Ok(p) => sim::ui_act(state, p).await.and_then(to_value),
+            Err(e) => Err(e),
+        },
+        SimWait::NAME => match parse_params::<SimWaitParams>(&request) {
+            Ok(p) => sim::ui_wait(state, p).await.and_then(to_value),
+            Err(e) => Err(e),
+        },
+        SimctlSnapshot::NAME => match parse_params::<UdidParams>(&request) {
+            Ok(p) => sim::node_snapshot(state, &p.udid).await.and_then(to_value),
+            Err(e) => Err(e),
+        },
+        SimctlAct::NAME => match parse_params::<SimctlActParams>(&request) {
+            Ok(p) => sim::node_act(state, p).await.and_then(to_value),
+            Err(e) => Err(e),
+        },
         RunStart::NAME => match parse_params::<RunStartParams>(&request) {
             Ok(p) => sim::run_start(state, p).await.and_then(to_value),
             Err(e) => Err(e),
@@ -686,6 +917,7 @@ async fn dispatch(state: &Arc<ServerState>, conn: &mut Connection, request: Requ
             .and_then(|p| state.jobs.cancel(&p.job_id))
             .and_then(to_value),
         SimctlList::NAME => sim::node_list(state).await.and_then(to_value),
+        SimctlDuo::NAME => sim::node_duo(state).await.and_then(to_value),
         SimctlBoot::NAME => match parse_params::<UdidParams>(&request) {
             Ok(p) => sim::node_boot(state, &p.udid).await.and_then(to_value),
             Err(e) => Err(e),
@@ -860,17 +1092,124 @@ fn receive_frame(conn: &mut Connection, bytes: &[u8]) {
     }
 }
 
-async fn open_project(state: &ServerState, path: &str) -> Result<Project, RpcError> {
-    let root = worktree::repo_root(path.as_ref())
+const GIT_READ_TIMEOUT: Duration = Duration::from_secs(10);
+
+async fn git_read_with_timeout<T>(
+    future: impl Future<Output = Result<T, RpcError>>,
+    timeout: Duration,
+) -> Result<T, RpcError> {
+    tokio::time::timeout(timeout, future).await.map_err(|_| {
+        RpcError::failed("Git did not respond. Check access to the selected checkout and its main repository, then try again.")
+    })?
+}
+
+/// The checkout containing a chosen folder, including linked worktrees.
+async fn checkout_root(path: &Path) -> Result<PathBuf, RpcError> {
+    let output = git_read_with_timeout(
+        async {
+            tokio::process::Command::new("git")
+                .arg("-C")
+                .arg(path)
+                .args(["rev-parse", "--show-toplevel"])
+                .env("GIT_TERMINAL_PROMPT", "0")
+                .kill_on_drop(true)
+                .output()
+                .await
+                .map_err(|_| RpcError::failed("Cannot inspect checkout"))
+        },
+        GIT_READ_TIMEOUT,
+    )
+    .await?;
+    if !output.status.success() {
+        return Err(RpcError::invalid_params("Select a Git checkout"));
+    }
+    let root =
+        String::from_utf8(output.stdout).map_err(|_| RpcError::failed("Invalid checkout path"))?;
+    std::fs::canonicalize(root.trim_end_matches(['\n', '\r']))
+        .map_err(|_| RpcError::failed("Cannot open checkout"))
+}
+
+/// Start a new chat at the selected checkout's committed HEAD, not the main
+/// checkout's HEAD. Uncommitted and untracked files are never copied.
+async fn create_chat_worktree(
+    repo: &Path,
+    source: &Path,
+    root: &Path,
+) -> Result<rig_proto::methods::CodexWorktreeResult, RpcError> {
+    let source = checkout_root(source).await?;
+    let common = git_read_with_timeout(
+        async {
+            worktree::repo_root(&source)
+                .await
+                .map_err(|_| RpcError::invalid_params("Invalid checkout"))
+        },
+        GIT_READ_TIMEOUT,
+    )
+    .await?;
+    let common =
+        std::fs::canonicalize(common).map_err(|_| RpcError::invalid_params("Invalid checkout"))?;
+    let repo =
+        std::fs::canonicalize(repo).map_err(|_| RpcError::invalid_params("Invalid project"))?;
+    if common != repo {
+        return Err(RpcError::invalid_params(
+            "Checkout does not belong to this project",
+        ));
+    }
+    let base_commit = git_read_with_timeout(
+        async {
+            worktree::head(&source)
+                .await
+                .map_err(|_| RpcError::failed("Cannot read checkout HEAD"))
+        },
+        GIT_READ_TIMEOUT,
+    )
+    .await?;
+    let branch = git_read_with_timeout(
+        async {
+            worktree::free_branch(&repo, "rig/codex-", root)
+                .await
+                .map_err(|_| RpcError::failed("Could not create the worktree"))
+        },
+        GIT_READ_TIMEOUT,
+    )
+    .await?;
+    let tree = worktree::create_new(&repo, &branch, &base_commit, root)
         .await
-        .map_err(|e| RpcError::failed(e.to_string()))?;
+        .map_err(|_| RpcError::failed("Could not create the worktree"))?;
+    Ok(rig_proto::methods::CodexWorktreeResult {
+        path: tree.path.to_string_lossy().into_owned(),
+        branch: tree.branch,
+        source_checkout: source.to_string_lossy().into_owned(),
+        base_commit,
+    })
+}
+
+async fn open_project(state: &ServerState, path: &str) -> Result<Project, RpcError> {
+    // `project.open` historically reports a non-Git folder as FAILED;
+    // preserve that public contract while retaining the checkout validation.
+    let checkout = checkout_root(Path::new(path))
+        .await
+        .map_err(|e| RpcError::failed(e.message))?;
+    let root = git_read_with_timeout(
+        async {
+            worktree::repo_root(&checkout)
+                .await
+                .map_err(|e| RpcError::failed(e.to_string()))
+        },
+        GIT_READ_TIMEOUT,
+    )
+    .await?;
+    let root = std::fs::canonicalize(root).map_err(|_| RpcError::failed("Cannot open project"))?;
     let mut projects = state.projects.lock().await;
-    let (project, new) = projects.add(&root);
-    if new {
+    let (project, changed) = projects.add_with_checkout(&root, &checkout);
+    if changed {
         projects
             .save(&state.home)
             .map_err(|e| RpcError::failed(error_chain(&e)))?;
         tracing::info!(path = project.path, "opened project");
+        state.events.push::<ProjectChanged>(ProjectChangedParams {
+            projects: projects.list(),
+        });
     }
     Ok(project)
 }
@@ -886,9 +1225,39 @@ async fn close_project(state: &ServerState, path: &str) -> Result<(), RpcError> 
     if !projects.remove(&root) && !projects.remove(Path::new(path)) {
         return Err(RpcError::not_found(format!("no open project at {path}")));
     }
+    // The list changed even if saving it fails.
+    state.events.push::<ProjectChanged>(ProjectChangedParams {
+        projects: projects.list(),
+    });
     projects
         .save(&state.home)
         .map_err(|e| RpcError::failed(error_chain(&e)))
+}
+
+/// Pushes `node.changed` whenever what `node.list` returns changes: pairing,
+/// removal, a link going up or down, discovery. Links retry with backoff and
+/// report the same state again, so only real changes are sent.
+fn push_node_changes(state: &Arc<ServerState>) {
+    let nodes = state.nodes.changes();
+    let found = state.discovery.changes();
+    let weak = Arc::downgrade(state);
+    let mut last = node_list(state);
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                () = nodes.notified() => {}
+                () = found.notified() => {}
+            }
+            let Some(state) = weak.upgrade() else {
+                return;
+            };
+            let now = node_list(&state);
+            if now != last {
+                state.events.push::<NodeChanged>(now.clone());
+                last = now;
+            }
+        }
+    });
 }
 
 fn error_chain(error: &dyn std::error::Error) -> String {
@@ -960,9 +1329,12 @@ fn attach(
     })
 }
 
-/// Sends every `job.*` notification to a local client.
-fn forward_job_events(state: &ServerState, out: mpsc::UnboundedSender<String>) -> JoinHandle<()> {
-    let mut events = state.jobs.subscribe();
+/// Sends every notification `events` carries to a client.
+fn forward(
+    mut events: broadcast::Receiver<Arc<str>>,
+    out: mpsc::UnboundedSender<String>,
+    what: &'static str,
+) -> JoinHandle<()> {
     tokio::spawn(async move {
         loop {
             match events.recv().await {
@@ -972,7 +1344,7 @@ fn forward_job_events(state: &ServerState, out: mpsc::UnboundedSender<String>) -
                     }
                 }
                 Err(broadcast::error::RecvError::Lagged(n)) => {
-                    tracing::warn!("a client fell behind; dropped {n} job notifications");
+                    tracing::warn!("a client fell behind; dropped {n} {what} notifications");
                 }
                 Err(broadcast::error::RecvError::Closed) => return,
             }
@@ -1000,6 +1372,155 @@ mod tests {
     use rig_proto::methods::{DiscoveredNode, NodeEntry, NodeLink, PairedNode};
 
     use super::is_paired;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn git_read_timeout_returns_actionable_error() {
+        let mut child = tokio::process::Command::new("/bin/sleep")
+            .arg("30")
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let result = super::git_read_with_timeout(
+            async move {
+                child
+                    .wait()
+                    .await
+                    .map_err(|_| rig_proto::rpc::RpcError::failed("fixture failed"))
+            },
+            std::time::Duration::from_millis(50),
+        )
+        .await;
+        let error = result.unwrap_err();
+        assert!(error.message.contains("did not respond"));
+        assert!(error.message.contains("checkout"));
+    }
+
+    fn git(dir: &std::path::Path, args: &[&str]) -> String {
+        let output = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", dir.join(".fixture-no-gitconfig"))
+            .args([
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "git failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    }
+
+    #[tokio::test]
+    async fn chat_uses_selected_linked_checkout_head_and_keeps_dirty_changes_out() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        git(&repo, &["init", "-q"]);
+        let no_hooks = temp.path().join("no-hooks");
+        std::fs::create_dir(&no_hooks).unwrap();
+        git(
+            &repo,
+            &["config", "core.hooksPath", no_hooks.to_str().unwrap()],
+        );
+        std::fs::write(repo.join("file"), "main\n").unwrap();
+        git(&repo, &["add", "file"]);
+        git(&repo, &["commit", "-qm", "main"]);
+        let main_head = git(&repo, &["rev-parse", "HEAD"]);
+        let linked = temp.path().join("linked");
+        git(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "-qb",
+                "linked-branch",
+                linked.to_str().unwrap(),
+            ],
+        );
+        std::fs::write(linked.join("file"), "linked committed\n").unwrap();
+        git(&linked, &["add", "file"]);
+        git(&linked, &["commit", "-qm", "linked"]);
+        let linked_head = git(&linked, &["rev-parse", "HEAD"]);
+        assert_ne!(main_head, linked_head);
+        let repo_canonical = std::fs::canonicalize(&repo).unwrap();
+        let linked_canonical = std::fs::canonicalize(&linked).unwrap();
+        let state_home = temp.path().join("rig-home");
+        let state =
+            super::ServerState::new(rig_core::auth::TokenStore::default(), state_home.clone())
+                .unwrap();
+        let initial = super::open_project(&state, repo.to_str().unwrap())
+            .await
+            .unwrap();
+        assert_eq!(
+            initial.selected_checkout.as_deref(),
+            Some(repo_canonical.to_str().unwrap())
+        );
+        let selected = super::open_project(&state, linked.to_str().unwrap())
+            .await
+            .unwrap();
+        assert_eq!(selected.path, initial.path);
+        assert_eq!(
+            selected.selected_checkout.as_deref(),
+            Some(linked_canonical.to_str().unwrap())
+        );
+        let reloaded = rig_core::projects::ProjectStore::load(&state_home).unwrap();
+        assert_eq!(reloaded.list().len(), 1);
+        assert_eq!(
+            reloaded.list()[0].selected_checkout.as_deref(),
+            Some(linked_canonical.to_str().unwrap())
+        );
+        std::fs::write(linked.join("file"), "uncommitted\n").unwrap();
+        std::fs::write(linked.join("untracked"), "private\n").unwrap();
+
+        let result = super::create_chat_worktree(&repo, &linked, &temp.path().join("chat"))
+            .await
+            .unwrap();
+        let created = std::path::Path::new(&result.path);
+        assert_eq!(result.base_commit, linked_head);
+        assert_eq!(git(created, &["rev-parse", "HEAD"]), linked_head);
+        assert_eq!(
+            std::fs::read_to_string(created.join("file")).unwrap(),
+            "linked committed\n"
+        );
+        assert!(!created.join("untracked").exists());
+        assert_eq!(
+            std::fs::read_to_string(linked.join("file")).unwrap(),
+            "uncommitted\n"
+        );
+        let other = temp.path().join("other");
+        std::fs::create_dir(&other).unwrap();
+        git(&other, &["init", "-q"]);
+        assert!(
+            super::create_chat_worktree(&repo, &other, &temp.path().join("chat"))
+                .await
+                .is_err()
+        );
+        // Another process creates the chosen branch after free_branch returns.
+        // The chat must refuse it, not check it out at the wrong commit.
+        let chat_root = temp.path().join("chat");
+        let chosen = rig_core::worktree::free_branch(&repo, "rig/codex-", &chat_root)
+            .await
+            .unwrap();
+        git(&repo, &["branch", &chosen, &main_head]);
+        assert!(
+            rig_core::worktree::create_new(&repo, &chosen, &linked_head, &chat_root)
+                .await
+                .is_err()
+        );
+        assert_eq!(git(&repo, &["rev-parse", &chosen]), main_head);
+        assert!(!rig_core::worktree::worktree_path(&chat_root, &repo_canonical, &chosen).exists());
+    }
 
     fn found(host: &str, fingerprint_prefix: &str) -> DiscoveredNode {
         DiscoveredNode {

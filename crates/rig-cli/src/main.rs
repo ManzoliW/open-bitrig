@@ -15,6 +15,7 @@ mod build;
 mod node;
 mod project;
 mod run;
+mod screen;
 
 /// Code on any OS, build Apple apps on a paired Mac.
 #[derive(Debug, Parser)]
@@ -60,11 +61,79 @@ enum Command {
         output: PathBuf,
         /// Simulator or Android device: name or id [default: the one the
         /// running run uses, else the booted one].
-        #[arg(long)]
+        #[arg(long, conflicts_with = "display")]
         simulator: Option<String>,
+        /// For an emulated iPhone Duo run (`rig run --duo`): `cover` (folded)
+        /// or `inner` (unfolded) [default: cover].
+        #[arg(long, value_parser = ["cover", "inner"])]
+        display: Option<String>,
         /// Node [default: the only paired node].
         #[arg(long)]
         node: Option<String>,
+    },
+    /// Print the running app's screen as accessibility elements, each with
+    /// a ref (`e4`) that `rig tap` and `rig fill` take. iOS simulators; the
+    /// app must have been started by `rig run`.
+    Snapshot {
+        #[command(flatten)]
+        which: screen::Which,
+        /// Print JSON instead.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Tap an element of the running app: a ref from `rig snapshot`, text
+    /// it shows, `--id` or `--at X,Y`.
+    Tap {
+        #[command(flatten)]
+        target: screen::Target,
+        #[command(flatten)]
+        which: screen::Which,
+    },
+    /// Replace a text field's text, as typing over it would.
+    Fill {
+        #[command(flatten)]
+        target: screen::Target,
+        /// The new text.
+        #[arg(long, short)]
+        text: String,
+        #[command(flatten)]
+        which: screen::Which,
+    },
+    /// Type into the field that has the keyboard focus.
+    Type {
+        text: String,
+        #[command(flatten)]
+        which: screen::Which,
+    },
+    /// Press a key in the focused field: return, delete, tab, space, or
+    /// escape (hides the keyboard).
+    Press {
+        key: String,
+        #[command(flatten)]
+        which: screen::Which,
+    },
+    /// Scroll most of a page, in an element's scroll view or the largest
+    /// one on screen.
+    Scroll {
+        #[arg(value_parser = ["up", "down", "left", "right"])]
+        direction: String,
+        /// An element in the scroll view: a ref or text, as for `rig tap`.
+        #[arg(long = "in", value_name = "ELEMENT")]
+        within: Option<String>,
+        #[command(flatten)]
+        which: screen::Which,
+    },
+    /// Wait until the running app shows some text (or, with --gone, no
+    /// longer does).
+    Wait {
+        text: String,
+        #[arg(long)]
+        gone: bool,
+        /// Seconds, at most 120.
+        #[arg(long, default_value_t = 10.0)]
+        timeout: f64,
+        #[command(flatten)]
+        which: screen::Which,
     },
     /// List or boot iOS simulators (on the Mac) and Android emulators and
     /// devices (here).
@@ -190,6 +259,11 @@ struct RunArgs {
     /// ios-sim when a Mac is paired; else android-emu].
     #[arg(short, long, value_parser = rig_proto::methods::TARGETS)]
     target: Option<String>,
+    /// Emulate Apple's foldable iPhone Duo (layout only): run on two iOS
+    /// simulators at once, a small iPhone for its cover display and an iPad
+    /// mini for its inner display. The Mac picks them, or creates them.
+    #[arg(long, conflicts_with = "simulator")]
+    duo: bool,
     /// Node to run on [default: the only paired node].
     #[arg(long)]
     node: Option<String>,
@@ -332,6 +406,9 @@ async fn main() -> anyhow::Result<()> {
                 node: args.node,
                 simulator: args.simulator,
                 target: args.target,
+                device: args
+                    .duo
+                    .then(|| rig_proto::presets::DEVICE_IPHONE_DUO.to_owned()),
                 build: rig_proto::methods::BuildOptions {
                     scheme: args.scheme,
                     destination: None,
@@ -346,10 +423,55 @@ async fn main() -> anyhow::Result<()> {
         Command::Shot {
             output,
             simulator,
+            display,
             node,
         } => {
             let client = connect_local(&config).await?;
-            let result = run::shot(&client, &output, node, simulator).await;
+            let result = run::shot(&client, &output, node, simulator, display).await;
+            client.close().await;
+            result
+        }
+        Command::Snapshot { .. }
+        | Command::Tap { .. }
+        | Command::Fill { .. }
+        | Command::Type { .. }
+        | Command::Press { .. }
+        | Command::Scroll { .. }
+        | Command::Wait { .. } => {
+            let client = connect_local(&config).await?;
+            let result = match cli.command {
+                Command::Snapshot { which, json } => screen::snapshot(&client, which, json).await,
+                Command::Tap { target, which } => screen::tap(&client, which, target).await,
+                Command::Fill {
+                    target,
+                    text,
+                    which,
+                } => screen::fill(&client, which, target, text).await,
+                Command::Type { text, which } => {
+                    screen::act(&client, which, rig_proto::methods::UiAction::Type { text }).await
+                }
+                Command::Press { key, which } => {
+                    screen::act(&client, which, rig_proto::methods::UiAction::Press { key }).await
+                }
+                Command::Scroll {
+                    direction,
+                    within,
+                    which,
+                } => {
+                    let target = screen::Target {
+                        element: within,
+                        ..screen::Target::default()
+                    };
+                    screen::scroll(&client, which, direction, target).await
+                }
+                Command::Wait {
+                    text,
+                    gone,
+                    timeout,
+                    which,
+                } => screen::wait(&client, which, text, gone, timeout).await,
+                _ => unreachable!("matched above"),
+            };
             client.close().await;
             result
         }
@@ -543,6 +665,20 @@ mod tests {
             &["rig", "project", "list"],
             &["rig", "project", "close", "."],
             &["rig", "ui", "--print"],
+            &["rig", "snapshot"],
+            &["rig", "snapshot", "--json", "--display", "inner"],
+            &["rig", "tap", "e4"],
+            &["rig", "tap", "Tapped 0 times", "--simulator", "iPhone 17"],
+            &["rig", "tap", "--id", "save"],
+            &["rig", "tap", "--at", "120,300"],
+            &["rig", "fill", "--id", "name", "--text", "Ada"],
+            &["rig", "fill", "e3", "-t", ""],
+            &["rig", "type", "hello"],
+            &["rig", "press", "return"],
+            &["rig", "scroll", "down"],
+            &["rig", "scroll", "up", "--in", "e7"],
+            &["rig", "wait", "Saved", "--timeout", "30"],
+            &["rig", "wait", "Loading", "--gone"],
             &["rig", "build", "--scheme", "HelloRig"],
             &[
                 "rig",
@@ -566,6 +702,8 @@ mod tests {
                 "ABCD-1234",
             ],
             &["rig", "shot", "-o", "out.png"],
+            &["rig", "run", "examples/HelloRigDuo", "--duo"],
+            &["rig", "shot", "--display", "inner", "-o", "inner.png"],
             &["rig", "shot", "--simulator", "iPhone 17", "--node", "mac"],
             &["rig", "sim", "list"],
             &["rig", "sim", "list", "--platform", "android"],

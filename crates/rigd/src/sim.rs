@@ -27,11 +27,14 @@ use rig_apple::{BuildOutcome, BuildRequest, ImageType, LaunchRequest, sim};
 use rig_core::client::Client;
 use rig_proto::frame::{FrameHeader, FrameKind, encode_frame};
 use rig_proto::methods::{
-    BuildOptions, JobDone, JobDoneParams, JobInfo, JobStatus, NodeParams, PLATFORM_ANDROID,
-    PLATFORM_IOS, RunStartParams, Screenshot, SimParams, SimStream, SimctlBoot, SimctlList,
-    SimctlRun, SimctlRunParams, SimctlScreenshot, SimctlStreamParams, SimctlStreamStart,
-    SimctlStreamStop, Simulator, StreamParams, TARGET_IOS_SIM, UdidParams,
+    BuildOptions, DuoSimulators, JobDone, JobDoneParams, JobInfo, JobStatus, NodeParams,
+    PLATFORM_ANDROID, PLATFORM_IOS, RunDisplay, RunStartParams, Screenshot, SimActParams,
+    SimParams, SimStream, SimWaitParams, SimctlAct, SimctlActParams, SimctlBoot, SimctlDuo,
+    SimctlList, SimctlRun, SimctlRunParams, SimctlScreenshot, SimctlSnapshot, SimctlStreamParams,
+    SimctlStreamStart, SimctlStreamStop, Simulator, StreamParams, TARGET_IOS_SIM, UdidParams,
+    UiActed, UiSnapshot, UiTree,
 };
+use rig_proto::presets::{DEVICE_IPHONE_DUO, DISPLAY_COVER, DISPLAY_INNER, find_preset};
 use rig_proto::rpc::RpcError;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
@@ -144,6 +147,116 @@ pub async fn screenshot(state: &ServerState, params: SimParams) -> Result<Screen
     Ok(Screenshot { simulator, png })
 }
 
+// ------------------------------------------------------------ app UI
+
+/// How often `sim.wait` looks at the screen.
+const WAIT_STEP: Duration = Duration::from_millis(300);
+/// `sim.wait`'s default and longest wait.
+const WAIT_DEFAULT: Duration = Duration::from_secs(10);
+const WAIT_MOST: Duration = Duration::from_secs(120);
+
+/// The simulator a UI call is for: the one named; else the newest run's
+/// still going (on that node, when one is named); else the booted one.
+async fn ui_sim(
+    state: &ServerState,
+    node: Option<&str>,
+    simulator: Option<&str>,
+) -> Result<(String, Arc<Client>, Simulator), RpcError> {
+    if android::is_local(state, node, simulator).await {
+        return Err(failed(
+            "reading and driving the app's UI works on iOS simulators for now; on Android, use \
+             `adb shell uiautomator dump` and `adb shell input`",
+        ));
+    }
+    let newest_run = || {
+        state
+            .jobs
+            .list()
+            .into_iter()
+            .filter(|job| job.kind == "run" && job.status == JobStatus::Running)
+            .filter(|job| node.is_none_or(|node| node == job.node))
+            .find_map(|job| job.simulator.filter(|s| !s.is_android()))
+            .map(|s| s.udid)
+    };
+    let params = SimParams {
+        node: node.map(str::to_owned),
+        simulator: simulator.map(str::to_owned).or_else(newest_run),
+    };
+    looked_at(state, &params).await
+}
+
+async fn node_tree(node: &str, client: &Client, udid: &str) -> Result<UiTree, RpcError> {
+    client
+        .call::<SimctlSnapshot>(UdidParams {
+            udid: udid.to_owned(),
+        })
+        .await
+        .map_err(|e| failed(format!("node {node}: {e}")))
+}
+
+/// `sim.snapshot`.
+pub async fn ui_snapshot(state: &ServerState, params: SimParams) -> Result<UiSnapshot, RpcError> {
+    let (node, client, simulator) =
+        ui_sim(state, params.node.as_deref(), params.simulator.as_deref()).await?;
+    let tree = node_tree(&node, &client, &simulator.udid).await?;
+    Ok(UiSnapshot { simulator, tree })
+}
+
+/// `sim.act`.
+pub async fn ui_act(state: &ServerState, params: SimActParams) -> Result<UiActed, RpcError> {
+    let (node, client, simulator) =
+        ui_sim(state, params.node.as_deref(), params.simulator.as_deref()).await?;
+    let done = client
+        .call::<SimctlAct>(SimctlActParams {
+            udid: simulator.udid.clone(),
+            action: params.action,
+        })
+        .await
+        .map_err(|e| failed(format!("node {node}: {e}")))?;
+    Ok(UiActed { simulator, done })
+}
+
+/// `sim.wait`: looks at the screen until it shows the text (or, with
+/// `gone`, stops showing it). An app still starting is waited for too.
+pub async fn ui_wait(state: &ServerState, params: SimWaitParams) -> Result<UiSnapshot, RpcError> {
+    if params.text.trim().is_empty() {
+        return Err(RpcError::invalid_params("say what text to wait for"));
+    }
+    let limit = params
+        .timeout_ms
+        .map_or(WAIT_DEFAULT, Duration::from_millis)
+        .min(WAIT_MOST);
+    let (node, client, simulator) =
+        ui_sim(state, params.node.as_deref(), params.simulator.as_deref()).await?;
+    let deadline = Instant::now() + limit;
+    loop {
+        let looked = node_tree(&node, &client, &simulator.udid).await;
+        if let Ok(tree) = &looked
+            && tree.shows(&params.text) != params.gone
+        {
+            let tree = looked.expect("checked");
+            return Ok(UiSnapshot { simulator, tree });
+        }
+        if Instant::now() >= deadline {
+            let what = if params.gone {
+                "is still on screen"
+            } else {
+                "did not appear"
+            };
+            let screen = match looked {
+                Ok(tree) => format!("the screen has:\n{tree}"),
+                Err(e) => e.message,
+            };
+            return Err(failed(format!(
+                "{:?} {what} in {} s; {screen}",
+                params.text,
+                limit.as_secs_f64()
+            )));
+        }
+        tokio::time::sleep(WAIT_STEP).await;
+    }
+}
+
 /// Stream ids this PC gives nodes; unique while `rigd` runs.
 static NODE_STREAMS: AtomicU32 = AtomicU32::new(1);
 
@@ -235,26 +348,57 @@ pub async fn run_start(
     state: &Arc<ServerState>,
     params: RunStartParams,
 ) -> Result<JobInfo, RpcError> {
+    let preset = match params.device.as_deref() {
+        Some(device) => Some(find_preset(device).ok_or_else(|| {
+            RpcError::invalid_params(format!(
+                "unknown device {device}; rig emulates: {DEVICE_IPHONE_DUO}"
+            ))
+        })?),
+        None => None,
+    };
     let target = android::run_target(state, &params).await?;
     if target != TARGET_IOS_SIM {
+        if let Some(preset) = preset {
+            return Err(RpcError::invalid_params(format!(
+                "the {} is emulated with iOS simulators on a Mac; use target {TARGET_IOS_SIM}",
+                preset.name
+            )));
+        }
         return android::run_start(state, params, target).await;
     }
     let (node, client) = state.nodes.client(params.node.as_deref())?;
-    let (root, dir) = build::locate(&params.path).await?;
-    let sims = node_sims(&node, &client).await?;
-    let simulator = sim::choose_for_run(&sims, params.simulator.as_deref()).map_err(failed)?;
-    let title = format!(
-        "{} on {}",
-        build::job_name(&params.build, &root, &dir),
-        simulator.name
-    );
-    let (info, cancel) = state.jobs.create(
-        "run",
-        root.to_string_lossy().into_owned(),
-        node.clone(),
-        title,
-        Some(simulator.clone()),
-    );
+    let (root, dir) = build::locate(state, &params.path).await?;
+    let name = build::job_name(&params.build, &root, &dir);
+    let project = root.to_string_lossy().into_owned();
+    let (info, cancel, simulator, displays) = if let Some(preset) = preset {
+        let duo = client
+            .call::<SimctlDuo>(())
+            .await
+            .map_err(|e| failed(format!("node {node}: {e}")))?;
+        let displays = vec![
+            RunDisplay {
+                label: DISPLAY_COVER.to_owned(),
+                udid: duo.cover.udid.clone(),
+            },
+            RunDisplay {
+                label: DISPLAY_INNER.to_owned(),
+                udid: duo.inner.udid.clone(),
+            },
+        ];
+        let cover = duo.cover.clone();
+        let title = format!("{name} on {} (emulated)", preset.name);
+        let (info, cancel) = state.jobs.create_duo(project, node.clone(), title, duo);
+        (info, cancel, cover, displays)
+    } else {
+        let sims = node_sims(&node, &client).await?;
+        let simulator = sim::choose_for_run(&sims, params.simulator.as_deref()).map_err(failed)?;
+        let title = format!("{name} on {}", simulator.name);
+        let (info, cancel) =
+            state
+                .jobs
+                .create("run", project, node.clone(), title, Some(simulator.clone()));
+        (info, cancel, simulator, Vec::new())
+    };
     let key = (root.clone(), node.clone());
     let mut build = params.build;
     build.destination = None;
@@ -264,10 +408,21 @@ pub async fn run_start(
         key,
         cancel,
         move |state, id, cancel| async move {
-            run(&state, &id, &node, &root, dir, &simulator, build, cancel).await
+            let on = RunOn {
+                simulator: &simulator,
+                displays,
+            };
+            run(&state, &id, &node, &root, dir, on, build, cancel).await
         },
     );
     Ok(info)
+}
+
+/// Where a run goes: one simulator, or several (an emulated iPhone Duo),
+/// built for the first.
+struct RunOn<'a> {
+    simulator: &'a Simulator,
+    displays: Vec<RunDisplay>,
 }
 
 /// Makes job `info` the run of its project on its node (the `key`), then
@@ -334,7 +489,7 @@ async fn run(
     node: &str,
     root: &Path,
     dir: String,
-    simulator: &Simulator,
+    on: RunOn<'_>,
     build: BuildOptions,
     mut cancel: oneshot::Receiver<()>,
 ) -> Result<JobStatus, String> {
@@ -342,13 +497,32 @@ async fn run(
         return Ok(JobStatus::Cancelled);
     };
     let (_, client) = state.nodes.client(Some(node)).map_err(|e| e.message)?;
-    state.jobs.log(
-        id,
-        format!(
-            "rig: running on {} ({}, {})\n",
-            simulator.name, simulator.runtime, simulator.udid
-        ),
-    );
+    let simulator = on.simulator;
+    if on.displays.is_empty() {
+        state.jobs.log(
+            id,
+            format!(
+                "rig: running on {} ({}, {})\n",
+                simulator.name, simulator.runtime, simulator.udid
+            ),
+        );
+    } else if let Ok(detail) = state.jobs.get(id)
+        && let Some(duo) = detail.info.duo
+    {
+        state.jobs.log(
+            id,
+            format!(
+                "rig: running on an emulated iPhone Duo (layout only): cover display = {} ({}, \
+                 {}), inner display = {} ({}, {})\n",
+                duo.cover.name,
+                duo.cover.runtime,
+                duo.cover.udid,
+                duo.inner.name,
+                duo.inner.runtime,
+                duo.inner.udid
+            ),
+        );
+    }
     let notes = state.nodes.route(id);
     client
         .call::<SimctlRun>(SimctlRunParams {
@@ -356,6 +530,7 @@ async fn run(
             project: report.project,
             dir,
             udid: simulator.udid.clone(),
+            displays: on.displays,
             build,
         })
         .await
@@ -498,6 +673,75 @@ fn cancelled() -> BuildOutcome {
     }
 }
 
+/// The simulators a node run launches on: one, unlabelled, or several (an
+/// emulated iPhone Duo) whose output is prefixed with their label.
+fn run_targets(udid: &str, displays: Vec<RunDisplay>) -> Vec<(Option<String>, String)> {
+    if displays.is_empty() {
+        vec![(None, udid.to_owned())]
+    } else {
+        displays
+            .into_iter()
+            .map(|d| (Some(d.label), d.udid))
+            .collect()
+    }
+}
+
+/// A line of a labelled simulator's log: `[cover] <app output>`, and
+/// `rig: [cover] installing ...` for rig's own. The launch mark stays as it
+/// is, since clients look for it.
+fn prefixed(label: &str, line: &str) -> String {
+    if line.starts_with(rig_proto::methods::LAUNCH_MARK) {
+        line.to_owned()
+    } else if let Some(rest) = line.strip_prefix("rig: ") {
+        format!("rig: [{label}] {rest}")
+    } else {
+        format!("[{label}] {line}")
+    }
+}
+
+/// Tasks aborted when this drops, so a stopped or failed run leaves no
+/// `simctl bootstatus` behind (its process is killed with the task).
+struct Tasks<T>(Vec<JoinHandle<T>>);
+
+impl<T> Drop for Tasks<T> {
+    fn drop(&mut self) {
+        for task in &self.0 {
+            task.abort();
+        }
+    }
+}
+
+fn ui_control_on(state: &ServerState) -> Result<(), RpcError> {
+    if state.node_config.ui_control {
+        Ok(())
+    } else {
+        Err(failed(
+            "UI control is off on this Mac: set `ui_control = true` under [node] in its rig \
+             config, restart rigd and run the app again",
+        ))
+    }
+}
+
+/// `simctl.snapshot` on the node.
+pub async fn node_snapshot(state: &ServerState, udid: &str) -> Result<UiTree, RpcError> {
+    ui_control_on(state)?;
+    build::xcode(state)?.ui_snapshot(udid).await.map_err(failed)
+}
+
+/// `simctl.act` on the node.
+pub async fn node_act(state: &ServerState, params: SimctlActParams) -> Result<String, RpcError> {
+    ui_control_on(state)?;
+    build::xcode(state)?
+        .ui_act(&params.udid, &params.action)
+        .await
+        .map_err(failed)
+}
+
+/// `simctl.duo` on the node: the iPhone Duo's stand-ins.
+pub async fn node_duo(state: &ServerState) -> Result<DuoSimulators, RpcError> {
+    build::xcode(state)?.duo_stand_ins().await.map_err(failed)
+}
+
 /// `simctl.run` on the node: starts the run and returns its cancel handle.
 /// Dropping the handle (the PC disconnected) stops it too.
 pub fn node_run(
@@ -510,6 +754,7 @@ pub fn node_run(
     let (dirs, folder) = build::synced(state, peer, &params.project, &params.dir)?;
     let guard = build::claim(state, &dirs.tree, &params.project)?;
     let udid = params.udid;
+    let targets = run_targets(&udid, params.displays);
     let mut options = params.build;
     options.destination = Some(sim::destination(&udid));
     let launch = LaunchRequest {
@@ -517,6 +762,8 @@ pub fn node_run(
         scheme: options.scheme.clone(),
         configuration: options.configuration.clone(),
         udid: udid.clone(),
+        cpu_preview: state.node_config.cpu_preview,
+        ui_control: state.node_config.ui_control,
     };
     let request = BuildRequest {
         root: dirs.tree,
@@ -531,14 +778,18 @@ pub fn node_run(
         peer,
         project = params.project,
         udid,
+        simulators = targets.len(),
         "run started"
     );
     tokio::spawn(async move {
         let started = Instant::now();
         let mut stopped = false;
-        let done = |status, (errors, warnings), error| {
+        let done = |status, (errors, warnings), error: Option<String>| {
             let duration_ms = millis(started);
             tracing::info!(job = job_id, ?status, ms = duration_ms, "run finished");
+            if let Some(error) = &error {
+                tracing::warn!(job = job_id, error = error.as_str(), "run failed");
+            }
             let _ = out.send(notification::<JobDone>(JobDoneParams {
                 job_id: job_id.clone(),
                 status,
@@ -549,12 +800,30 @@ pub fn node_run(
             }));
         };
 
-        // Boot while building: both take a while.
-        let booting = {
+        // Boot while building: both take a while. Several simulators (the
+        // iPhone Duo's two) boot one after the other: at once, two cold
+        // boots overloaded an old Intel Mac past the boot limit.
+        let mut booted_rx = Vec::new();
+        let mut booted_tx = Vec::new();
+        for _ in &targets {
+            let (tx, rx) = oneshot::channel();
+            booted_tx.push(tx);
+            booted_rx.push(rx);
+        }
+        let booting = Tasks(vec![{
             let xcode = xcode.clone();
-            let udid = udid.clone();
-            tokio::spawn(async move { xcode.boot(&udid).await })
-        };
+            let udids: Vec<String> = targets.iter().map(|(_, udid)| udid.clone()).collect();
+            tokio::spawn(async move {
+                for (udid, tx) in udids.iter().zip(booted_tx) {
+                    let booted = xcode.boot(udid).await;
+                    let failed = booted.is_err();
+                    let _ = tx.send(booted);
+                    if failed {
+                        break;
+                    }
+                }
+            })
+        }]);
         let (log, lines) = mpsc::unbounded_channel();
         let built = pump(
             &out,
@@ -568,39 +837,180 @@ pub fn node_run(
         drop(guard);
         let counts = send_diagnostics(&out, &job_id, built.diagnostics);
         if stopped {
-            booting.abort();
+            drop(booting);
             done(JobStatus::Cancelled, counts, None);
             return;
         }
         if built.status != JobStatus::Succeeded {
-            booting.abort();
+            drop(booting);
             done(built.status, counts, built.error);
             return;
         }
 
         let (log, lines) = mpsc::unbounded_channel();
         let launched = pump(&out, &job_id, lines, async {
-            if !booting.is_finished() {
-                let _ = log.send("rig: waiting for the simulator to boot".to_owned());
-            }
-            let booted = tokio::select! {
-                booted = booting => booted,
-                _ = &mut cancelled_rx => return cancelled(),
-            };
-            match booted {
-                Ok(Ok(())) => {}
-                Ok(Err(e)) => {
-                    return BuildOutcome::failed(format!("cannot boot the simulator: {e}"));
+            for (mut rx, (label, _)) in booted_rx.into_iter().zip(&targets) {
+                let say = |text: &str| match label {
+                    Some(label) => prefixed(label, text),
+                    None => text.to_owned(),
+                };
+                let booted = match rx.try_recv() {
+                    Ok(booted) => Ok(booted),
+                    Err(oneshot::error::TryRecvError::Closed) => Err(()),
+                    Err(oneshot::error::TryRecvError::Empty) => {
+                        let _ = log.send(say("rig: waiting for the simulator to boot"));
+                        tokio::select! {
+                            booted = &mut rx => booted.map_err(drop),
+                            _ = &mut cancelled_rx => {
+                                stopped = true;
+                                return cancelled();
+                            }
+                        }
+                    }
+                };
+                match booted {
+                    Ok(Ok(())) => {}
+                    Ok(Err(e)) => {
+                        return BuildOutcome::failed(say(&format!(
+                            "cannot boot the simulator: {e}"
+                        )));
+                    }
+                    Err(()) => {
+                        return BuildOutcome::failed(say("the simulator's boot was stopped"));
+                    }
                 }
-                Err(e) => return BuildOutcome::failed(e),
             }
-            step(&mut cancelled_rx, &mut stopped, |stop| {
-                xcode.launch(launch, log, stop)
-            })
+            if let [(None, _)] = targets.as_slice() {
+                return step(&mut cancelled_rx, &mut stopped, |stop| {
+                    xcode.launch(launch, log, stop)
+                })
+                .await;
+            }
+            launch_all(
+                &xcode,
+                &targets,
+                launch,
+                log,
+                &mut cancelled_rx,
+                &mut stopped,
+            )
             .await
         })
         .await;
+        drop(booting);
         done(launched.status, counts, launched.error);
     });
     Ok(cancel)
+}
+
+/// Installs and launches on every labelled simulator at once; their output
+/// goes to `log`, prefixed. Ends when every app has ended; a cancel stops
+/// them all, and one that fails stops the others.
+async fn launch_all(
+    xcode: &rig_apple::Xcode,
+    targets: &[(Option<String>, String)],
+    template: LaunchRequest,
+    log: rig_apple::LogSender,
+    cancel: &mut oneshot::Receiver<()>,
+    stopped: &mut bool,
+) -> BuildOutcome {
+    let mut stops = Vec::new();
+    let mut forwarders = Vec::new();
+    let mut launches = tokio::task::JoinSet::new();
+    for (label, udid) in targets {
+        let label = label.clone().unwrap_or_else(|| udid.clone());
+        let (stop, stop_rx) = oneshot::channel();
+        stops.push(stop);
+        let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+        let out = log.clone();
+        let prefix = label.clone();
+        forwarders.push(tokio::spawn(async move {
+            while let Some(line) = rx.recv().await {
+                let _ = out.send(prefixed(&prefix, &line));
+            }
+        }));
+        let request = LaunchRequest {
+            udid: udid.clone(),
+            ..template.clone()
+        };
+        let xcode = xcode.clone();
+        launches.spawn(async move { (label, xcode.launch(request, tx, stop_rx).await) });
+    }
+    let stop_all = |stops: &mut Vec<oneshot::Sender<()>>| {
+        for stop in stops.drain(..) {
+            let _ = stop.send(());
+        }
+    };
+    let mut failure: Option<BuildOutcome> = None;
+    loop {
+        tokio::select! {
+            joined = launches.join_next() => {
+                let (label, outcome) = match joined {
+                    None => break,
+                    Some(Ok(joined)) => joined,
+                    Some(Err(e)) => ("?".to_owned(), BuildOutcome::failed(e)),
+                };
+                if outcome.status == JobStatus::Failed && failure.is_none() && !*stopped {
+                    let error = outcome.error.unwrap_or_else(|| "failed".to_owned());
+                    let _ = log.send(format!("rig: [{label}] {error}; stopping the others"));
+                    failure = Some(BuildOutcome::failed(format!("[{label}] {error}")));
+                    stop_all(&mut stops);
+                }
+            }
+            _ = &mut *cancel, if !*stopped => {
+                *stopped = true;
+                stop_all(&mut stops);
+            }
+        }
+    }
+    // Every line is passed on before the outcome.
+    for forwarder in forwarders {
+        let _ = forwarder.await;
+    }
+    if *stopped {
+        cancelled()
+    } else if let Some(failure) = failure {
+        failure
+    } else {
+        let _ = log.send("rig: every app exited".to_owned());
+        BuildOutcome {
+            status: JobStatus::Succeeded,
+            diagnostics: Vec::new(),
+            error: None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn labelled_lines() {
+        assert_eq!(
+            prefixed("cover", "layout: one pane"),
+            "[cover] layout: one pane"
+        );
+        assert_eq!(
+            prefixed("inner", "rig: installing App.app"),
+            "rig: [inner] installing App.app"
+        );
+        let mark = format!("{}dev.rig.App", rig_proto::methods::LAUNCH_MARK);
+        assert_eq!(prefixed("cover", &mark), mark);
+        assert_eq!(run_targets("A", Vec::new()), [(None, "A".to_owned())]);
+        let two = run_targets(
+            "A",
+            vec![
+                RunDisplay {
+                    label: "cover".into(),
+                    udid: "A".into(),
+                },
+                RunDisplay {
+                    label: "inner".into(),
+                    udid: "B".into(),
+                },
+            ],
+        );
+        assert_eq!(two[1], (Some("inner".to_owned()), "B".to_owned()));
+    }
 }

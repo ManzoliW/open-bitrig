@@ -19,6 +19,8 @@ pub struct RunOptions {
     pub simulator: Option<String>,
     /// `ios-sim`, `android-emu` or `android-device`; rigd picks by default.
     pub target: Option<String>,
+    /// `iphone-duo`: an emulated iPhone Duo (two simulators).
+    pub device: Option<String>,
     pub build: BuildOptions,
     /// Return once the app is launching, leaving it running.
     pub detach: bool,
@@ -36,10 +38,18 @@ pub async fn run(client: &Client, path: &Path, options: RunOptions) -> anyhow::R
             node: options.node,
             simulator: options.simulator,
             target: options.target,
+            device: options.device,
             build: options.build,
         })
         .await?;
     eprintln!("Running {} on {} (job {})", job.title, job.node, job.id);
+    if let Some(duo) = &job.duo {
+        eprintln!(
+            "Emulated iPhone Duo, layout only: cover display = {} ({}), inner display = {} ({}). \
+             `rig shot --display inner` saves the unfolded screen.",
+            duo.cover.name, duo.cover.runtime, duo.inner.name, duo.inner.runtime
+        );
+    }
     let detach_at = options.detach.then_some(LAUNCH_MARK);
     let followed = follow(client, &mut notes, &job, detach_at).await?;
     let Some(done) = followed.done else {
@@ -61,15 +71,32 @@ pub async fn shot(
     output: &Path,
     node: Option<String>,
     simulator: Option<String>,
+    display: Option<String>,
 ) -> anyhow::Result<()> {
     // Left out: the simulator (or Android device) of the run still going,
     // which may be on another platform than the booted default.
-    let simulator = match simulator {
-        Some(simulator) => Some(simulator),
-        None => client.call::<JobList>(()).await.ok().and_then(|jobs| {
+    let running = || async {
+        client.call::<JobList>(()).await.map(|jobs| {
             jobs.into_iter()
                 .filter(|job| !job.status.is_finished())
                 .filter(|job| node.as_ref().is_none_or(|node| *node == job.node))
+                .collect::<Vec<_>>()
+        })
+    };
+    let simulator = match (simulator, display) {
+        (Some(simulator), _) => Some(simulator),
+        (None, Some(display)) => {
+            let jobs = running().await?;
+            let duo = jobs.iter().find_map(|job| job.duo.as_ref()).context(
+                "--display is for an emulated iPhone Duo run; start one with `rig run --duo`",
+            )?;
+            let sim = duo
+                .display(&display)
+                .with_context(|| format!("no display {display:?}; use cover or inner"))?;
+            Some(sim.udid.clone())
+        }
+        (None, None) => running().await.ok().and_then(|jobs| {
+            jobs.into_iter()
                 .find_map(|job| job.simulator.map(|s| s.udid))
         }),
     };

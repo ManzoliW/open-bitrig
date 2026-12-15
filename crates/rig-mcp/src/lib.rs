@@ -1,7 +1,9 @@
 //! MCP stdio server: rig's tools for coding agents. An agent on any OS
 //! builds the Apple app it is editing on the paired Mac (`build`), runs it on
 //! a simulator (`run`), looks at it (`screenshot`), reads its output
-//! (`logs`) and stops it (`stop`). `run` also runs an Android app on an
+//! (`logs`) and stops it (`stop`). It reads the iOS app's screen as
+//! accessibility elements (`snapshot`) and drives it (`tap`, `fill`,
+//! `type`, `scroll`, `wait`). `run` also runs an Android app on an
 //! emulator on this machine. Each tool call is a short connection to the
 //! local `rigd`, which does the work.
 
@@ -16,8 +18,9 @@ use rig_core::diagnostics::{count, format_diagnostic};
 use rig_proto::methods::{
     BuildCancel, BuildOptions, BuildStart, BuildStartParams, Diagnostic, JobDiagnostic, JobDone,
     JobDoneParams, JobGet, JobIdParams, JobInfo, JobList, JobLog, JobStatus, LAUNCH_MARK,
-    NodeParams, NotificationMethod, RunStart, RunStartParams, RunStop, SimList, SimParams,
-    SimScreenshot, Simulator,
+    NodeParams, NotificationMethod, RunStart, RunStartParams, RunStop, SimAct, SimActParams,
+    SimList, SimParams, SimScreenshot, SimSnapshot, SimWait, SimWaitParams, Simulator, UiAction,
+    UiTarget,
 };
 use rig_proto::rpc::Notification;
 use rmcp::handler::server::router::tool::ToolRouter;
@@ -53,7 +56,17 @@ compile it there: errors come back as path:line:col, relative to the working fol
 `android-emu`, on an Android emulator: the build errors come back the same way), then \
 `screenshot` to see its screen and `logs` for its output (`print`, or logcat on Android). \
 Running again replaces the earlier run; call `stop` when you are done with the app (it also \
-stops when this session ends). Builds on the Mac, and Gradle builds, can take minutes.";
+stops when this session ends). Builds on the Mac, and Gradle builds, can take minutes. To check \
+a layout on Apple's foldable iPhone Duo, `run` with device `iphone-duo` runs the app on two \
+simulators standing in for its cover and inner displays (layout only), and `screenshot` takes \
+display `cover` or `inner`. On iOS, `snapshot` lists the running app's accessibility elements \
+(`button \"Save\" [ref=e4]`); `tap` and `fill` take a ref, the text an element shows, or its \
+accessibility id, `type` types or presses a key in the focused field, `scroll` moves a scroll \
+view, and `wait` waits for text to appear or go. These work even where the simulator's screen \
+draws black (old Macs).";
+
+/// How long after an action its result is looked at: the app redraws.
+const SETTLE: Duration = Duration::from_millis(500);
 
 /// The MCP server. Each tool call connects to `rigd` at `url` with `token`.
 #[derive(Clone)]
@@ -131,6 +144,13 @@ pub struct RunArgs {
     /// paired, else `android-emu`.
     #[serde(default)]
     pub target: Option<String>,
+    /// `iphone-duo` emulates Apple's foldable iPhone Duo for layout testing:
+    /// the app runs on two iOS simulators at once, a small iPhone for its
+    /// cover display (compact width) and an iPad mini for its inner display
+    /// (regular width). `screenshot` with `display` shows either. Layout
+    /// only: no hinge events or Duo-only APIs.
+    #[serde(default)]
+    pub device: Option<String>,
     /// The paired Mac's name. Default: the only paired Mac.
     #[serde(default)]
     pub node: Option<String>,
@@ -142,9 +162,138 @@ pub struct ScreenshotArgs {
     /// newest `run` used, else the booted one.
     #[serde(default)]
     pub simulator: Option<String>,
+    /// For an emulated iPhone Duo run (`run` with `device: "iphone-duo"`):
+    /// `cover` (the folded phone, the default) or `inner` (unfolded).
+    #[serde(default)]
+    pub display: Option<String>,
     /// The paired Mac's name. Default: the only paired Mac.
     #[serde(default)]
     pub node: Option<String>,
+}
+
+/// Which app's screen: the same as `screenshot`'s.
+#[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
+pub struct ScreenArgs {
+    /// The simulator's name or UDID. Default: the one the newest `run`
+    /// used, else the booted one.
+    #[serde(default)]
+    pub simulator: Option<String>,
+    /// For an emulated iPhone Duo run: `cover` (the default) or `inner`.
+    #[serde(default)]
+    pub display: Option<String>,
+    /// The paired Mac's name. Default: the only paired Mac.
+    #[serde(default)]
+    pub node: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
+pub struct TapArgs {
+    /// A ref from `snapshot` (such as `e4`), or text the element shows
+    /// (its whole label first, then part of it; case ignored).
+    #[serde(default)]
+    pub element: Option<String>,
+    /// The element's accessibility identifier, instead of `element`.
+    #[serde(default)]
+    pub id: Option<String>,
+    /// A point on the screen in points from the top left, instead of
+    /// `element` (with `y`).
+    #[serde(default)]
+    pub x: Option<f64>,
+    #[serde(default)]
+    pub y: Option<f64>,
+    #[serde(flatten)]
+    pub screen: ScreenArgs,
+}
+
+#[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
+pub struct FillArgs {
+    /// The text field: a ref from `snapshot`, or text it shows (such as
+    /// its placeholder).
+    #[serde(default)]
+    pub element: Option<String>,
+    /// The field's accessibility identifier, instead of `element`.
+    #[serde(default)]
+    pub id: Option<String>,
+    /// The field's new text.
+    pub text: String,
+    #[serde(flatten)]
+    pub screen: ScreenArgs,
+}
+
+#[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
+pub struct TypeArgs {
+    /// Text to type into the field that has the keyboard focus.
+    #[serde(default)]
+    pub text: Option<String>,
+    /// Or a key to press there: `return`, `delete`, `tab`, `space`, or
+    /// `escape` (hides the keyboard).
+    #[serde(default)]
+    pub key: Option<String>,
+    #[serde(flatten)]
+    pub screen: ScreenArgs,
+}
+
+#[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
+pub struct ScrollArgs {
+    /// `up`, `down`, `left` or `right`: which way the content moves into
+    /// view (`down` shows what is below).
+    pub direction: String,
+    /// An element in the scroll view to move (ref or text). Default: the
+    /// largest scroll view on screen.
+    #[serde(default)]
+    pub element: Option<String>,
+    #[serde(flatten)]
+    pub screen: ScreenArgs,
+}
+
+#[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
+pub struct WaitArgs {
+    /// Text to wait for, in any element's label or value (case ignored).
+    pub text: String,
+    /// Wait for it to go away instead.
+    #[serde(default)]
+    pub gone: bool,
+    /// Seconds. Default: 10; at most 120.
+    #[serde(default)]
+    pub timeout: Option<f64>,
+    #[serde(flatten)]
+    pub screen: ScreenArgs,
+}
+
+impl TapArgs {
+    fn target(&self) -> Result<UiTarget, String> {
+        target(self.element.as_deref(), self.id.as_deref(), self.x, self.y)
+    }
+}
+
+/// The element named by one of `element`, `id`, or `x` and `y`.
+fn target(
+    element: Option<&str>,
+    id: Option<&str>,
+    x: Option<f64>,
+    y: Option<f64>,
+) -> Result<UiTarget, String> {
+    let target = match (element, id) {
+        (Some(element), _) => UiTarget::parse(element),
+        (None, Some(id)) => UiTarget {
+            id: Some(id.to_owned()),
+            ..UiTarget::default()
+        },
+        (None, None) => UiTarget {
+            x,
+            y,
+            ..UiTarget::default()
+        },
+    };
+    if target.is_set() {
+        Ok(target)
+    } else {
+        Err(
+            "say which element: `element` (a ref from `snapshot`, or its text), `id`, or `x` \
+             and `y`"
+                .to_owned(),
+        )
+    }
 }
 
 #[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
@@ -237,13 +386,24 @@ used."
         };
         // Left out: the simulator of the newest run, which is what an agent
         // that just called `run` wants to see.
-        let simulator = match args.simulator {
-            Some(simulator) => Some(simulator),
-            None => client.call::<JobList>(()).await.ok().and_then(|jobs| {
-                jobs.into_iter()
-                    .filter(|job| args.node.as_ref().is_none_or(|node| *node == job.node))
-                    .find_map(|job| job.simulator.map(|s| s.udid))
-            }),
+        let jobs = if args.simulator.is_none() {
+            client.call::<JobList>(()).await.unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let simulator = match (args.simulator, args.display.as_deref()) {
+            (Some(simulator), _) => Some(simulator),
+            (None, Some(display)) => match duo_display(&jobs, args.node.as_deref(), display) {
+                Ok(udid) => Some(udid),
+                Err(e) => {
+                    client.close().await;
+                    return failed(e);
+                }
+            },
+            (None, None) => jobs
+                .into_iter()
+                .filter(|job| args.node.as_ref().is_none_or(|node| *node == job.node))
+                .find_map(|job| job.simulator.map(|s| s.udid)),
         };
         let shot = client
             .call::<SimScreenshot>(SimParams {
@@ -304,6 +464,120 @@ an emulator in Android Studio › Device Manager.",
     }
 
     #[tool(
+        description = "The running iOS app's screen as a list of accessibility elements, one \
+per line, such as `button \"Save\" [ref=e4]` or `textfield \"Name\" value=\"Ada\" [ref=e2] \
+focused`. Refs name elements in `tap` and `fill` until the next snapshot. The app must have \
+been started with `run`. Cheaper than a screenshot, and works when the screen draws black."
+    )]
+    async fn snapshot(&self, Parameters(args): Parameters<ScreenArgs>) -> ToolResult {
+        let client = match self.connect().await {
+            Ok(client) => client,
+            Err(e) => return failed(e),
+        };
+        let result = match screen_params(&client, &args).await {
+            Ok(params) => match client.call::<SimSnapshot>(params).await {
+                Ok(shot) => text(format!(
+                    "{} ({}):\n{}",
+                    shot.simulator.name, shot.tree.app, shot.tree
+                )),
+                Err(e) => failed(e.to_string()),
+            },
+            Err(e) => failed(e),
+        };
+        client.close().await;
+        result
+    }
+
+    #[tool(
+        description = "Tap an element of the running iOS app (its default action: a button's, \
+a row's, a switch's; a text field takes the keyboard focus), by a ref from `snapshot`, the text \
+it shows, its accessibility id, or a point. Returns what was done and the screen after."
+    )]
+    async fn tap(&self, Parameters(args): Parameters<TapArgs>) -> ToolResult {
+        match args.target() {
+            Ok(target) => self.act(&args.screen, UiAction::Tap { target }).await,
+            Err(e) => failed(e),
+        }
+    }
+
+    #[tool(
+        description = "Replace the text of a text field in the running iOS app, as typing \
+over it would (the app sees each change). Returns the screen after."
+    )]
+    async fn fill(&self, Parameters(args): Parameters<FillArgs>) -> ToolResult {
+        match target(args.element.as_deref(), args.id.as_deref(), None, None) {
+            Ok(target) => {
+                let action = UiAction::Fill {
+                    target,
+                    text: args.text,
+                };
+                self.act(&args.screen, action).await
+            }
+            Err(e) => failed(e),
+        }
+    }
+
+    #[tool(
+        name = "type",
+        description = "Type text, or press a key (`return` submits), in the running iOS app's \
+focused text field. Returns the screen after."
+    )]
+    async fn type_text(&self, Parameters(args): Parameters<TypeArgs>) -> ToolResult {
+        let action = match (args.text, args.key) {
+            (Some(text), None) => UiAction::Type { text },
+            (None, Some(key)) => UiAction::Press { key },
+            _ => return failed("give either `text` or `key`"),
+        };
+        self.act(&args.screen, action).await
+    }
+
+    #[tool(
+        description = "Scroll the running iOS app most of a page: in an element's scroll view, \
+or the largest one on screen. Returns the screen after."
+    )]
+    async fn scroll(&self, Parameters(args): Parameters<ScrollArgs>) -> ToolResult {
+        let action = UiAction::Scroll {
+            target: args.element.as_deref().map(UiTarget::parse),
+            direction: args.direction,
+        };
+        self.act(&args.screen, action).await
+    }
+
+    #[tool(
+        description = "Wait until the running iOS app shows some text (or, with `gone`, no \
+longer does), up to `timeout` seconds. Returns the screen then."
+    )]
+    async fn wait(&self, Parameters(args): Parameters<WaitArgs>) -> ToolResult {
+        let timeout_ms = match args.timeout {
+            Some(s) if s.is_finite() && s > 0.0 => Some((s * 1000.0) as u64),
+            Some(_) => return failed("`timeout` is seconds, more than 0"),
+            None => None,
+        };
+        let client = match self.connect().await {
+            Ok(client) => client,
+            Err(e) => return failed(e),
+        };
+        let result = match screen_params(&client, &args.screen).await {
+            Ok(params) => {
+                let wait = SimWaitParams {
+                    node: params.node,
+                    simulator: params.simulator,
+                    text: args.text,
+                    gone: args.gone,
+                    timeout_ms,
+                };
+                match client.call::<SimWait>(wait).await {
+                    Ok(shot) => text(format!("The screen now:\n{}", shot.tree)),
+                    Err(e) => failed(e.to_string()),
+                }
+            }
+            Err(e) => failed(e),
+        };
+        client.close().await;
+        result
+    }
+
+    #[tool(
         description = "The log of a build or run: build output, then the app's output \
 for a run. Default: the newest job, last 100 lines."
     )]
@@ -361,6 +635,40 @@ impl RigMcp {
             }
         }
         client.close().await;
+    }
+
+    /// Does `action`, then looks at the screen once the app has redrawn.
+    async fn act(&self, screen: &ScreenArgs, action: UiAction) -> ToolResult {
+        let client = match self.connect().await {
+            Ok(client) => client,
+            Err(e) => return failed(e),
+        };
+        let result = async {
+            let params = screen_params(&client, screen).await?;
+            let acted = client
+                .call::<SimAct>(SimActParams {
+                    node: params.node.clone(),
+                    simulator: params.simulator.clone(),
+                    action,
+                })
+                .await
+                .map_err(|e| e.to_string())?;
+            tokio::time::sleep(SETTLE).await;
+            let params = SimParams {
+                node: params.node,
+                simulator: Some(acted.simulator.udid.clone()),
+            };
+            Ok::<_, String>(match client.call::<SimSnapshot>(params).await {
+                Ok(shot) => format!("{}.\n\nThe screen now:\n{}", acted.done, shot.tree),
+                Err(_) => format!("{}.", acted.done),
+            })
+        }
+        .await;
+        client.close().await;
+        match result {
+            Ok(message) => text(message),
+            Err(e) => failed(e),
+        }
     }
 
     async fn connect(&self) -> Result<Client, String> {
@@ -434,6 +742,7 @@ impl RigMcp {
                 node: args.node,
                 simulator: args.simulator,
                 target: args.target,
+                device: args.device,
                 build: BuildOptions {
                     scheme: args.scheme,
                     configuration: args.configuration,
@@ -453,11 +762,14 @@ impl RigMcp {
             Ok(seen) => seen,
             Err(e) => return failed(format!("{e} (job {})", job.id)),
         };
-        let on = job
-            .simulator
-            .as_ref()
-            .map(|s| format!("{} ({})", s.name, s.runtime))
-            .unwrap_or_else(|| job.node.clone());
+        let on = match (&job.duo, &job.simulator) {
+            (Some(duo), _) => format!(
+                "an emulated iPhone Duo (cover display: {}, inner display: {}; layout only)",
+                duo.cover.name, duo.inner.name
+            ),
+            (None, Some(s)) => format!("{} ({})", s.name, s.runtime),
+            (None, None) => job.node.clone(),
+        };
         let output = seen.app_output();
         let mut out = match (&seen.done, seen.launched) {
             (None, _) => format!(
@@ -740,6 +1052,39 @@ fn dark_share(png_bytes: &[u8]) -> Option<f64> {
     (seen > 0).then(|| dark as f64 / seen as f64)
 }
 
+/// The simulator a screen tool is for: the one named, or the Duo
+/// display's; else rigd picks (the newest run's, else the booted one).
+async fn screen_params(client: &Client, args: &ScreenArgs) -> Result<SimParams, String> {
+    let simulator = match (&args.simulator, &args.display) {
+        (Some(simulator), _) => Some(simulator.clone()),
+        (None, Some(display)) => {
+            let jobs = client.call::<JobList>(()).await.unwrap_or_default();
+            Some(duo_display(&jobs, args.node.as_deref(), display)?)
+        }
+        (None, None) => None,
+    };
+    Ok(SimParams {
+        node: args.node.clone(),
+        simulator,
+    })
+}
+
+/// The simulator showing `display` (`cover`, `inner`) of the newest
+/// emulated iPhone Duo run.
+pub fn duo_display(jobs: &[JobInfo], node: Option<&str>, display: &str) -> Result<String, String> {
+    let duo = jobs
+        .iter()
+        .filter(|job| node.is_none_or(|node| node == job.node))
+        .find_map(|job| job.duo.as_ref())
+        .ok_or(
+            "`display` is for an emulated iPhone Duo run; start one with `run` and device \
+                `iphone-duo`",
+        )?;
+    duo.display(display)
+        .map(|s| s.udid.clone())
+        .ok_or_else(|| format!("no display {display:?}; use `cover` or `inner`"))
+}
+
 fn format_simulators(list: &[Simulator]) -> String {
     list.iter()
         .map(|s| {
@@ -758,6 +1103,48 @@ fn format_simulators(list: &[Simulator]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn screenshot_display_picks_the_duo_simulator() {
+        let sim = |udid: &str| Simulator {
+            udid: udid.into(),
+            name: udid.into(),
+            runtime: "iOS 26.2".into(),
+            state: "Booted".into(),
+            platform: "ios".into(),
+        };
+        let job = |id: &str, duo: bool| JobInfo {
+            id: id.into(),
+            kind: "run".into(),
+            project: "/p".into(),
+            node: "mac".into(),
+            title: "App".into(),
+            status: JobStatus::Running,
+            started_ms: 0,
+            duration_ms: None,
+            errors: 0,
+            warnings: 0,
+            simulator: Some(sim("C")),
+            duo: duo.then(|| rig_proto::methods::DuoSimulators {
+                cover: sim("C"),
+                inner: sim("I"),
+            }),
+        };
+        let jobs = [job("2", false), job("1", true)];
+        assert_eq!(duo_display(&jobs, None, "inner").unwrap(), "I");
+        assert_eq!(duo_display(&jobs, None, "Cover").unwrap(), "C");
+        assert!(
+            duo_display(&jobs, None, "side")
+                .unwrap_err()
+                .contains("cover")
+        );
+        assert!(duo_display(&jobs, Some("other"), "inner").is_err());
+        assert!(
+            duo_display(&jobs[..1], None, "inner")
+                .unwrap_err()
+                .contains("iphone-duo")
+        );
+    }
 
     fn png(width: u32, height: u32, pixel: impl Fn(u32, u32) -> [u8; 3]) -> Vec<u8> {
         let mut out = Vec::new();
@@ -820,6 +1207,29 @@ mod tests {
         };
         assert_eq!(seen.app_output(), "started\ntapped 1\n");
         assert_eq!(Seen::default().app_output(), "");
+    }
+
+    #[test]
+    fn screen_tools_name_one_element() {
+        assert_eq!(
+            target(Some("e4"), None, None, None).unwrap(),
+            UiTarget::by_ref("e4")
+        );
+        assert_eq!(
+            target(Some("Save"), None, None, None).unwrap(),
+            UiTarget::by_text("Save")
+        );
+        assert_eq!(
+            target(None, Some("name"), None, None)
+                .unwrap()
+                .id
+                .as_deref(),
+            Some("name")
+        );
+        let point = target(None, None, Some(10.0), Some(20.0)).unwrap();
+        assert_eq!((point.x, point.y), (Some(10.0), Some(20.0)));
+        assert!(target(None, None, Some(10.0), None).is_err());
+        assert!(target(None, None, None, None).is_err());
     }
 
     #[test]

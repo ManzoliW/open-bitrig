@@ -1,0 +1,15 @@
+{
+  "app": "com.example.App",
+  "screen": { "width": 393, "height": 852, "scale": 3 },
+  "elements": [
+    { "ref": "e1", "role": "text", "label": "Hello, rig!", "value": "", "id": "",
+      "frame": { "x": 108, "y": 360, "width": 177, "height": 41 },
+      "enabled": true, "selected": false, "focused": false },
+    { "ref": "e2", "role": "button", "label": "Tapped 0 times", "value": "", "id": "",
+      "frame": { "x": 120, "y": 450, "width": 153, "height": 34 },
+      "enabled": true, "selected": false, "focused": false },
+    { "ref": "e3", "role": "textfield", "label": "Your name", "value": "", "id": "name",
+      "frame": { "x": 40, "y": 500, "width": 313, "height": 34 },
+      "enabled": true, "selected": false, "focused": false }
+  ]
+}

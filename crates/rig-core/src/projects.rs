@@ -40,6 +40,8 @@ pub struct ProjectStore {
 struct StoredProject {
     name: String,
     path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    selected_checkout: Option<String>,
 }
 
 impl ProjectStore {
@@ -71,6 +73,7 @@ impl ProjectStore {
             .map(|p| Project {
                 name: p.name.clone(),
                 path: p.path.clone(),
+                selected_checkout: p.selected_checkout.clone(),
             })
             .collect()
     }
@@ -78,13 +81,26 @@ impl ProjectStore {
     /// Adds the repository at `repo_root`; returns its entry and whether it
     /// was new.
     pub fn add(&mut self, repo_root: &Path) -> (Project, bool) {
+        self.add_with_checkout(repo_root, repo_root)
+    }
+
+    /// Adds or updates a project's selected checkout. Caller verifies that
+    /// both paths belong to the same repository.
+    pub fn add_with_checkout(&mut self, repo_root: &Path, checkout: &Path) -> (Project, bool) {
         let path = repo_root.to_string_lossy().into_owned();
-        if let Some(p) = self.projects.iter().find(|p| same(&p.path, &path)) {
+        let selected_checkout = checkout.to_string_lossy().into_owned();
+        if let Some(p) = self.projects.iter_mut().find(|p| same(&p.path, &path)) {
+            let changed = p
+                .selected_checkout
+                .as_ref()
+                .is_none_or(|old| !same(old, &selected_checkout));
+            p.selected_checkout = Some(selected_checkout);
             let project = Project {
                 name: p.name.clone(),
                 path: p.path.clone(),
+                selected_checkout: p.selected_checkout.clone(),
             };
-            return (project, false);
+            return (project, changed);
         }
         let name = repo_root
             .file_name()
@@ -92,8 +108,16 @@ impl ProjectStore {
         self.projects.push(StoredProject {
             name: name.clone(),
             path: path.clone(),
+            selected_checkout: Some(selected_checkout.clone()),
         });
-        (Project { name, path }, true)
+        (
+            Project {
+                name,
+                path,
+                selected_checkout: Some(selected_checkout),
+            },
+            true,
+        )
     }
 
     /// Removes the project at `repo_root`; returns whether it was listed.
@@ -153,6 +177,33 @@ mod tests {
         assert!(store.remove(&repo));
         assert!(!store.remove(&repo));
         assert_eq!(store.list().len(), 1);
+    }
+
+    #[test]
+    fn old_projects_load_and_selection_updates_persist() {
+        let home = tempfile::tempdir().unwrap();
+        fs::write(
+            home.path().join(PROJECTS_FILE),
+            "[[project]]\nname = 'repo'\npath = '/repo'\n",
+        )
+        .unwrap();
+        let mut store = ProjectStore::load(home.path()).unwrap();
+        assert_eq!(store.list()[0].selected_checkout, None);
+        let (project, changed) = store.add_with_checkout(Path::new("/repo"), Path::new("/linked"));
+        assert!(changed);
+        assert_eq!(project.selected_checkout.as_deref(), Some("/linked"));
+        assert!(
+            !store
+                .add_with_checkout(Path::new("/repo"), Path::new("/linked"))
+                .1
+        );
+        store.save(home.path()).unwrap();
+        let loaded = ProjectStore::load(home.path()).unwrap();
+        assert_eq!(loaded.list().len(), 1);
+        assert_eq!(
+            loaded.list()[0].selected_checkout.as_deref(),
+            Some("/linked")
+        );
     }
 
     #[test]

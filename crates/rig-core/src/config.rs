@@ -50,6 +50,16 @@ pub struct NodeConfig {
     /// Advertise this node on the LAN (mDNS) while the listener is open,
     /// and look for other nodes.
     pub discovery: bool,
+    /// On a Mac build node: draw the app's screen on the CPU for the
+    /// preview, for Macs whose GPU cannot show the simulator (it draws
+    /// black). Debug apps get a small helper loaded into them; Metal
+    /// content stays blank. See docs/decisions/013-cpu-preview.md.
+    pub cpu_preview: bool,
+    /// On a Mac build node: let rig read the running app's accessibility
+    /// elements and act on them (tap, fill, type, scroll), for agents and
+    /// clicks on the preview. Debug apps run by rig get a small helper
+    /// loaded into them. See docs/decisions/014-sim-input.md.
+    pub ui_control: bool,
 }
 
 impl Default for NodeConfig {
@@ -58,6 +68,8 @@ impl Default for NodeConfig {
             bind: "0.0.0.0".to_owned(),
             port: rig_proto::DEFAULT_NODE_PORT,
             discovery: true,
+            cpu_preview: false,
+            ui_control: true,
         }
     }
 }
@@ -171,6 +183,17 @@ mod tests {
         assert_eq!(config.daemon.port, 9000);
         assert_eq!(config.daemon.bind, "127.0.0.1");
         assert_eq!(config.log, LogConfig::default());
+    }
+
+    #[test]
+    fn cpu_preview_is_off_unless_set() {
+        assert!(!Config::default().node.cpu_preview);
+        let config = Config::parse("[node]\ncpu_preview = true\n").unwrap();
+        assert!(config.node.cpu_preview);
+        assert!(
+            config.node.discovery,
+            "the other node keys keep their defaults"
+        );
     }
 
     #[test]

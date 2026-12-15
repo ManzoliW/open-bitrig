@@ -14,6 +14,7 @@ struct ContentView: View {
                 print("tapped \(taps) times")
             }
             .buttonStyle(.borderedProminent)
+            NameField()
         }
         .padding()
         .frame(minWidth: 320, minHeight: 240)
@@ -22,4 +23,19 @@ struct ContentView: View {
 
 #Preview {
     ContentView()
+}
+
+/// A field for `rig fill` and `rig press return` to try.
+struct NameField: View {
+    @State private var name = ""
+
+    var body: some View {
+        TextField("Your name", text: $name)
+            .textFieldStyle(.roundedBorder)
+            .accessibilityIdentifier("name")
+            .onSubmit { print("submitted \(name)") }
+        if !name.isEmpty {
+            Text("Hello, \(name)!")
+        }
+    }
 }

@@ -102,5 +102,7 @@ then `run` again. It took 152 s in all. Changes from what it showed:
   `.AppImage` (Linux), and uploads them to that release. It can also run by
   hand for an existing tag. The installers are not code-signed yet (v0.2),
   so Windows SmartScreen and macOS Gatekeeper warn on first open.
+  Decision 011 bundles rigd into these installers, moves the workflow to
+  `tauri-action`, adds the updater feed and drops the MSI.
 - **Licenses.** `LICENSE-MIT` and `LICENSE-APACHE` (the crates were already
   `MIT OR Apache-2.0`); `dist` puts them in every archive.

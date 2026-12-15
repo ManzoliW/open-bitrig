@@ -61,6 +61,15 @@ pub(crate) fn render(cfg: &Config) -> String {
     let mut imports = BTreeSet::new();
     let methods = [
         method::<Auth>(cfg, &mut imports),
+        method::<CodexStart>(cfg, &mut imports),
+        method::<CodexStop>(cfg, &mut imports),
+        method::<CodexAccount>(cfg, &mut imports),
+        method::<CodexLoginStart>(cfg, &mut imports),
+        method::<CodexModels>(cfg, &mut imports),
+        method::<CodexThreadStart>(cfg, &mut imports),
+        method::<CodexTurnStart>(cfg, &mut imports),
+        method::<CodexTurnCancel>(cfg, &mut imports),
+        method::<CodexWorktreeCreate>(cfg, &mut imports),
         method::<NodeInfoMethod>(cfg, &mut imports),
         method::<ProjectOpen>(cfg, &mut imports),
         method::<ProjectList>(cfg, &mut imports),
@@ -95,6 +104,12 @@ pub(crate) fn render(cfg: &Config) -> String {
         method::<SimctlStreamStart>(cfg, &mut imports),
         method::<SimctlStreamStop>(cfg, &mut imports),
         method::<SimctlRun>(cfg, &mut imports),
+        method::<SimctlDuo>(cfg, &mut imports),
+        method::<SimSnapshot>(cfg, &mut imports),
+        method::<SimAct>(cfg, &mut imports),
+        method::<SimWait>(cfg, &mut imports),
+        method::<SimctlSnapshot>(cfg, &mut imports),
+        method::<SimctlAct>(cfg, &mut imports),
         method::<AgentSpawn>(cfg, &mut imports),
         method::<AgentList>(cfg, &mut imports),
         method::<AgentAttach>(cfg, &mut imports),
@@ -102,15 +117,27 @@ pub(crate) fn render(cfg: &Config) -> String {
         method::<AgentInput>(cfg, &mut imports),
         method::<AgentResize>(cfg, &mut imports),
         method::<AgentKill>(cfg, &mut imports),
+        method::<AgentDiff>(cfg, &mut imports),
+        method::<AgentShipInfo>(cfg, &mut imports),
+        method::<AgentCommit>(cfg, &mut imports),
+        method::<AgentMerge>(cfg, &mut imports),
+        method::<AgentDiscard>(cfg, &mut imports),
+        method::<AgentPr>(cfg, &mut imports),
+        method::<AgentSeen>(cfg, &mut imports),
     ]
     .concat();
     let notifications = [
+        notification::<CodexEvent>(cfg, &mut imports),
         notification::<AgentOutput>(cfg, &mut imports),
         notification::<AgentExit>(cfg, &mut imports),
         notification::<JobStarted>(cfg, &mut imports),
         notification::<JobLog>(cfg, &mut imports),
         notification::<JobDiagnostic>(cfg, &mut imports),
         notification::<JobDone>(cfg, &mut imports),
+        notification::<AgentChanged>(cfg, &mut imports),
+        notification::<AgentRemoved>(cfg, &mut imports),
+        notification::<ProjectChanged>(cfg, &mut imports),
+        notification::<NodeChanged>(cfg, &mut imports),
     ]
     .concat();
 

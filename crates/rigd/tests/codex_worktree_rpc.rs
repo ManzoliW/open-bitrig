@@ -1,0 +1,122 @@
+//! Real RPC coverage for chat worktree selection. No Codex process is started.
+
+mod common;
+
+use common::{git, start};
+use rig_core::client::{Client, ClientError};
+use rig_proto::methods::{
+    CodexWorktreeCreate, CodexWorktreeParams, ProjectOpen, ProjectPathParams,
+};
+use rig_proto::rpc::code;
+use std::path::Path;
+
+fn string(path: &Path) -> String {
+    path.to_string_lossy().into_owned()
+}
+
+#[tokio::test]
+async fn chat_worktree_rpc_uses_selected_checkout_and_rejects_other_repositories() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().join("repo");
+    let linked = temp.path().join("linked");
+    let other = temp.path().join("other");
+    let no_hooks = temp.path().join("no-hooks");
+    std::fs::create_dir(&repo).unwrap();
+    std::fs::create_dir(&other).unwrap();
+    std::fs::create_dir(&no_hooks).unwrap();
+    git(&repo, &["init", "-q"]);
+    git(&repo, &["config", "commit.gpgsign", "false"]);
+    git(
+        &repo,
+        &["config", "core.hooksPath", no_hooks.to_str().unwrap()],
+    );
+    std::fs::write(repo.join("file"), "main committed\n").unwrap();
+    git(&repo, &["add", "file"]);
+    git(&repo, &["commit", "-qm", "main"]);
+    let main_head = git(&repo, &["rev-parse", "HEAD"]);
+    git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-qb",
+            "feature",
+            linked.to_str().unwrap(),
+        ],
+    );
+    std::fs::write(linked.join("file"), "feature committed\n").unwrap();
+    git(&linked, &["commit", "-qam", "feature"]);
+    let linked_head = git(&linked, &["rev-parse", "HEAD"]);
+    assert_ne!(main_head, linked_head);
+    std::fs::write(linked.join("file"), "feature uncommitted\n").unwrap();
+    std::fs::write(linked.join("untracked"), "untracked\n").unwrap();
+    std::fs::create_dir(linked.join("subfolder")).unwrap();
+    git(&other, &["init", "-q"]);
+
+    let server = start().await;
+    let client = Client::connect(&server.url, &server.token).await.unwrap();
+    let project = client
+        .call::<ProjectOpen>(ProjectPathParams {
+            path: string(&linked.join("subfolder")),
+        })
+        .await
+        .unwrap();
+    let main_path = std::fs::canonicalize(&repo).unwrap();
+    let linked_path = std::fs::canonicalize(&linked).unwrap();
+    assert_eq!(project.path, string(&main_path));
+    assert_eq!(project.selected_checkout.as_deref(), linked_path.to_str());
+
+    // Omitted checkout uses the stored selection, not the main checkout.
+    let created = client
+        .call::<CodexWorktreeCreate>(CodexWorktreeParams {
+            repo: project.path.clone(),
+            checkout: None,
+        })
+        .await
+        .unwrap();
+    let worktree = Path::new(&created.path);
+    assert_eq!(created.source_checkout, string(&linked_path));
+    assert_eq!(created.base_commit, linked_head);
+    assert_eq!(git(worktree, &["rev-parse", "HEAD"]), linked_head);
+    assert_eq!(
+        std::fs::read_to_string(worktree.join("file")).unwrap(),
+        "feature committed\n"
+    );
+    assert!(!worktree.join("untracked").exists());
+    assert_eq!(
+        std::fs::read_to_string(linked.join("file")).unwrap(),
+        "feature uncommitted\n"
+    );
+
+    // A caller can explicitly select a subfolder in that same checkout.
+    let explicit = client
+        .call::<CodexWorktreeCreate>(CodexWorktreeParams {
+            repo: project.path.clone(),
+            checkout: Some(string(&linked.join("subfolder"))),
+        })
+        .await
+        .unwrap();
+    assert_eq!(explicit.source_checkout, string(&linked_path));
+    assert_eq!(explicit.base_commit, linked_head);
+    assert_eq!(
+        git(Path::new(&explicit.path), &["rev-parse", "HEAD"]),
+        linked_head
+    );
+
+    // An open project cannot be used to authorize an unrelated checkout.
+    let wrong_checkout = client
+        .call::<CodexWorktreeCreate>(CodexWorktreeParams {
+            repo: project.path.clone(),
+            checkout: Some(string(&other)),
+        })
+        .await;
+    assert!(matches!(wrong_checkout, Err(ClientError::Rpc(e)) if e.code == code::INVALID_PARAMS));
+    // Nor can a caller create a worktree for a repository it has not opened.
+    let wrong_repo = client
+        .call::<CodexWorktreeCreate>(CodexWorktreeParams {
+            repo: string(&other),
+            checkout: None,
+        })
+        .await;
+    assert!(matches!(wrong_repo, Err(ClientError::Rpc(e)) if e.code == code::INVALID_PARAMS));
+}

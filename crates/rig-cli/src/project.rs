@@ -103,10 +103,12 @@ mod tests {
             Project {
                 name: "MyApp".into(),
                 path: "/src/MyApp".into(),
+                selected_checkout: None,
             },
             Project {
                 name: "rig".into(),
                 path: "/src/rig".into(),
+                selected_checkout: None,
             },
         ];
         assert_eq!(

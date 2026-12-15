@@ -45,7 +45,8 @@ test("agents are usable from a browser", async ({ page }) => {
   await page.getByRole("button", { name: "Start agent" }).click();
 
   const tab = page.locator(".tab.active");
-  await expect(tab).toContainText(`${shell.cmd} · rig/${shell.cmd}-1`);
+  // Spawning runs several git commands; slow on a busy Windows machine.
+  await expect(tab).toContainText(`${shell.cmd} · rig/${shell.cmd}-1`, { timeout: 20_000 });
   await page.locator(".agent-terminal:visible").click();
   await page.keyboard.type(shell.line + "\n");
   await expect(screen(page)).toContainText(shell.out, { timeout: 15_000 });

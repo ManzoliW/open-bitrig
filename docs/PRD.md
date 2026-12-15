@@ -87,7 +87,7 @@ Every client and every node speaks JSON-RPC 2.0 over one WebSocket per connectio
 | Sync | `sync.manifest`, `sync.put` (binary), `sync.commit` | `job.progress` |
 | Build | `build.start { project, scheme, destination, config }`, `build.cancel` | `job.log`, `job.diagnostic`, `job.done` |
 | Simulator | `sim.list`, `sim.boot`, `sim.install`, `sim.launch`, `sim.screenshot`, `sim.stream.start`, `sim.stream.stop` | `sim.frame` (binary), `sim.log` |
-| Agent | `agent.spawn { cmd, worktree }`, `agent.input`, `agent.resize`, `agent.kill`, `agent.list` | `agent.output`, `agent.exit` |
+| Agent | `agent.spawn { cmd, worktree }`, `agent.input`, `agent.resize`, `agent.kill`, `agent.list`, `agent.diff { id } → { base, files, patch, truncated }` | `agent.output`, `agent.exit` |
 
 Diagnostics come from the result bundle (`xcodebuild -resultBundlePath`, read with `xcrun xcresulttool`), not from scraping log text; the live log is for people to watch.
 
@@ -186,7 +186,7 @@ v0.1 ships when this demo works end to end on the PC and the 2012 MacBook on the
 
 &#91;embedded content: roadmap · 4 versions + later\]
 
-Each version is usable on its own. v0.2 adds signing and uploads through the App Store Connect API; v0.4 replaces screenshot polling with a real video stream and adds simulator input. For v0.4, agents get the simulator's accessibility tree and act on its elements (`snapshot`, `tap`, `fill`, `wait`), which also works when an old Mac draws the screen black; the Mac node uses the user's own `agent-phone` for this when installed (decision 009). The no-Mac paths (xtool for SwiftPM apps, xcross for Flutter) stay optional.
+Each version is usable on its own. v0.2 adds signing and uploads through the App Store Connect API; v0.4 replaces screenshot polling with a real video stream and adds simulator input. For v0.4, agents get the simulator's accessibility tree and act on its elements (`snapshot`, `tap`, `fill`, `wait`), which also works when an old Mac draws the screen black; rig's own helper in the app does this, on any Mac (built ahead of v0.4: decision 014; `agent-phone` stays a possible backend, decision 009). The no-Mac paths (xtool for SwiftPM apps, xcross for Flutter) stay optional.
 
 ### Run targets on any node (after v0.1)
 

@@ -18,8 +18,9 @@ use rig_proto::frame::{FrameKind, decode_frame};
 use rig_proto::methods::{
     JobDone, JobDoneParams, JobGet, JobIdParams, JobLog, JobLogParams, JobStatus, NodeAdd,
     NodeAddParams, NodeLink, NodeList, NodeParams, NotificationMethod, PairStart, RunStart,
-    RunStartParams, RunStop, SimBoot, SimList, SimParams, SimScreenshot, SimStreamStart,
-    SimStreamStop, StreamParams,
+    RunStartParams, RunStop, SimAct, SimActParams, SimBoot, SimList, SimParams, SimScreenshot,
+    SimSnapshot, SimStreamStart, SimStreamStop, SimWait, SimWaitParams, StreamParams, UiAction,
+    UiTarget,
 };
 use rig_proto::rpc::Notification;
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -34,6 +35,8 @@ async fn paired() -> (Server, Server, Client) {
         bind: "127.0.0.1".into(),
         port: 0,
         discovery: false,
+        cpu_preview: false,
+        ui_control: true,
     };
     let xcode = Some(Xcode::replay(fixture(), Duration::from_millis(20)));
     let mac_server = start_with(move |s| {
@@ -214,6 +217,72 @@ async fn run_streams_app_output_until_stopped() {
 }
 
 #[tokio::test]
+async fn reads_and_drives_the_running_apps_screen() {
+    let (_mac, _pc_server, pc) = paired().await;
+    let repo = app_repo();
+    let mut notes = pc.take_notifications().unwrap();
+    let job = pc.call::<RunStart>(run_params(repo.path())).await.unwrap();
+    listen(&mut notes, &job.id, |log, _| log.contains("App started")).await;
+
+    // No simulator named: the run's.
+    let shot = pc.call::<SimSnapshot>(SimParams::default()).await.unwrap();
+    assert_eq!(shot.simulator.name, "iPhone 17 Pro");
+    let text = shot.tree.to_string();
+    assert!(
+        text.contains("button \"Tapped 0 times\" [ref=e2]"),
+        "{text}"
+    );
+
+    let acted = pc
+        .call::<SimAct>(SimActParams {
+            node: None,
+            simulator: None,
+            action: UiAction::Tap {
+                target: UiTarget::by_text("tapped 0"),
+            },
+        })
+        .await
+        .unwrap();
+    assert_eq!(acted.done, "tapped button \"Tapped 0 times\"");
+
+    let wait = |text: &str, gone: bool| SimWaitParams {
+        node: None,
+        simulator: None,
+        text: text.to_owned(),
+        gone,
+        timeout_ms: Some(600),
+    };
+    let seen = pc.call::<SimWait>(wait("hello, rig", false)).await.unwrap();
+    assert!(seen.tree.shows("Hello, rig!"));
+    pc.call::<SimWait>(wait("Goodbye", true)).await.unwrap();
+    let never = pc
+        .call::<SimWait>(wait("Goodbye", false))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        never.contains("\"Goodbye\" did not appear in 0.6 s"),
+        "{never}"
+    );
+    assert!(never.contains("text \"Hello, rig!\" [ref=e1]"), "{never}");
+
+    let missing = pc
+        .call::<SimAct>(SimActParams {
+            node: None,
+            simulator: None,
+            action: UiAction::Tap {
+                target: UiTarget::by_text("Nope"),
+            },
+        })
+        .await
+        .unwrap_err();
+    assert!(
+        missing.to_string().contains("no element \"Nope\""),
+        "{missing}"
+    );
+}
+
+#[tokio::test]
 async fn running_again_replaces_the_earlier_run() {
     let (_mac, _pc_server, pc) = paired().await;
     let repo = app_repo();
@@ -236,4 +305,89 @@ async fn running_again_replaces_the_earlier_run() {
         .unwrap();
     let expected = format!("stopping the earlier run (job {})", first.id);
     assert!(detail.log.contains(&expected), "{}", detail.log);
+}
+
+#[tokio::test]
+async fn a_duo_run_builds_once_and_launches_on_two_simulators() {
+    let (_mac, _pc_server, pc) = paired().await;
+    let repo = app_repo();
+    let mut notes = pc.take_notifications().unwrap();
+    let mut frames = pc.take_frames().unwrap();
+
+    let params = RunStartParams {
+        device: Some("iphone-duo".into()),
+        ..run_params(repo.path())
+    };
+    let job = pc.call::<RunStart>(params).await.unwrap();
+    let duo = job.duo.clone().expect("a Duo run names both simulators");
+    // The replay has no stand-in type: the smallest iPhone and iPad.
+    assert_eq!(duo.cover.name, "iPhone 17");
+    assert_eq!(duo.inner.name, "iPad Pro 11-inch (M5)");
+    assert_eq!(
+        job.simulator.as_ref().map(|s| &s.udid),
+        Some(&duo.cover.udid)
+    );
+    assert!(
+        job.title.ends_with("on iPhone Duo (emulated)"),
+        "{}",
+        job.title
+    );
+
+    let (log, done) = listen(&mut notes, &job.id, |log, _| {
+        log.contains("[cover] App started") && log.contains("[inner] App started")
+    })
+    .await;
+    assert!(done.is_none(), "the run ended early:\n{log}");
+    assert_eq!(log.matches("** BUILD SUCCEEDED **").count(), 1, "{log}");
+    assert!(log.contains("emulated iPhone Duo (layout only)"), "{log}");
+
+    // Both screens stream.
+    for udid in [&duo.cover.udid, &duo.inner.udid] {
+        let stream = pc.call::<SimStreamStart>(sim(udid)).await.unwrap();
+        assert_eq!(&stream.simulator.udid, udid);
+        let frame = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let frame = frames.recv().await.unwrap();
+                let (header, _) = decode_frame(&frame).unwrap();
+                if header.stream_id == stream.stream {
+                    return header;
+                }
+            }
+        })
+        .await
+        .expect("a frame in time");
+        assert_eq!(frame.kind, FrameKind::SimFrame);
+    }
+
+    // One stop ends both apps.
+    pc.call::<RunStop>(JobIdParams {
+        job_id: job.id.clone(),
+    })
+    .await
+    .unwrap();
+    let (_, done) = listen(&mut notes, &job.id, |_, done| done.is_some()).await;
+    assert_eq!(done.unwrap().status, JobStatus::Cancelled);
+}
+
+#[tokio::test]
+async fn unknown_devices_and_android_duos_are_refused() {
+    let (_mac, _pc_server, pc) = paired().await;
+    let repo = app_repo();
+    let unknown = pc
+        .call::<RunStart>(RunStartParams {
+            device: Some("pixel-fold".into()),
+            ..run_params(repo.path())
+        })
+        .await
+        .unwrap_err();
+    assert!(unknown.to_string().contains("iphone-duo"), "{unknown}");
+    let android = pc
+        .call::<RunStart>(RunStartParams {
+            device: Some("iphone-duo".into()),
+            target: Some("android-emu".into()),
+            ..run_params(repo.path())
+        })
+        .await
+        .unwrap_err();
+    assert!(android.to_string().contains("ios-sim"), "{android}");
 }

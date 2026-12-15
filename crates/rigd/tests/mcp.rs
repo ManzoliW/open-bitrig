@@ -32,6 +32,8 @@ async fn paired(fixture: PathBuf) -> (Server, Server) {
         bind: "127.0.0.1".into(),
         port: 0,
         discovery: false,
+        cpu_preview: false,
+        ui_control: true,
     };
     let xcode = Some(Xcode::replay(fixture, Duration::from_millis(5)));
     let mac_server = start_with(move |s| {
@@ -137,7 +139,20 @@ async fn tools_are_listed_with_instructions() {
     names.sort();
     assert_eq!(
         names,
-        ["build", "logs", "run", "screenshot", "simulators", "stop"]
+        [
+            "build",
+            "fill",
+            "logs",
+            "run",
+            "screenshot",
+            "scroll",
+            "simulators",
+            "snapshot",
+            "stop",
+            "tap",
+            "type",
+            "wait"
+        ]
     );
     let sims = call(&agent, "simulators", serde_json::json!({})).await;
     assert!(text(&sims).contains("iPhone 17 Pro"), "{}", text(&sims));
@@ -208,6 +223,44 @@ async fn run_returns_once_the_app_is_running_then_screenshot_and_stop() {
         .expect("an image");
     assert_eq!(image.mime_type, "image/png");
     assert!(image.data.starts_with("iVBORw0KGgo"), "a PNG, base64");
+
+    // The app's screen as elements, and a tap that reports the screen after.
+    let snapshot = text(&call(&agent, "snapshot", serde_json::json!({})).await);
+    assert!(
+        snapshot.contains("iPhone 17 (com.example.App):"),
+        "{snapshot}"
+    );
+    assert!(
+        snapshot.contains("button \"Tapped 0 times\" [ref=e2]"),
+        "{snapshot}"
+    );
+    let tap = text(&call(&agent, "tap", serde_json::json!({ "element": "e2" })).await);
+    assert!(
+        tap.starts_with("tapped button \"Tapped 0 times\".\n\nThe screen now:\n"),
+        "{tap}"
+    );
+    let fill = call(
+        &agent,
+        "fill",
+        serde_json::json!({ "id": "name", "text": "Ada" }),
+    )
+    .await;
+    assert!(
+        text(&fill).starts_with("filled textfield \"Your name\""),
+        "{}",
+        text(&fill)
+    );
+    let key = text(&call(&agent, "type", serde_json::json!({ "key": "return" })).await);
+    assert!(key.starts_with("pressed return"), "{key}");
+    let neither = call(&agent, "type", serde_json::json!({})).await;
+    assert_eq!(neither.is_error, Some(true));
+    let wait = call(
+        &agent,
+        "wait",
+        serde_json::json!({ "text": "Hello, rig!", "timeout": 2 }),
+    )
+    .await;
+    assert_ne!(wait.is_error, Some(true), "{}", text(&wait));
 
     let stop = text(&call(&agent, "stop", serde_json::json!({})).await);
     assert!(stop.starts_with("Stopping run"), "{stop}");

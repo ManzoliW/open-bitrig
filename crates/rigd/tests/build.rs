@@ -7,16 +7,16 @@ mod common;
 use std::path::Path;
 use std::time::Duration;
 
-use common::{Server, start_with, test_repo};
+use common::{Server, git, start_with, test_repo};
 use rig_apple::Xcode;
 use rig_core::client::{Client, ClientError};
 use rig_core::config::NodeConfig;
 use rig_proto::methods::{
-    BuildCancel, BuildOptions, BuildStart, BuildStartParams, Diagnostic, JobDiagnostic,
-    JobDiagnosticParams, JobDone, JobDoneParams, JobGet, JobIdParams, JobInfo, JobList, JobLog,
-    JobLogParams, JobStarted, JobStatus, NodeAdd, NodeAddParams, NodeLink, NodeList,
-    NotificationMethod, PairStart, ProjectSchemes, ProjectSchemesParams, Severity, XcodeBuild,
-    XcodeBuildParams,
+    AgentSpawn, AgentSpawnParams, BuildCancel, BuildOptions, BuildStart, BuildStartParams,
+    Diagnostic, JobDiagnostic, JobDiagnosticParams, JobDone, JobDoneParams, JobGet, JobIdParams,
+    JobInfo, JobList, JobLog, JobLogParams, JobStarted, JobStatus, NodeAdd, NodeAddParams,
+    NodeLink, NodeList, NotificationMethod, PairStart, ProjectSchemes, ProjectSchemesParams,
+    Severity, XcodeBuild, XcodeBuildParams,
 };
 use rig_proto::rpc::{Notification, code};
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -31,6 +31,8 @@ async fn mac(xcode: Option<Xcode>) -> Server {
         bind: "127.0.0.1".into(),
         port: 0,
         discovery: false,
+        cpu_preview: false,
+        ui_control: true,
     };
     start_with(move |s| {
         s.with_name("mac")
@@ -257,4 +259,47 @@ async fn local_clients_cannot_call_node_methods() {
         Err(ClientError::Rpc(e)) => assert_eq!(e.code, code::METHOD_NOT_FOUND),
         other => panic!("{other:?}"),
     }
+}
+
+/// An agent's fixes are only worth building in its worktree, which lives
+/// under rigd's home, not under the repository.
+#[tokio::test]
+async fn a_folder_in_an_agent_worktree_builds_the_agents_checkout() {
+    let (_mac, _pc_server, pc) = paired(replay(Duration::ZERO)).await;
+    let mut notes = pc.take_notifications().unwrap();
+    let repo = app_repo();
+    git(repo.path(), &["add", "."]);
+    git(repo.path(), &["commit", "-q", "-m", "app"]);
+    let agent = pc
+        .call::<AgentSpawn>(AgentSpawnParams {
+            cmd: "git".into(),
+            args: vec!["status".into()],
+            repo: repo.path().to_string_lossy().into_owned(),
+            branch: None,
+            base: None,
+            cols: 80,
+            rows: 24,
+        })
+        .await
+        .unwrap();
+    let tree = Path::new(&agent.worktree);
+
+    let job = pc.call::<BuildStart>(start_params(tree)).await.unwrap();
+    assert_eq!(job.project, agent.worktree);
+
+    let heard = follow(&mut notes, &job.id).await;
+    assert!(heard.log.contains("rig: synced"), "{}", heard.log);
+    assert_eq!(heard.done.unwrap().status, JobStatus::Failed);
+    let error = heard
+        .diagnostics
+        .iter()
+        .find(|d| d.severity == Severity::Error)
+        .unwrap();
+    assert_eq!(error.file.as_deref(), Some("ios/Sources/App/View.swift"));
+    let local = Path::new(error.path.as_deref().expect("a local path"));
+    assert!(
+        local.starts_with(tree),
+        "{local:?} is in the agent's worktree"
+    );
+    assert!(local.is_file(), "{local:?}");
 }

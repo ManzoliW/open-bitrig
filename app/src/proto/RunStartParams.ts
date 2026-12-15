@@ -21,6 +21,14 @@ simulator?: string,
  */
 target?: string, 
 /**
+ * A device rig emulates: `iphone-duo` runs the app on two iOS
+ * simulators at once, a small iPhone for the Duo's cover display and an
+ * iPad mini for its inner one (layout only; see
+ * docs/decisions/012-duo-emulation.md). The node picks them, or creates
+ * them, and `simulator` is ignored. iOS only.
+ */
+device?: string, 
+/**
  * Default: the only scheme, or the one named like the project.
  */
 scheme?: string, 
