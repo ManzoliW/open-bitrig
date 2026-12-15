@@ -212,7 +212,7 @@ test("a Duo run streams both simulators and folds between them", async ({ page }
 
   // The shortcut unfolds again.
   await page.locator("body").click({ position: { x: 5, y: 400 } });
-  await page.keyboard.press("Control+Shift+F");
+  await page.keyboard.press("ControlOrMeta+Shift+F");
   await expect(stage).toHaveAttribute("data-display", "inner");
   await pane.getByRole("button", { name: "Save screenshot" }).click();
   await expect.poll(() => fake.shots).toEqual([cover.udid, inner.udid]);
