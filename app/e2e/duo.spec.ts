@@ -109,44 +109,47 @@ type Fake = { socket: WebSocketRoute; started: string[]; stopped: number[]; shot
 async function open(page: Page, jobs: JobInfo[]): Promise<Fake> {
   const fake = { started: [] as string[], stopped: [] as number[], shots: [] as string[] } as Fake;
   const png = appScreen(8, 8, [0, 0, 0], 1);
-  const ready = new Promise<void>((done) => {
-    void page.routeWebSocket(/\/rpc$/, (socket) => {
-      fake.socket = socket;
-      const server = socket.connectToServer();
-      const reply = (id: number, result: unknown) => socket.send(JSON.stringify({ jsonrpc: "2.0", id, result }));
-      const sim = (udid: string) => [cover, inner].find((s) => s.udid === udid);
-      socket.onMessage((message) => {
-        const call = typeof message === "string" ? JSON.parse(message) : null;
-        switch (call?.method) {
-          case "job.list":
-            return reply(call.id, jobs);
-          case "node.info":
-            // A paired Mac's target, so the toolbar offers the Duo.
-            return reply(call.id, {
-              name: "pc",
-              version: "0.1.0",
-              protocol_version: 1,
-              os: "windows",
-              arch: "x86_64",
-              uptime_ms: 5000,
-              targets: ["ios-sim"],
-            });
-          case "sim.stream.start":
-            fake.started.push(call.params.simulator);
-            return reply(call.id, { stream: STREAMS[call.params.simulator], simulator: sim(call.params.simulator) });
-          case "sim.stream.stop":
-            fake.stopped.push(call.params.stream);
-            return reply(call.id, null);
-          case "sim.screenshot":
-            fake.shots.push(call.params.simulator);
-            return reply(call.id, { simulator: sim(call.params.simulator), png: png.toString("base64") });
-          default:
-            server.send(message);
-        }
-      });
-      server.onMessage((message) => socket.send(message));
-      done();
+  let done!: () => void;
+  const ready = new Promise<void>((resolve) => (done = resolve));
+  // Set before the page loads: a socket the app opens before the route
+  // exists goes straight to rigd, and `ready` never comes (it hung slow
+  // macOS runners for the whole test timeout).
+  await page.routeWebSocket(/\/rpc$/, (socket) => {
+    fake.socket = socket;
+    const server = socket.connectToServer();
+    const reply = (id: number, result: unknown) => socket.send(JSON.stringify({ jsonrpc: "2.0", id, result }));
+    const sim = (udid: string) => [cover, inner].find((s) => s.udid === udid);
+    socket.onMessage((message) => {
+      const call = typeof message === "string" ? JSON.parse(message) : null;
+      switch (call?.method) {
+        case "job.list":
+          return reply(call.id, jobs);
+        case "node.info":
+          // A paired Mac's target, so the toolbar offers the Duo.
+          return reply(call.id, {
+            name: "pc",
+            version: "0.1.0",
+            protocol_version: 1,
+            os: "windows",
+            arch: "x86_64",
+            uptime_ms: 5000,
+            targets: ["ios-sim"],
+          });
+        case "sim.stream.start":
+          fake.started.push(call.params.simulator);
+          return reply(call.id, { stream: STREAMS[call.params.simulator], simulator: sim(call.params.simulator) });
+        case "sim.stream.stop":
+          fake.stopped.push(call.params.stream);
+          return reply(call.id, null);
+        case "sim.screenshot":
+          fake.shots.push(call.params.simulator);
+          return reply(call.id, { simulator: sim(call.params.simulator), png: png.toString("base64") });
+        default:
+          server.send(message);
+      }
     });
+    server.onMessage((message) => socket.send(message));
+    done();
   });
   await page.goto(`${rigd.base}/#token=${rigd.token}`);
   await ready;
