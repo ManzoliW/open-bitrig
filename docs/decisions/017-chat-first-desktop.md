@@ -5,6 +5,7 @@ the composer, or created locally as an empty Git repository; opening an
 existing folder and cloning a public GitHub repository are available from the
 native Project menu. The draft is carried into the chat and is not sent until
 the user connects a provider and submits it.
+Unsent drafts survive switching tabs but not an app restart.
 
 The project sidebar and preview are closed on first use and their visibility
 is remembered. Build configuration remains available from the toolbar and

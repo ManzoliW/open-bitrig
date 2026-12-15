@@ -2,13 +2,14 @@ import { useEffect, useId, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { ArrowUp, ChevronDown, MessageSquare } from "lucide-react";
+import Markdown from "react-markdown";
 import { RigClient } from "../../lib/rpc";
 import { findConnection } from "../../lib/connection";
 import type { CodexEventParams } from "../../proto/CodexEventParams";
 import "./chat.css";
 
 type Model = { id: string; display_name: string };
-type Message = { role: "user" | "assistant" | "notice"; text: string };
+type Message = { role: "user" | "assistant" | "notice"; text: string; itemId?: string };
 type Connection = "disconnected" | "connecting" | "login" | "ready" | "unavailable";
 
 /** Structured Codex events only; PTY output belongs in the Terminal view. */
@@ -58,8 +59,8 @@ export function AgentChat({ repo, checkout, visible, initialDraft = "", onClaude
       setMessages(previous => {
         const next = [...previous];
         const last = next[next.length - 1];
-        if (last?.role === "assistant") next[next.length - 1] = { ...last, text: last.text + delta };
-        else next.push({ role: "assistant", text: delta });
+        if (last?.role === "assistant" && last.itemId === event.item_id) next[next.length - 1] = { ...last, text: last.text + delta };
+        else next.push({ role: "assistant", text: delta, itemId: event.item_id });
         return next;
       });
     } else if (event.kind === "approval_required") {
@@ -126,13 +127,16 @@ export function AgentChat({ repo, checkout, visible, initialDraft = "", onClaude
   const send = async (event: FormEvent) => {
     event.preventDefault();
     const text = draft.trim();
+    const originalDraft = draft;
     const transport = socket.current;
     if (!text || !model || working || connection !== "ready" || !transport) return;
     setDraft("");
-    setMessages(previous => [...previous, { role: "user", text }]);
+    const pendingMessage: Message = { role: "user", text };
+    setMessages(previous => [...previous, pendingMessage]);
     setWorking(true);
     activeTurn.current = null;
     setTurn(null);
+    let stage: "worktree" | "thread" | "turn" = "worktree";
     try {
       if (!thread.current) {
         if (!worktree.current) {
@@ -140,13 +144,28 @@ export function AgentChat({ repo, checkout, visible, initialDraft = "", onClaude
           worktree.current = created.path;
           setWorktreeInfo(created);
         }
+        stage = "thread";
         thread.current = (await transport.call("codex.thread.start", { cwd: worktree.current, model })).thread_id;
       }
+      stage = "turn";
       const threadID = thread.current;
       const started = await transport.call("codex.turn.start", { thread_id: threadID, text });
       if (thread.current === threadID && !endedTurns.current.has(started.turn_id)) { activeTurn.current = started.turn_id; setTurn(started.turn_id); }
     } catch {
-      setMessages(previous => [...previous, { role: "notice", text: "Could not send this message. Check the agent and try again." }]);
+      // Only fixed, stage-specific text is shown: provider and transport errors
+      // can contain credentials, paths or user content. A failed turn RPC may
+      // have reached Codex before its response was lost, so avoid claiming it
+      // was not sent and warn before a possible duplicate retry.
+      const notice = stage === "worktree"
+        ? "Could not prepare the worktree. Your message was not sent. Check access to the selected project and try again."
+        : stage === "thread"
+          ? "Could not start the Codex conversation. Your message was not sent. Check the connection and try again."
+          : "Could not confirm whether Codex received the message. Your draft was restored; check the conversation before retrying.";
+      setDraft(current => current || originalDraft);
+      setMessages(previous => [
+        ...(stage === "turn" ? previous : previous.filter(message => message !== pendingMessage)),
+        { role: "notice", text: notice },
+      ]);
       setWorking(false);
     }
   };
@@ -166,7 +185,17 @@ export function AgentChat({ repo, checkout, visible, initialDraft = "", onClaude
     <section className="agent-chat" aria-label="Agent chat" style={{ display: visible ? "flex" : "none" }}>
       <div className="chat-history" aria-live="polite" aria-label="Conversation">
         {messages.length === 0 && <div className="chat-empty"><MessageSquare size={22} aria-hidden="true" /><h2>Work with an agent</h2><p>Connect Codex to start a conversation in a separate worktree.</p></div>}
-        {messages.map((message, index) => <article className={`chat-message chat-${message.role}`} key={index}><span>{message.role === "user" ? "You" : message.role === "assistant" ? "Codex" : "Notice"}</span><div>{message.text}</div></article>)}
+        {messages.map((message, index) => <article className={`chat-message chat-${message.role}`} key={index}><span>{message.role === "user" ? "You" : message.role === "assistant" ? "Codex" : "Notice"}</span>{message.role === "assistant" ? <div className="chat-markdown"><Markdown skipHtml disallowedElements={["img"]} components={{ a: ({ href, children }) => {
+          // Treat model output as untrusted. Do not navigate to file:, javascript:,
+          // relative paths, or URLs carrying embedded credentials.
+          try {
+            const url = new URL(href ?? "");
+            if ((url.protocol === "https:" || url.protocol === "http:") && !url.username && !url.password) {
+              return <a href={url.href} target="_blank" rel="noopener noreferrer">{children}</a>;
+            }
+          } catch { /* Show the text without making it a link. */ }
+          return <span>{children}</span>;
+        } }}>{message.text}</Markdown></div> : <div>{message.text}</div>}</article>)}
         {working && <div className="chat-working" role="status">Working…</div>}
         <div ref={bottom} />
       </div>

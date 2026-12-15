@@ -392,6 +392,16 @@ async fn emit(out: &mpsc::Sender<String>, kind: &str, params: Option<&Value>, te
         kind: kind.into(),
         thread_id: field("threadId"),
         turn_id,
+        item_id: (kind == "delta")
+            .then(|| field("itemId"))
+            .flatten()
+            .filter(|id| {
+                !id.is_empty()
+                    && id.len() <= 128
+                    && id.bytes().all(|b| {
+                        b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b':')
+                    })
+            }),
         text: text.map(str::to_owned),
     };
     let _ = out.send(crate::notification::<CodexEvent>(event)).await;
@@ -421,7 +431,9 @@ for line in sys.stdin:
     elif method=='thread/start': result={'thread':{'id':'thread-fixture'}}
     elif method=='turn/start':
         result={'turn':{'id':'turn-fixture'}}
-        print(json.dumps({'method':'item/agentMessage/delta','params':{'threadId':'thread-fixture','turnId':'turn-fixture','delta':'fixture-output'}}),flush=True)
+        print(json.dumps({'method':'item/agentMessage/delta','params':{'threadId':'thread-fixture','turnId':'turn-fixture','itemId':'item-first','delta':'fixture-output'}}),flush=True)
+        print(json.dumps({'method':'item/agentMessage/delta','params':{'threadId':'thread-fixture','turnId':'turn-fixture','itemId':'item-second','delta':'second-output'}}),flush=True)
+        print(json.dumps({'method':'item/agentMessage/delta','params':{'threadId':'thread-fixture','turnId':'turn-fixture','itemId':'invalid secret\nvalue','delta':'third-output'}}),flush=True)
         print(json.dumps({'method':'item/commandExecution/requestApproval','id':'req-1','params':{'threadId':'thread-fixture','turnId':'turn-fixture','command':'secret-command'}}),flush=True)
     elif method=='turn/interrupt':
         print(json.dumps({'method':'turn/completed','params':{'threadId':'thread-fixture','turn':{'id':'turn-fixture','status':'interrupted'}}}),flush=True)
@@ -463,7 +475,7 @@ for line in sys.stdin:
             .await
             .unwrap();
         let mut observed = Vec::new();
-        for _ in 0..3 {
+        for _ in 0..5 {
             let e = tokio::time::timeout(Duration::from_secs(2), events.recv())
                 .await
                 .unwrap()
@@ -472,6 +484,17 @@ for line in sys.stdin:
             observed.push(e);
         }
         assert!(observed.iter().any(|e| e.contains("fixture-output")));
+        let deltas: Vec<Value> = observed
+            .iter()
+            .filter_map(|event| {
+                let parsed: Value = serde_json::from_str(event).unwrap();
+                (parsed["params"]["kind"] == "delta").then_some(parsed)
+            })
+            .collect();
+        assert_eq!(deltas[0]["params"]["item_id"], "item-first");
+        assert_eq!(deltas[1]["params"]["item_id"], "item-second");
+        assert!(deltas[2]["params"].get("item_id").is_none());
+        assert!(!observed.iter().any(|e| e.contains("invalid secret")));
         assert!(observed.iter().any(|e| e.contains("approval_required")));
         assert!(observed.iter().any(|e| e.contains("interrupted")));
         client.call("fixture/exit", json!({})).await.unwrap();

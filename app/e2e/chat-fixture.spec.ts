@@ -71,6 +71,88 @@ test("selecting Claude Sonnet opens its terminal setup without starting an agent
   expect(calls).not.toContain("agent.spawn");
   expect(calls).not.toContain("codex.start");
 });
+
+test("streamed Markdown renders safely while user text stays literal", async ({ page }) => {
+  let finishResponse: (() => void) | undefined;
+  await page.routeWebSocket("**/rpc", socket => socket.onMessage(raw => {
+    const request = JSON.parse(String(raw));
+    const reply = (result: unknown) => socket.send(JSON.stringify({ jsonrpc: "2.0", id: request.id, result }));
+    const event = (kind: string, text: string | null = null) => socket.send(JSON.stringify({ jsonrpc: "2.0", method: "codex.event", params: { kind, text, thread_id: "markdown-thread", turn_id: "markdown-turn" } }));
+    const results: Record<string, unknown> = {
+      auth: { protocol_version: 1 },
+      "project.list": [{ name: "demo", path: "/fixture/demo" }],
+      "agent.list": [], "job.list": [],
+      "node.info": { name: "fixture", version: "test", protocol_version: 1, os: "macos", arch: "aarch64", uptime_ms: 0, targets: [] },
+      "node.list": { paired: [], discovered: [] },
+      "codex.start": null, "codex.account": { authenticated: true, auth_mode: "chatgpt" },
+      "codex.models": { models: [{ id: "fixture", display_name: "Fixture" }], default_model: "fixture" },
+      "codex.worktree.create": { path: "/fixture/tree", branch: "rig/fixture", source_checkout: "/fixture/demo", base_commit: "abc" },
+      "codex.thread.start": { thread_id: "markdown-thread" },
+    };
+    if (request.method === "codex.turn.start") {
+      event("delta", "Hello **bold");
+      finishResponse = () => {
+        event("delta", "** and [docs](https://example.org/docs) [unsafe](javascript:alert(1))\n\n- Item\n\n```js\nconst value = 1;\n```\n\n<img src=x onerror=alert(1)>");
+        event("completed");
+      };
+      reply({ turn_id: "markdown-turn" });
+    } else reply(results[request.method] ?? null);
+  }));
+  await page.goto(`${base}/#token=fixture-token`);
+  await page.getByRole("button", { name: "Continue" }).click();
+  await page.getByRole("button", { name: "Connect", exact: true }).click();
+  await page.getByLabel("Message", { exact: true }).fill("**literal user text**");
+  await page.getByRole("button", { name: "Send message" }).click();
+  await expect(page.locator(".chat-assistant")).toContainText("Hello **bold");
+  expect(finishResponse).toBeDefined();
+  finishResponse!();
+  const response = page.locator(".chat-assistant");
+  await expect(response.locator("strong")).toHaveText("bold");
+  await expect(response.getByRole("link", { name: "docs" })).toHaveAttribute("href", "https://example.org/docs");
+  await expect(response.getByText("unsafe")).toBeVisible();
+  await expect(response.getByRole("link", { name: "unsafe" })).toHaveCount(0);
+  await expect(response.locator("li")).toHaveText("Item");
+  await expect(response.locator("pre code")).toHaveText("const value = 1;\n");
+  await expect(response.locator("img, script")).toHaveCount(0);
+  await expect(page.locator(".chat-user")).toContainText("**literal user text**");
+  await expect(page.locator(".chat-user strong")).toHaveCount(0);
+});
+
+test("Codex deltas are grouped by item into separate assistant messages", async ({ page }) => {
+  await page.routeWebSocket("**/rpc", socket => socket.onMessage(raw => {
+    const request = JSON.parse(String(raw));
+    const reply = (result: unknown) => socket.send(JSON.stringify({ jsonrpc: "2.0", id: request.id, result }));
+    const delta = (item_id: string, text: string) => socket.send(JSON.stringify({ jsonrpc: "2.0", method: "codex.event", params: { kind: "delta", thread_id: "item-thread", turn_id: "item-turn", item_id, text } }));
+    const results: Record<string, unknown> = {
+      auth: { protocol_version: 1 },
+      "project.list": [{ name: "demo", path: "/fixture/demo" }],
+      "agent.list": [], "job.list": [],
+      "node.info": { name: "fixture", version: "test", protocol_version: 1, os: "macos", arch: "aarch64", uptime_ms: 0, targets: [] },
+      "node.list": { paired: [], discovered: [] },
+      "codex.start": null, "codex.account": { authenticated: true, auth_mode: "chatgpt" },
+      "codex.models": { models: [{ id: "fixture", display_name: "Fixture" }], default_model: "fixture" },
+      "codex.worktree.create": { path: "/fixture/tree", branch: "rig/fixture", source_checkout: "/fixture/demo", base_commit: "abc" },
+      "codex.thread.start": { thread_id: "item-thread" },
+    };
+    if (request.method === "codex.turn.start") {
+      delta("item-1", "First ");
+      delta("item-1", "message");
+      delta("item-2", "Second ");
+      delta("item-2", "message");
+      socket.send(JSON.stringify({ jsonrpc: "2.0", method: "codex.event", params: { kind: "completed", thread_id: "item-thread", turn_id: "item-turn", text: null } }));
+      reply({ turn_id: "item-turn" });
+    } else reply(results[request.method] ?? null);
+  }));
+  await page.goto(`${base}/#token=fixture-token`);
+  await page.getByRole("button", { name: "Continue" }).click();
+  await page.getByRole("button", { name: "Connect", exact: true }).click();
+  await page.getByLabel("Message", { exact: true }).fill("Inspect this project");
+  await page.getByRole("button", { name: "Send message" }).click();
+  const responses = page.locator(".chat-assistant .chat-markdown");
+  await expect(responses).toHaveCount(2);
+  await expect(responses.nth(0)).toHaveText("First message");
+  await expect(responses.nth(1)).toHaveText("Second message");
+});
 test.afterAll(async () => { await server?.close(); });
 
 test("reopening a project waits for its selected checkout and keeps existing tabs", async ({ page }) => {

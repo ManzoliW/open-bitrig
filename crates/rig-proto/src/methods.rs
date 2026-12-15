@@ -126,6 +126,9 @@ pub struct CodexEventParams {
     pub kind: String,
     pub thread_id: Option<String>,
     pub turn_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub item_id: Option<String>,
     pub text: Option<String>,
 }
 
