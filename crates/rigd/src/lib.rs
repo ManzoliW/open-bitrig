@@ -37,12 +37,14 @@ use rig_proto::methods::{
     NodeInfoMethod, NodeList, NodeListResult, NodeNameParams, NodeParams, NodeRemove,
     NotificationMethod, PairClaim, PairClaimParams, PairStart, Project, ProjectChanged,
     ProjectChangedParams, ProjectClose, ProjectList, ProjectOpen, ProjectPathParams,
-    ProjectSchemes, ProjectSchemesParams, RunStart, RunStartParams, RunStop, SimBoot, SimList,
-    SimParams, SimScreenshot, SimStreamStart, SimStreamStop, SimctlBoot, SimctlDuo, SimctlList,
-    SimctlRun, SimctlRunParams, SimctlScreenshot, SimctlStreamParams, SimctlStreamStart,
-    SimctlStreamStop, StreamParams, SyncBegin, SyncBeginResult, SyncCommit, SyncCommitParams,
-    SyncCommitResult, SyncFilesParams, SyncManifest, SyncManifestResult, SyncRun, SyncRunParams,
-    UdidParams, XcodeBuild, XcodeBuildParams, XcodeCancel, XcodeListMethod, XcodeListParams,
+    ProjectSchemes, ProjectSchemesParams, RunStart, RunStartParams, RunStop, SimAct, SimActParams,
+    SimBoot, SimList, SimParams, SimScreenshot, SimSnapshot, SimStreamStart, SimStreamStop,
+    SimWait, SimWaitParams, SimctlAct, SimctlActParams, SimctlBoot, SimctlDuo, SimctlList,
+    SimctlRun, SimctlRunParams, SimctlScreenshot, SimctlSnapshot, SimctlStreamParams,
+    SimctlStreamStart, SimctlStreamStop, StreamParams, SyncBegin, SyncBeginResult, SyncCommit,
+    SyncCommitParams, SyncCommitResult, SyncFilesParams, SyncManifest, SyncManifestResult, SyncRun,
+    SyncRunParams, UdidParams, XcodeBuild, XcodeBuildParams, XcodeCancel, XcodeListMethod,
+    XcodeListParams,
 };
 use rig_proto::rpc::{Message, Notification, Request, Response, RpcError};
 use serde::Serialize;
@@ -304,7 +306,7 @@ impl Origin {
     /// Methods each listener serves. Paired machines get only what a build
     /// node needs; pairing and node management stay local.
     fn allows(self, method: &str) -> bool {
-        const NODE_ONLY: [&str; 13] = [
+        const NODE_ONLY: [&str; 15] = [
             SyncManifest::NAME,
             SyncBegin::NAME,
             SyncCommit::NAME,
@@ -318,6 +320,8 @@ impl Origin {
             SimctlStreamStop::NAME,
             SimctlRun::NAME,
             SimctlDuo::NAME,
+            SimctlSnapshot::NAME,
+            SimctlAct::NAME,
         ];
         match self {
             Origin::Local => !NODE_ONLY.contains(&method),
@@ -727,6 +731,26 @@ async fn dispatch(state: &Arc<ServerState>, conn: &mut Connection, request: Requ
                 }
                 to_value(())
             }),
+        SimSnapshot::NAME => match parse_params::<SimParams>(&request) {
+            Ok(p) => sim::ui_snapshot(state, p).await.and_then(to_value),
+            Err(e) => Err(e),
+        },
+        SimAct::NAME => match parse_params::<SimActParams>(&request) {
+            Ok(p) => sim::ui_act(state, p).await.and_then(to_value),
+            Err(e) => Err(e),
+        },
+        SimWait::NAME => match parse_params::<SimWaitParams>(&request) {
+            Ok(p) => sim::ui_wait(state, p).await.and_then(to_value),
+            Err(e) => Err(e),
+        },
+        SimctlSnapshot::NAME => match parse_params::<UdidParams>(&request) {
+            Ok(p) => sim::node_snapshot(state, &p.udid).await.and_then(to_value),
+            Err(e) => Err(e),
+        },
+        SimctlAct::NAME => match parse_params::<SimctlActParams>(&request) {
+            Ok(p) => sim::node_act(state, p).await.and_then(to_value),
+            Err(e) => Err(e),
+        },
         RunStart::NAME => match parse_params::<RunStartParams>(&request) {
             Ok(p) => sim::run_start(state, p).await.and_then(to_value),
             Err(e) => Err(e),

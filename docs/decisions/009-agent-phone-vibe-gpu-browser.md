@@ -41,6 +41,11 @@ Why it matters for rig:
 4. iPhone Mirroring is a path to physical iPhones without signing-heavy
    tooling.
 
+Superseded in part by 014: rig now reads and drives the app through its
+own in-app helper (public UIKit accessibility calls, any Mac, Intel
+included), with the methods and MCP tools planned here. agent-phone stays
+a candidate optional backend for real touches and system UI.
+
 Plan (v0.4): the Mac node offers `sim.snapshot`, `sim.tap`, `sim.fill` and
 `sim.wait` (node methods like `simctl.*`), and MCP gains `snapshot`, `tap`,
 `fill` and `wait`. `rig-apple` calls the user's installed `agent-phone`

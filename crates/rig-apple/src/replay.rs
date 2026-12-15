@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use rig_proto::methods::{JobStatus, Simulator, XcodeList};
+use rig_proto::methods::{JobStatus, Simulator, UiAction, UiElement, UiTarget, UiTree, XcodeList};
 use tokio::sync::oneshot;
 
 use crate::list::parse_list;
@@ -102,6 +102,63 @@ pub fn screenshot(fixture: &Path, udid: &str, kind: ImageType) -> Result<Vec<u8>
         ImageType::Jpeg => "screen.jpg",
     };
     Ok(std::fs::read(fixture.join(name))?)
+}
+
+/// The app's screen as recorded in `ui.json`.
+pub fn ui_snapshot(fixture: &Path, udid: &str) -> Result<UiTree, AppleError> {
+    known(fixture, udid)?;
+    let text = std::fs::read_to_string(fixture.join("ui.json"))?;
+    serde_json::from_str(&text).map_err(|e| AppleError::Parse {
+        tool: "replay ui.json",
+        message: e.to_string(),
+    })
+}
+
+/// The element `target` names, as the helper finds it.
+fn find<'a>(tree: &'a UiTree, target: &UiTarget) -> Option<&'a UiElement> {
+    let elements = || tree.elements.iter().rev();
+    if let Some(r) = &target.reference {
+        return tree.elements.iter().find(|e| e.reference == *r);
+    }
+    if let Some(id) = &target.id {
+        return elements().find(|e| e.id == *id);
+    }
+    if let Some(text) = &target.text {
+        let text = text.to_lowercase();
+        return elements()
+            .find(|e| e.label.to_lowercase() == text || e.value.to_lowercase() == text)
+            .or_else(|| elements().find(|e| e.shows(&text)));
+    }
+    let (mut x, mut y) = (target.x?, target.y?);
+    if target.relative {
+        x *= tree.screen.width;
+        y *= tree.screen.height;
+    }
+    elements()
+        .filter(|e| {
+            let f = e.frame;
+            x >= f.x && x <= f.x + f.width && y >= f.y && y <= f.y + f.height
+        })
+        .min_by(|a, b| {
+            (a.frame.width * a.frame.height).total_cmp(&(b.frame.width * b.frame.height))
+        })
+}
+
+/// Acts on the recorded screen: says what the helper would have done.
+pub fn ui_act(fixture: &Path, udid: &str, action: &UiAction) -> Result<String, AppleError> {
+    let tree = ui_snapshot(fixture, udid)?;
+    let named = |target: &UiTarget| {
+        find(&tree, target)
+            .map(|e| format!("{} {:?}", e.role, e.label))
+            .ok_or_else(|| AppleError::Choice(format!("no element {target}")))
+    };
+    Ok(match action {
+        UiAction::Tap { target } => format!("tapped {}", named(target)?),
+        UiAction::Fill { target, .. } => format!("filled {}", named(target)?),
+        UiAction::Type { text } => format!("typed {} characters", text.chars().count()),
+        UiAction::Press { key } => format!("pressed {key}"),
+        UiAction::Scroll { direction, .. } => format!("scrolled {direction}"),
+    })
 }
 
 /// Plays `app.log`, then runs until cancelled, like an app that stays open.
@@ -205,5 +262,43 @@ mod tests {
         let outcome = xcode.build(request(tmp.path()), log, cancel).await;
         assert_eq!(outcome.status, JobStatus::Failed);
         assert!(outcome.error.unwrap().contains("no .xcworkspace"));
+    }
+
+    #[test]
+    fn replayed_actions_find_elements_as_the_helper_does() {
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/replay-run");
+        const UDID: &str = "9F1D2A33-0000-4000-8000-000000000171";
+        let tree = ui_snapshot(&fixture, UDID).unwrap();
+        assert_eq!(tree.elements.len(), 3);
+        let at = |target: UiTarget| find(&tree, &target).map(|e| e.reference.clone());
+        assert_eq!(at(UiTarget::by_ref("e2")).as_deref(), Some("e2"));
+        assert_eq!(at(UiTarget::by_text("tapped 0")).as_deref(), Some("e2"));
+        assert_eq!(at(UiTarget::by_text("Hello, rig!")).as_deref(), Some("e1"));
+        let id = UiTarget {
+            id: Some("name".into()),
+            ..UiTarget::default()
+        };
+        assert_eq!(at(id).as_deref(), Some("e3"));
+        // The middle of the screen, as a click on the preview sends it.
+        let click = UiTarget {
+            x: Some(0.5),
+            y: Some(467.0 / 852.0),
+            relative: true,
+            ..UiTarget::default()
+        };
+        assert_eq!(at(click).as_deref(), Some("e2"));
+        assert_eq!(at(UiTarget::by_text("Nope")), None);
+
+        let tap = UiAction::Tap {
+            target: UiTarget::by_text("Tapped 0 times"),
+        };
+        assert_eq!(
+            ui_act(&fixture, UDID, &tap).unwrap(),
+            "tapped button \"Tapped 0 times\""
+        );
+        let missing = UiAction::Tap {
+            target: UiTarget::by_text("Nope"),
+        };
+        assert!(ui_act(&fixture, UDID, &missing).is_err());
     }
 }

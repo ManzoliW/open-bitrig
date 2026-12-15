@@ -1555,6 +1555,347 @@ impl Method for SimctlDuo {
     type Result = DuoSimulators;
 }
 
+// ------------------------------------------------------------ app UI
+//
+// Reading and driving the running app's screen through its accessibility
+// elements, for agents and for clicks on the preview. iOS only: the app
+// must have been started by `run.start` (its helper answers these; see
+// docs/decisions/014-sim-input.md). The PC passes them on as
+// `simctl.snapshot` and `simctl.act`.
+
+/// The element an action is for: give one way of naming it. `ref` comes
+/// from the newest `sim.snapshot`; `text` matches an element's label or
+/// value (whole, then in part, ignoring case); `id` is its accessibility
+/// identifier; `x` and `y` are a point on the screen.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct UiTarget {
+    #[serde(rename = "ref", default, skip_serializing_if = "Option::is_none")]
+    #[ts(rename = "ref", optional)]
+    pub reference: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub id: Option<String>,
+    /// Points from the screen's top left, as in [`UiElement::frame`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub x: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub y: Option<f64>,
+    /// `x` and `y` are fractions of the screen's width and height (0 to 1),
+    /// as from a click on a screenshot.
+    #[serde(default, skip_serializing_if = "is_false")]
+    #[ts(as = "Option<bool>", optional)]
+    pub relative: bool,
+}
+
+fn is_false(b: &bool) -> bool {
+    !b
+}
+
+impl UiTarget {
+    pub fn by_ref(reference: impl Into<String>) -> Self {
+        Self {
+            reference: Some(reference.into()),
+            ..Self::default()
+        }
+    }
+
+    pub fn by_text(text: impl Into<String>) -> Self {
+        Self {
+            text: Some(text.into()),
+            ..Self::default()
+        }
+    }
+
+    /// Reads `e4` as a ref and anything else as text.
+    pub fn parse(said: &str) -> Self {
+        let is_ref = said.len() > 1
+            && said.starts_with('e')
+            && said[1..].bytes().all(|b| b.is_ascii_digit());
+        if is_ref {
+            Self::by_ref(said)
+        } else {
+            Self::by_text(said)
+        }
+    }
+
+    /// Whether it names an element at all.
+    pub fn is_set(&self) -> bool {
+        self.reference.is_some()
+            || self.text.is_some()
+            || self.id.is_some()
+            || (self.x.is_some() && self.y.is_some())
+    }
+}
+
+impl std::fmt::Display for UiTarget {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match (&self.reference, &self.id, &self.text, self.x, self.y) {
+            (Some(r), ..) => write!(f, "{r}"),
+            (_, Some(id), ..) => write!(f, "id {id:?}"),
+            (_, _, Some(text), ..) => write!(f, "{text:?}"),
+            (_, _, _, Some(x), Some(y)) if self.relative => {
+                write!(f, "{:.0}%, {:.0}%", x * 100.0, y * 100.0)
+            }
+            (_, _, _, Some(x), Some(y)) => write!(f, "{x:.0}, {y:.0}"),
+            _ => write!(f, "nothing"),
+        }
+    }
+}
+
+/// Something to do in the app.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum UiAction {
+    /// Its default action: a button's, a row's, a switch's; a text field
+    /// takes the keyboard focus.
+    Tap { target: UiTarget },
+    /// Replaces a text field's text, as typing over it would.
+    Fill { target: UiTarget, text: String },
+    /// Types into the field that has the keyboard focus.
+    Type { text: String },
+    /// `return`, `delete`, `tab`, `space`, or `escape` (hides the
+    /// keyboard), in the focused field.
+    Press { key: String },
+    /// Most of a page `up`, `down`, `left` or `right`, in the target's
+    /// scroll view, or the largest one on screen.
+    Scroll {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        target: Option<UiTarget>,
+        direction: String,
+    },
+}
+
+/// A rectangle in points, from the screen's top left.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct UiRect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+/// One accessibility element on the app's screen.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct UiElement {
+    /// `e1`, `e2`...: names it in actions until the next snapshot.
+    #[serde(rename = "ref")]
+    #[ts(rename = "ref")]
+    pub reference: String,
+    /// `button`, `text`, `textfield`, `switch`, `link`, `heading`,
+    /// `image`, `adjustable`, `tabbar`, `key`, `control` or `element`.
+    pub role: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub value: String,
+    /// The accessibility identifier, if the app set one.
+    #[serde(default)]
+    pub id: String,
+    pub frame: UiRect,
+    #[serde(default = "yes")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub selected: bool,
+    /// Has the keyboard focus.
+    #[serde(default)]
+    pub focused: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl UiElement {
+    /// Whether it shows `text` (case ignored), in its label or value.
+    pub fn shows(&self, text: &str) -> bool {
+        let text = text.to_lowercase();
+        self.label.to_lowercase().contains(&text) || self.value.to_lowercase().contains(&text)
+    }
+}
+
+/// The screen's size in points.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct UiScreen {
+    pub width: f64,
+    pub height: f64,
+    /// Pixels per point.
+    pub scale: f64,
+}
+
+/// The app's screen as accessibility elements, front-most window last.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct UiTree {
+    /// The app's bundle id.
+    pub app: String,
+    pub screen: UiScreen,
+    pub elements: Vec<UiElement>,
+}
+
+impl UiTree {
+    /// Whether some element shows `text`.
+    pub fn shows(&self, text: &str) -> bool {
+        self.elements.iter().any(|e| e.shows(text))
+    }
+}
+
+/// One line per element, for agents and the CLI:
+/// `button "Tapped 0 times" [ref=e3]`.
+impl std::fmt::Display for UiTree {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.elements.is_empty() {
+            return write!(
+                f,
+                "{}: no accessibility elements on screen",
+                if self.app.is_empty() {
+                    "the app"
+                } else {
+                    &self.app
+                }
+            );
+        }
+        for (i, e) in self.elements.iter().enumerate() {
+            if i > 0 {
+                writeln!(f)?;
+            }
+            write!(f, "{}", e.role)?;
+            if !e.label.is_empty() {
+                write!(f, " {:?}", e.label)?;
+            }
+            if !e.value.is_empty() && e.value != e.label {
+                write!(f, " value={:?}", e.value)?;
+            }
+            if !e.id.is_empty() {
+                write!(f, " id={:?}", e.id)?;
+            }
+            write!(f, " [ref={}]", e.reference)?;
+            if !e.enabled {
+                write!(f, " disabled")?;
+            }
+            if e.selected {
+                write!(f, " selected")?;
+            }
+            if e.focused {
+                write!(f, " focused")?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// `sim.snapshot` (local): the running app's accessibility elements.
+/// Default simulator: the newest run's, else the booted one.
+pub struct SimSnapshot;
+
+impl Method for SimSnapshot {
+    const NAME: &'static str = "sim.snapshot";
+    type Params = SimParams;
+    type Result = UiSnapshot;
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct UiSnapshot {
+    pub simulator: Simulator,
+    pub tree: UiTree,
+}
+
+/// `sim.act` (local): do something in the running app. Returns at once,
+/// saying what was done; the screen changes after.
+pub struct SimAct;
+
+impl Method for SimAct {
+    const NAME: &'static str = "sim.act";
+    type Params = SimActParams;
+    type Result = UiActed;
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SimActParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub node: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub simulator: Option<String>,
+    pub action: UiAction,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct UiActed {
+    pub simulator: Simulator,
+    /// Such as `tapped button "Save"`.
+    pub done: String,
+}
+
+/// `sim.wait` (local): wait until the running app shows `text` (or, with
+/// `gone`, no longer does); returns the screen then.
+pub struct SimWait;
+
+impl Method for SimWait {
+    const NAME: &'static str = "sim.wait";
+    type Params = SimWaitParams;
+    type Result = UiSnapshot;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SimWaitParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub node: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub simulator: Option<String>,
+    /// Text in an element's label or value, case ignored.
+    pub text: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    #[ts(as = "Option<bool>", optional)]
+    pub gone: bool,
+    /// Default 10 000; at most 120 000.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub timeout_ms: Option<u64>,
+}
+
+/// `simctl.snapshot` (PC to node): the app's elements on simulator `udid`.
+pub struct SimctlSnapshot;
+
+impl Method for SimctlSnapshot {
+    const NAME: &'static str = "simctl.snapshot";
+    type Params = UdidParams;
+    type Result = UiTree;
+}
+
+/// `simctl.act` (PC to node): what was done.
+pub struct SimctlAct;
+
+impl Method for SimctlAct {
+    const NAME: &'static str = "simctl.act";
+    type Params = SimctlActParams;
+    type Result = String;
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SimctlActParams {
+    pub udid: String,
+    pub action: UiAction,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1613,6 +1954,78 @@ mod tests {
                 .as_object()
                 .unwrap()
                 .contains_key("displays")
+        );
+    }
+
+    #[test]
+    fn ui_actions_on_the_wire() {
+        let tap = UiAction::Tap {
+            target: UiTarget::parse("e4"),
+        };
+        assert_eq!(
+            serde_json::to_value(&tap).unwrap(),
+            json!({"action": "tap", "target": {"ref": "e4"}})
+        );
+        let fill: UiAction = serde_json::from_value(
+            json!({"action": "fill", "target": {"text": "Name"}, "text": "Ada"}),
+        )
+        .unwrap();
+        assert_eq!(
+            fill,
+            UiAction::Fill {
+                target: UiTarget::by_text("Name"),
+                text: "Ada".into()
+            }
+        );
+        let click: UiTarget =
+            serde_json::from_value(json!({"x": 0.5, "y": 0.25, "relative": true})).unwrap();
+        assert!(click.is_set());
+        assert_eq!(click.to_string(), "50%, 25%");
+        let scroll: UiAction =
+            serde_json::from_value(json!({"action": "scroll", "direction": "down"})).unwrap();
+        assert_eq!(
+            scroll,
+            UiAction::Scroll {
+                target: None,
+                direction: "down".into()
+            }
+        );
+        // Anything but e<digits> is text.
+        assert_eq!(UiTarget::parse("e"), UiTarget::by_text("e"));
+        assert_eq!(UiTarget::parse("edit"), UiTarget::by_text("edit"));
+        assert!(!UiTarget::default().is_set());
+    }
+
+    #[test]
+    fn ui_trees_read_as_lines() {
+        let tree: UiTree = serde_json::from_value(json!({
+            "app": "dev.rig.HelloRig",
+            "screen": {"width": 390.0, "height": 844.0, "scale": 3.0},
+            "elements": [
+                {"ref": "e1", "role": "text", "label": "Hello, rig!", "value": "", "id": "",
+                 "frame": {"x": 100.0, "y": 300.0, "width": 190.0, "height": 40.0}},
+                {"ref": "e2", "role": "textfield", "label": "Your name", "value": "Ada",
+                 "id": "name", "frame": {"x": 20.0, "y": 400.0, "width": 350.0, "height": 34.0},
+                 "focused": true},
+                {"ref": "e3", "role": "button", "label": "Send", "value": "", "id": "",
+                 "frame": {"x": 20.0, "y": 450.0, "width": 80.0, "height": 44.0},
+                 "enabled": false}
+            ]
+        }))
+        .unwrap();
+        assert_eq!(
+            tree.to_string(),
+            "text \"Hello, rig!\" [ref=e1]\n\
+             textfield \"Your name\" value=\"Ada\" id=\"name\" [ref=e2] focused\n\
+             button \"Send\" [ref=e3] disabled"
+        );
+        assert!(tree.shows("hello, RIG"));
+        assert!(tree.shows("ada"));
+        assert!(!tree.shows("Bob"));
+        assert!(
+            UiTree::default()
+                .to_string()
+                .contains("no accessibility elements")
         );
     }
 

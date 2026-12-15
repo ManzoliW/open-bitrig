@@ -58,8 +58,9 @@ Testing the release candidate: see [docs/TESTERS.md](docs/TESTERS.md) (install, 
 ## Coding agents (MCP)
 
 `rig mcp` gives an agent the tools `build`, `run`, `screenshot`, `logs`,
-`simulators` and `stop`. Register it in the project's folder; paths in
-arguments and errors are relative to it.
+`simulators` and `stop`, and for the running iOS app `snapshot`, `tap`,
+`fill`, `type`, `scroll` and `wait`. Register it in the project's folder;
+paths in arguments and errors are relative to it.
 
 ```sh
 claude mcp add rig -- rig mcp                  # Claude Code
@@ -69,7 +70,8 @@ codex mcp add rig -- rig mcp                   # Codex
 Other MCP clients: the command is `rig mcp` on stdio. A typical loop: the
 agent edits Swift code, calls `build`, gets errors such as
 `HelloRig/ContentView.swift:8:13: error: Cannot find 'Txt' in scope`, fixes
-them, then calls `run` and `screenshot` to look at the result. `rigd` must
+them, then calls `run` and `screenshot` to look at the result, and
+`snapshot` and `tap` to try it (see "Driving the app" below). `rigd` must
 be running and a Mac paired; the tools say so when not. For foldable
 layouts, `run` takes `device: "iphone-duo"` and `screenshot` takes
 `display: "cover"` or `"inner"` (see below).
@@ -229,6 +231,36 @@ For Android, `examples/HelloRigAndroid` is the matching sample app (see its READ
 In the app, **Run** (Ctrl+R) does the same, and the preview pane shows the
 simulator's screen live (a few frames a second, when it changes).
 
+### Driving the app
+
+rig reads the running iOS app's screen as accessibility elements and acts
+on them, from the CLI, from agents (MCP) and from the preview:
+
+```sh
+rig snapshot                            # one line per element, with refs
+#   text "Hello, rig!" [ref=e1]
+#   button "Tapped 0 times" [ref=e3]
+#   textfield "Your name" id="name" [ref=e4]
+rig tap e3                              # by ref, or by the text it shows:
+rig tap "Tapped 0 times"
+rig fill --id name --text Ada           # replace a field's text
+rig press return                        # return, delete, tab, space, escape
+rig type "more text"                    # into the focused field
+rig scroll down                         # in the largest scroll view (or --in e7)
+rig wait "Hello, Ada!" --timeout 10     # until it shows (or --gone)
+```
+
+In the app's preview, a click taps where it lands, typing goes to the
+focused field and the wheel scrolls. It works on any Mac, including an old
+Intel one, and also where the simulator draws its screen black. rig loads
+a small helper into the Debug app it runs, which does all this through
+UIKit's accessibility calls (switching accessibility on, as UI tests do);
+your code doesn't change. Limits: only
+the app's own windows (no system alerts or keyboard), default actions
+rather than touches (no long press or drag), and iOS only for now. Off with
+`ui_control = false` under `[node]` on the Mac. See
+[docs/decisions/014-sim-input.md](docs/decisions/014-sim-input.md).
+
 ### iPhone Duo layouts, on any Mac
 
 Apple's foldable iPhone Duo can only be simulated with Xcode 27.1 on Apple
@@ -346,6 +378,7 @@ bind = "0.0.0.0"     # the node listener, for paired machines (TLS)
 port = 7421
 discovery = true     # mDNS: advertise this node, find others
 cpu_preview = false  # Mac node: draw the app on the CPU for the preview (old GPUs)
+ui_control = true    # Mac node: let rig read and drive the running app (rig tap, MCP tap)
 
 [log]
 level = "info"       # RUST_LOG overrides this

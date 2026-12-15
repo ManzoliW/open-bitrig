@@ -1619,6 +1619,7 @@ dependencies = [
 name = "rig-apple"
 version = "0.1.0-rc.5"
 dependencies = [
+ "getrandom 0.4.4",
  "rig-proto",
  "serde",
  "serde_json",

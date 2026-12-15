@@ -18,8 +18,9 @@ use rig_proto::frame::{FrameKind, decode_frame};
 use rig_proto::methods::{
     JobDone, JobDoneParams, JobGet, JobIdParams, JobLog, JobLogParams, JobStatus, NodeAdd,
     NodeAddParams, NodeLink, NodeList, NodeParams, NotificationMethod, PairStart, RunStart,
-    RunStartParams, RunStop, SimBoot, SimList, SimParams, SimScreenshot, SimStreamStart,
-    SimStreamStop, StreamParams,
+    RunStartParams, RunStop, SimAct, SimActParams, SimBoot, SimList, SimParams, SimScreenshot,
+    SimSnapshot, SimStreamStart, SimStreamStop, SimWait, SimWaitParams, StreamParams, UiAction,
+    UiTarget,
 };
 use rig_proto::rpc::Notification;
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -35,6 +36,7 @@ async fn paired() -> (Server, Server, Client) {
         port: 0,
         discovery: false,
         cpu_preview: false,
+        ui_control: true,
     };
     let xcode = Some(Xcode::replay(fixture(), Duration::from_millis(20)));
     let mac_server = start_with(move |s| {
@@ -212,6 +214,72 @@ async fn run_streams_app_output_until_stopped() {
     .unwrap();
     let (_, done) = listen(&mut notes, &job.id, |_, done| done.is_some()).await;
     assert_eq!(done.unwrap().status, JobStatus::Cancelled);
+}
+
+#[tokio::test]
+async fn reads_and_drives_the_running_apps_screen() {
+    let (_mac, _pc_server, pc) = paired().await;
+    let repo = app_repo();
+    let mut notes = pc.take_notifications().unwrap();
+    let job = pc.call::<RunStart>(run_params(repo.path())).await.unwrap();
+    listen(&mut notes, &job.id, |log, _| log.contains("App started")).await;
+
+    // No simulator named: the run's.
+    let shot = pc.call::<SimSnapshot>(SimParams::default()).await.unwrap();
+    assert_eq!(shot.simulator.name, "iPhone 17 Pro");
+    let text = shot.tree.to_string();
+    assert!(
+        text.contains("button \"Tapped 0 times\" [ref=e2]"),
+        "{text}"
+    );
+
+    let acted = pc
+        .call::<SimAct>(SimActParams {
+            node: None,
+            simulator: None,
+            action: UiAction::Tap {
+                target: UiTarget::by_text("tapped 0"),
+            },
+        })
+        .await
+        .unwrap();
+    assert_eq!(acted.done, "tapped button \"Tapped 0 times\"");
+
+    let wait = |text: &str, gone: bool| SimWaitParams {
+        node: None,
+        simulator: None,
+        text: text.to_owned(),
+        gone,
+        timeout_ms: Some(600),
+    };
+    let seen = pc.call::<SimWait>(wait("hello, rig", false)).await.unwrap();
+    assert!(seen.tree.shows("Hello, rig!"));
+    pc.call::<SimWait>(wait("Goodbye", true)).await.unwrap();
+    let never = pc
+        .call::<SimWait>(wait("Goodbye", false))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        never.contains("\"Goodbye\" did not appear in 0.6 s"),
+        "{never}"
+    );
+    assert!(never.contains("text \"Hello, rig!\" [ref=e1]"), "{never}");
+
+    let missing = pc
+        .call::<SimAct>(SimActParams {
+            node: None,
+            simulator: None,
+            action: UiAction::Tap {
+                target: UiTarget::by_text("Nope"),
+            },
+        })
+        .await
+        .unwrap_err();
+    assert!(
+        missing.to_string().contains("no element \"Nope\""),
+        "{missing}"
+    );
 }
 
 #[tokio::test]

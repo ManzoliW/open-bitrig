@@ -208,6 +208,17 @@
     0 0 0 1px var(--line),
     var(--shadow);
 }
+/* A live iOS screen takes clicks (taps) and keys (typing). */
+.pv-interactive {
+  cursor: pointer;
+}
+.pv-interactive:focus {
+  outline: none;
+}
+.pv-interactive:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
 .pv-screen img {
   display: block;
   width: 100%;

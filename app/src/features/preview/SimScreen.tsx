@@ -13,6 +13,7 @@ import {
   type Platform,
   type Zoom,
 } from "./geometry";
+import type { SimInput } from "./input";
 
 type Props = {
   /** blob: URL of the newest frame, or null. */
@@ -34,6 +35,8 @@ type Props = {
   onScale?: (scale: number) => void;
   /** The <img> showing the frame, for copying it. */
   imgRef?: Ref<HTMLImageElement>;
+  /** Clicks, keys and the wheel on the screen act in the app. */
+  input?: SimInput | null;
 };
 
 /** Room kept around the device inside the stage, in CSS pixels. */
@@ -51,6 +54,7 @@ export function SimScreen({
   badge,
   onScale,
   imgRef,
+  input,
 }: Props) {
   const stage = useRef<HTMLDivElement>(null);
   const [box, setBox] = useState({ width: 0, height: 0 });
@@ -115,7 +119,19 @@ export function SimScreen({
           ["--pv-unit" as string]: `${Math.min(screen.width, screen.height) * scale}px`,
         }}
       >
-        <div className="pv-screen" style={{ borderRadius: device.screenRadius * scale }}>
+        <div
+          className={input && src ? "pv-screen pv-interactive" : "pv-screen"}
+          style={{ borderRadius: device.screenRadius * scale }}
+          {...(input && src
+            ? {
+                ...input,
+                tabIndex: 0,
+                role: "application",
+                "aria-label": `${name}: click to tap, type to enter text`,
+                title: "Click to tap · type into the focused field · scroll with the wheel",
+              }
+            : {})}
+        >
           {src ? (
             <img ref={imgRef} src={src} alt={`${name} screen`} onLoad={onLoad} draggable={false} />
           ) : (

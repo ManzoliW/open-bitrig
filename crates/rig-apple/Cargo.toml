@@ -11,6 +11,7 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+getrandom.workspace = true
 rig-proto.workspace = true
 serde.workspace = true
 serde_json.workspace = true

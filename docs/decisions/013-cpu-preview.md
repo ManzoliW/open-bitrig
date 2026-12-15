@@ -21,15 +21,17 @@ have" tool should serve, could build and run but not preview.
 The node setting `node.cpu_preview = true` (off by default):
 
 1. **A helper, built on the node.** `crates/rig-apple/src/cpu_preview.m`
-   is about 100 lines of Objective-C, embedded in rigd. It is built on
+   (since 014, `helper.m`, which also serves UI control) is about 100
+   lines of Objective-C, embedded in rigd. It is built on
    first use with the user's own Xcode (`xcrun --sdk iphonesimulator clang
    -dynamiclib`, x86_64 + arm64) into
    `$TMPDIR/rig-cpu-preview/<hash of the source>/rigcpu.dylib`. rig ships
    no Apple binaries, and a changed source is built again.
 2. **Loaded into the app.** `simctl launch` passes
    `SIMCTL_CHILD_DYLD_INSERT_LIBRARIES` (the helper) and
-   `SIMCTL_CHILD_RIG_FRAMES_DIR` (`$TMPDIR/rig-frames/<udid>`) to the app.
-   Without `RIG_FRAMES_DIR` the helper does nothing. If it fails to build,
+   `SIMCTL_CHILD_RIG_FRAMES_DIR` (`$TMPDIR/rig-frames/<udid>`) to the app
+   (since 014: `RIG_DIR`, with `RIG_FRAMES=1`). Without `RIG_FRAMES_DIR`
+   the helper does nothing. If it fails to build,
    the run goes on without it and logs why.
 3. **The app draws itself.** After launch, a timer on the main run loop (5
    a second, in common modes so scrolling doesn't stop it) does the

@@ -32,6 +32,7 @@ async fn mac(xcode: Option<Xcode>) -> Server {
         port: 0,
         discovery: false,
         cpu_preview: false,
+        ui_control: true,
     };
     start_with(move |s| {
         s.with_name("mac")
