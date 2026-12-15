@@ -5,8 +5,7 @@ mod common;
 use common::{git, start};
 use rig_core::client::{Client, ClientError};
 use rig_proto::methods::{
-    AgentSpawn, AgentSpawnParams, CodexWorktreeCreate, CodexWorktreeParams, ProjectOpen,
-    ProjectPathParams,
+    CodexWorktreeCreate, CodexWorktreeParams, ProjectOpen, ProjectPathParams,
 };
 use rig_proto::rpc::code;
 use std::path::Path;
@@ -27,6 +26,9 @@ async fn chat_worktree_rpc_uses_selected_checkout_and_rejects_other_repositories
     std::fs::create_dir(&no_hooks).unwrap();
     git(&repo, &["init", "-q"]);
     git(&repo, &["config", "commit.gpgsign", "false"]);
+    // Git for Windows checks files out with CRLF by default; the test
+    // compares file contents byte for byte.
+    git(&repo, &["config", "core.autocrlf", "false"]);
     git(
         &repo,
         &["config", "core.hooksPath", no_hooks.to_str().unwrap()],
@@ -62,8 +64,8 @@ async fn chat_worktree_rpc_uses_selected_checkout_and_rejects_other_repositories
         })
         .await
         .unwrap();
-    let main_path = std::fs::canonicalize(&repo).unwrap();
-    let linked_path = std::fs::canonicalize(&linked).unwrap();
+    let main_path = dunce::canonicalize(&repo).unwrap();
+    let linked_path = dunce::canonicalize(&linked).unwrap();
     assert_eq!(project.path, string(&main_path));
     assert_eq!(project.selected_checkout.as_deref(), linked_path.to_str());
 
@@ -71,6 +73,8 @@ async fn chat_worktree_rpc_uses_selected_checkout_and_rejects_other_repositories
     // A shell fixture proves the real spawn route without running a provider.
     #[cfg(unix)]
     {
+        use rig_proto::methods::{AgentSpawn, AgentSpawnParams};
+
         // Another tab may change the project's current checkout. This tab's
         // explicitly captured checkout must still determine its base.
         client

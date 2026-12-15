@@ -617,12 +617,11 @@ async fn dispatch(state: &Arc<ServerState>, conn: &mut Connection, request: Requ
         },
         CodexWorktreeCreate::NAME => match parse_params::<CodexWorktreeParams>(&request) {
             Ok(p) => {
-                let repo = std::fs::canonicalize(&p.repo);
+                let repo = dunce::canonicalize(&p.repo);
                 let projects = state.projects.lock().await.list();
                 let project = repo.as_ref().ok().and_then(|path| {
                     projects.iter().find(|project| {
-                        std::fs::canonicalize(&project.path)
-                            .is_ok_and(|candidate| candidate == *path)
+                        dunce::canonicalize(&project.path).is_ok_and(|candidate| candidate == *path)
                     })
                 });
                 if project.is_none() {
@@ -648,10 +647,10 @@ async fn dispatch(state: &Arc<ServerState>, conn: &mut Connection, request: Requ
         },
         CodexThreadStart::NAME => match parse_params::<CodexThreadParams>(&request) {
             Ok(p) => {
-                let cwd = std::fs::canonicalize(&p.cwd);
+                let cwd = dunce::canonicalize(&p.cwd);
                 let allowed = cwd.as_ref().is_ok_and(|path| {
                     conn.codex_worktrees.iter().any(|tree| {
-                        std::fs::canonicalize(tree).is_ok_and(|candidate| candidate == *path)
+                        dunce::canonicalize(tree).is_ok_and(|candidate| candidate == *path)
                     })
                 });
                 if !allowed {
@@ -723,7 +722,7 @@ async fn dispatch(state: &Arc<ServerState>, conn: &mut Connection, request: Requ
                 let selected = if params.base.is_none() && params.checkout.is_some() {
                     params.checkout.clone()
                 } else if params.base.is_none() {
-                    let repo = std::fs::canonicalize(&params.repo).ok();
+                    let repo = dunce::canonicalize(&params.repo).ok();
                     state
                         .projects
                         .lock()
@@ -731,7 +730,7 @@ async fn dispatch(state: &Arc<ServerState>, conn: &mut Connection, request: Requ
                         .list()
                         .into_iter()
                         .find_map(|p| {
-                            (std::fs::canonicalize(&p.path).ok() == repo && repo.is_some())
+                            (dunce::canonicalize(&p.path).ok() == repo && repo.is_some())
                                 .then_some(p.selected_checkout)
                                 .flatten()
                         })
@@ -750,9 +749,9 @@ async fn dispatch(state: &Arc<ServerState>, conn: &mut Connection, request: Requ
                             GIT_READ_TIMEOUT,
                         )
                         .await?;
-                        let common = std::fs::canonicalize(common)
+                        let common = dunce::canonicalize(common)
                             .map_err(|_| RpcError::invalid_params("Invalid checkout repository"))?;
-                        let repo = std::fs::canonicalize(&params.repo)
+                        let repo = dunce::canonicalize(&params.repo)
                             .map_err(|_| RpcError::invalid_params("Invalid project repository"))?;
                         if common != repo {
                             return Err(RpcError::invalid_params(
@@ -1190,7 +1189,7 @@ async fn checkout_root(path: &Path) -> Result<PathBuf, RpcError> {
     }
     let root =
         String::from_utf8(output.stdout).map_err(|_| RpcError::failed("Invalid checkout path"))?;
-    std::fs::canonicalize(root.trim_end_matches(['\n', '\r']))
+    dunce::canonicalize(root.trim_end_matches(['\n', '\r']))
         .map_err(|_| RpcError::failed("Cannot open checkout"))
 }
 
@@ -1212,9 +1211,9 @@ async fn create_chat_worktree(
     )
     .await?;
     let common =
-        std::fs::canonicalize(common).map_err(|_| RpcError::invalid_params("Invalid checkout"))?;
+        dunce::canonicalize(common).map_err(|_| RpcError::invalid_params("Invalid checkout"))?;
     let repo =
-        std::fs::canonicalize(repo).map_err(|_| RpcError::invalid_params("Invalid project"))?;
+        dunce::canonicalize(repo).map_err(|_| RpcError::invalid_params("Invalid project"))?;
     if common != repo {
         return Err(RpcError::invalid_params(
             "Checkout does not belong to this project",
@@ -1264,7 +1263,7 @@ async fn open_project(state: &ServerState, path: &str) -> Result<Project, RpcErr
         GIT_READ_TIMEOUT,
     )
     .await?;
-    let root = std::fs::canonicalize(root).map_err(|_| RpcError::failed("Cannot open project"))?;
+    let root = dunce::canonicalize(root).map_err(|_| RpcError::failed("Cannot open project"))?;
     let mut projects = state.projects.lock().await;
     let (project, changed) = projects.add_with_checkout(&root, &checkout);
     if changed {
@@ -1492,6 +1491,9 @@ mod tests {
         let repo = temp.path().join("repo");
         std::fs::create_dir(&repo).unwrap();
         git(&repo, &["init", "-q"]);
+        // Git for Windows checks files out with CRLF by default; the test
+        // compares file contents byte for byte.
+        git(&repo, &["config", "core.autocrlf", "false"]);
         let no_hooks = temp.path().join("no-hooks");
         std::fs::create_dir(&no_hooks).unwrap();
         git(
@@ -1518,8 +1520,8 @@ mod tests {
         git(&linked, &["commit", "-qm", "linked"]);
         let linked_head = git(&linked, &["rev-parse", "HEAD"]);
         assert_ne!(main_head, linked_head);
-        let repo_canonical = std::fs::canonicalize(&repo).unwrap();
-        let linked_canonical = std::fs::canonicalize(&linked).unwrap();
+        let repo_canonical = dunce::canonicalize(&repo).unwrap();
+        let linked_canonical = dunce::canonicalize(&linked).unwrap();
         let state_home = temp.path().join("rig-home");
         let state =
             super::ServerState::new(rig_core::auth::TokenStore::default(), state_home.clone())
