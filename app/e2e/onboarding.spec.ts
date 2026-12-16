@@ -56,19 +56,22 @@ test("a first run starts on Home and reaches a project, a chat and pairing", asy
   await page.keyboard.press("Escape");
   await expect(details).toBeHidden();
 
-  // With no Mac paired, it offers to pair one; the dialog checks the code
-  // before it lets you pair.
-  await page.locator(".statusbar").getByText("Pair a Mac…").click();
-  const dialog = page.getByRole("dialog", { name: "Pair a Mac" });
-  await expect(dialog).toBeVisible();
-  await dialog.getByLabel("Pairing code").fill("rig node add mac-rig.local abcd-efgh-ugzm-hvhf");
-  await expect(dialog.getByLabel("Mac address")).toHaveValue("mac-rig.local");
-  await expect(dialog.getByLabel("Pairing code")).toHaveValue("ABCD-EFGH-UGZM-HVHF");
-  await expect(dialog.getByRole("button", { name: "Pair", exact: true })).toBeEnabled();
-  await dialog.getByLabel("Pairing code").fill("ABCD");
-  await expect(dialog.getByRole("button", { name: "Pair", exact: true })).toBeDisabled();
-  await page.keyboard.press("Escape");
-  await expect(dialog).toBeHidden();
+  // On a PC with no Mac paired, it offers to pair one; the dialog checks
+  // the code before it lets you pair. (A Mac builds for itself.)
+  const info = await page.evaluate(() => navigator.platform);
+  if (!/^Mac/.test(info)) {
+    await page.locator(".statusbar").getByText("Pair a Mac…").click();
+    const dialog = page.getByRole("dialog", { name: "Pair a Mac" });
+    await expect(dialog).toBeVisible();
+    await dialog.getByLabel("Pairing code").fill("rig node add mac-rig.local abcd-efgh-ugzm-hvhf");
+    await expect(dialog.getByLabel("Mac address")).toHaveValue("mac-rig.local");
+    await expect(dialog.getByLabel("Pairing code")).toHaveValue("ABCD-EFGH-UGZM-HVHF");
+    await expect(dialog.getByRole("button", { name: "Pair", exact: true })).toBeEnabled();
+    await dialog.getByLabel("Pairing code").fill("ABCD");
+    await expect(dialog.getByRole("button", { name: "Pair", exact: true })).toBeDisabled();
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeHidden();
+  }
 
   // New chat goes back to Home; removing the project empties the list.
   await page.getByRole("button", { name: "New chat", exact: true }).click();
