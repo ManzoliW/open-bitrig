@@ -5,7 +5,7 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page, connected, workspace } from "./panels";
 import { startRigd, testRepo, type Rigd } from "./rigd";
 
 let rigd: Rigd;
@@ -37,7 +37,7 @@ function secondRepo(home: string): string {
 /** Opens the UI with both projects listed (each test can run alone). */
 async function open(page: Page) {
   await page.goto(`${rigd.base}/#token=${rigd.token}`);
-  await expect(page.getByText("this machine", { exact: true })).toBeVisible();
+  await connected(page);
   for (const [path, name] of [
     [demo, "demo"],
     [other, "other"],
@@ -57,6 +57,7 @@ const mod = process.platform === "darwin" ? "Meta" : "Control";
 
 test("the toolbar picks, remembers and starts", async ({ page }) => {
   await open(page);
+  await workspace(page, "demo");
   const project = page.getByRole("combobox", { name: "Project" });
   await expect(project).toBeEnabled();
   await expect(project.locator("option")).toHaveText(["demo", "other"]);
@@ -72,6 +73,8 @@ test("the toolbar picks, remembers and starts", async ({ page }) => {
 
   await project.selectOption({ label: "other" });
   await page.reload();
+  await connected(page);
+  await workspace(page, "other");
   await expect(project).toHaveValue(other);
   await expect(page.getByLabel("Folder")).toHaveValue("ios/App");
   await expect(page.getByRole("combobox", { name: "Configuration" })).toHaveValue("Release");
@@ -94,6 +97,7 @@ test("the toolbar picks, remembers and starts", async ({ page }) => {
 
 test("the command palette", async ({ page }) => {
   await open(page);
+  await workspace(page, "demo");
 
   // Opens with Ctrl+K, closes with Esc and gives focus back.
   const opener = page.getByRole("button", { name: "Open palette" });
@@ -143,6 +147,8 @@ test("the command palette", async ({ page }) => {
   expect(after).not.toBe(before);
   await page.reload();
   await expect(html).toHaveAttribute("data-theme", after!);
+  await connected(page);
+  await workspace(page, "demo");
   // The theme is applied before the workspace (and its shortcuts) loads.
   await expect(opener).toBeVisible();
 

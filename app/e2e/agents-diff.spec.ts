@@ -1,7 +1,7 @@
 // Reviewing an agent's changes: a shell agent edits and creates files in
 // its worktree, and the Changes view shows them with their diff.
 
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page } from "./panels";
 import { startRigd, testRepo, type Rigd } from "./rigd";
 
 let rigd: Rigd;

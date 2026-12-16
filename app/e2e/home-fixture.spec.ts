@@ -17,7 +17,9 @@ test.afterAll(async () => { await server?.close(); });
 
 test("panels start closed and remember the user's choices", async ({ page }) => {
   await page.goto(`${base}/e2e/fixtures/visual.html`);
-  await expect(page.getByRole("heading", { name: "What app do you want to build?" })).toBeVisible();
+  // The first page from a fresh Vite server compiles on request: slow on a
+  // busy machine.
+  await expect(page.getByRole("heading", { name: "What app do you want to build?" })).toBeVisible({ timeout: 30_000 });
   await expect(page.getByRole("button", { name: "Show sidebar" })).toHaveAttribute("aria-pressed", "false");
   await page.getByRole("button", { name: "Continue" }).click();
   await expect(page.getByRole("button", { name: "Show preview" })).toHaveAttribute("aria-pressed", "false");

@@ -1,7 +1,7 @@
 // M3 "Done" check, browser half: open a project, start an agent, type into
 // its terminal, reload and reattach, stop it.
 
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page, connected } from "./panels";
 import { startRigd, testRepo, type Rigd } from "./rigd";
 
 let rigd: Rigd;
@@ -32,7 +32,7 @@ test("agents are usable from a browser", async ({ page }) => {
 
   // `rig ui` puts the token in the fragment; the page keeps it and hides it.
   await page.goto(`${rigd.base}/#token=${rigd.token}`);
-  await expect(page.getByText("this machine", { exact: true })).toBeVisible();
+  await connected(page);
   expect(page.url()).not.toContain(rigd.token);
 
   await page.getByPlaceholder("Add project").fill(repo);

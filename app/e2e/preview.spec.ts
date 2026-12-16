@@ -5,7 +5,7 @@
 //
 // PREVIEW_SHOTS=<folder> also saves screenshots of each state in both themes.
 
-import { expect, test, type Page, type WebSocketRoute } from "@playwright/test";
+import { expect, test, type Page, type WebSocketRoute, connected } from "./panels";
 import { join } from "node:path";
 import { crc32, deflateSync } from "node:zlib";
 import type { JobInfo } from "../src/proto/JobInfo";
@@ -114,7 +114,9 @@ async function open(page: Page, jobs: JobInfo[], png?: Buffer): Promise<Fake> {
   // exists goes straight to rigd, and `ready` never comes (it hung slow
   // macOS runners for the whole test timeout).
   await page.routeWebSocket(/\/rpc$/, (socket) => {
-    fake.socket = socket;
+    // The workspace's own socket carries frames and notifications. Home
+    // opens others (for the model list) that must not take its place.
+    fake.socket ??= socket;
     const server = socket.connectToServer();
     const reply = (id: number, result: unknown) =>
       socket.send(JSON.stringify({ jsonrpc: "2.0", id, result }));
@@ -123,8 +125,10 @@ async function open(page: Page, jobs: JobInfo[], png?: Buffer): Promise<Fake> {
       const sim = (udid: string) => jobs.find((j) => j.simulator?.udid === udid)?.simulator;
       switch (call?.method) {
         case "job.list":
+          fake.socket = socket;
           return reply(call.id, jobs);
         case "sim.stream.start":
+          fake.socket = socket;
           fake.started.push(call.params.simulator);
           return reply(call.id, { stream: STREAM, simulator: sim(call.params.simulator) });
         case "sim.stream.stop":
@@ -147,7 +151,7 @@ async function open(page: Page, jobs: JobInfo[], png?: Buffer): Promise<Fake> {
   });
   await page.goto(`${rigd.base}/#token=${rigd.token}`);
   await ready;
-  await expect(page.getByText("this machine", { exact: true })).toBeVisible();
+  await connected(page);
   return fake;
 }
 

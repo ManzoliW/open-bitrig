@@ -5,7 +5,7 @@
 // With SHOTS=<folder>, also saves a screenshot.
 
 import { join } from "node:path";
-import { expect, test, type Page, type WebSocketRoute } from "@playwright/test";
+import { expect, test, type Page, type WebSocketRoute, workspace } from "./panels";
 import { startRigd, testRepo, type Rigd } from "./rigd";
 
 let rigd: Rigd;
@@ -97,12 +97,16 @@ test("errors go from a failed build to the agent whose worktree was built", asyn
   expect(fake.worktrees.length).toBeGreaterThan(0);
   const worktree = fake.worktrees[0];
 
-  // The agent's tab is shown, so Source is its worktree and Build uses it.
+  // The agent's tab is shown, so Source (in Build settings) is its worktree
+  // and Build uses it.
+  await workspace(page, "demo");
+  const settings = toolbar.locator("details.tb-configuration summary");
   const source = toolbar.getByRole("combobox", { name: "Source" });
   await expect(source.locator("option:checked")).toHaveText(new RegExp(`^${shell.cmd} · rig/${shell.cmd}-`));
   await toolbar.getByRole("button", { name: "Build", exact: true }).click();
   await expect.poll(() => fake.builds.length).toBe(1);
   expect(fake.builds[0].path).toBe(worktree);
+  await settings.click(); // closed again: it covers part of the page
 
   // The build failed: its tab offers to send the issue to the agent.
   const view = page.locator(".build-view:visible");
@@ -122,6 +126,7 @@ test("errors go from a failed build to the agent whose worktree was built", asyn
   if (process.env.SHOTS) await page.screenshot({ path: join(process.env.SHOTS, "fix-loop.png") });
 
   // Picking the main checkout builds the project's own folder.
+  await settings.click();
   await source.selectOption({ label: "Main checkout" });
   await toolbar.getByRole("button", { name: "Build", exact: true }).click();
   await expect.poll(() => fake.builds.length).toBe(2);
