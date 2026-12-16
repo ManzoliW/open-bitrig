@@ -87,6 +87,7 @@ test("errors go from a failed build to the agent whose worktree was built", asyn
   const toolbar = page.locator("header.toolbar");
   await expect(toolbar.getByRole("combobox", { name: "Source" })).toHaveCount(0);
 
+  await page.locator(".sb-row", { has: page.locator(".project-name", { hasText: "demo" }) }).hover();
   await page.getByRole("button", { name: "+ Agent" }).click();
   const dialog = page.getByRole("dialog", { name: "New agent" });
   await dialog.getByLabel("Command").fill(shell.cmd);

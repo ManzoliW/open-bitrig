@@ -234,7 +234,7 @@
 }
 
 /* A quiet window toolbar, with a generous empty drag area. */
-.toolbar { gap: 10px; border-bottom-color: transparent; }
+.toolbar { gap: 10px; border-bottom-color: var(--line); }
 .macos-window .toolbar { background: var(--bg); }
 .toolbar .panel-toggle, .toolbar .tb-new {
   width: 36px;
@@ -245,13 +245,42 @@
   background: color-mix(in srgb, var(--panel-2) 60%, transparent);
   border: 1px solid color-mix(in srgb, var(--line) 80%, transparent);
   border-radius: 50%;
-  box-shadow: inset 0 1px 1px rgba(255,255,255,.55);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.08);
 }
 .toolbar .panel-toggle[aria-pressed="true"] { color: var(--text); background: var(--panel-2); }
-.toolbar-title { font-size: 14px; font-weight: 600; color: var(--text); padding-left: 2px; }
-.toolbar .spacer { align-self: stretch; min-width: 40px; }
+.toolbar-title { font-size: 14px; font-weight: 600; color: var(--text); padding-left: 12px; }
+.toolbar .spacer { align-self: stretch; min-width: 0; }
+.toolbar .preview-toggle { flex: none; }
 @media (max-width: 850px) { .toolbar-title { display: block; } }
 .toolbar.sidebar-open .window-controls-space { width: max(76px, calc(var(--sidebar-width) - 62px)); }
 .macos-window .toolbar.sidebar-open {
   background: linear-gradient(to right, var(--sidebar-bg) 0, var(--sidebar-bg) var(--sidebar-width), var(--bg) var(--sidebar-width));
+}
+.toolbar.sidebar-open::before {
+  content: "";
+  position: absolute;
+  left: var(--sidebar-width);
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--line);
+  pointer-events: none;
+}
+:root:not(.macos-window) .toolbar.sidebar-open .sidebar-toggle {
+  margin-right: max(0px, calc(var(--sidebar-width) - 75px));
+}
+:root:not(.macos-window) .toolbar.sidebar-open:has(.tb-new) .sidebar-toggle {
+  margin-right: max(0px, calc(var(--sidebar-width) - 121px));
+}
+@media (max-width: 850px) {
+  .toolbar .window-controls-space { flex: 0 1 auto; min-width: 76px; }
+  .toolbar .tb-status { display: none; }
+}
+.toolbar .tb-palette, .toolbar .tb-icon, .toolbar .tb-configuration summary {
+  border-radius: 999px;
+}
+.toolbar .tb-palette, .toolbar .tb-icon:not(.panel-toggle) {
+  min-height: 32px;
+  border-color: transparent;
+  background: var(--panel-2);
 }

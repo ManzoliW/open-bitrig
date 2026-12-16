@@ -7,7 +7,7 @@ if (process.env.RIG_TEST_CHROMIUM) test.use({ launchOptions: { executablePath: p
 let server: ViteDevServer;
 let base: string;
 test.beforeAll(async () => {
-  server = await createServer({ configFile: false, root: process.cwd(), server: { port: 0, host: "127.0.0.1" } });
+  server = await createServer({ root: process.cwd(), server: { port: 0, host: "127.0.0.1" } });
   await server.listen();
   const address = server.httpServer!.address();
   if (!address || typeof address === "string") throw new Error("No fixture server");
@@ -30,6 +30,7 @@ test("provider failures do not reveal backend errors", async ({ page }) => {
   }));
   await page.goto(`${base}/#token=fixture-token`);
   await page.getByRole("button", { name: "Show sidebar" }).click();
+  await page.locator(".sb-row", { has: page.locator(".project-name", { hasText: "demo" }) }).hover();
   await page.getByRole("button", { name: "New chat for demo" }).click();
   await page.getByRole("button", { name: "Connect", exact: true }).click();
   await expect(page.getByText("Codex is unavailable.", { exact: false })).toBeVisible();
@@ -185,6 +186,7 @@ test("reopening a project waits for its selected checkout and keeps existing tab
   await page.goto(`${base}/#token=fixture-token`);
   await page.getByRole("button", { name: "Show sidebar" }).click();
   const createChat = page.getByRole("button", { name: "New chat for demo" });
+  await page.locator(".sb-row", { has: page.locator(".project-name", { hasText: "demo" }) }).hover();
   await createChat.click();
   await expect(page.getByText("Source checkout:", { exact: false })).toContainText("/fixture/demo");
   await page.getByLabel("Add project: path to a git repo").fill("/fixture/linked");
@@ -197,6 +199,7 @@ test("reopening a project waits for its selected checkout and keeps existing tab
   expect(completeRefresh).toBeDefined();
   completeRefresh!(); // Completes an older project.list after the new selection.
   await expect(page.getByRole("button", { name: "fixture this machine" })).toBeVisible();
+  await page.locator(".sb-row", { has: page.locator(".project-name", { hasText: "demo" }) }).hover();
   await createChat.click();
   const tabs = page.getByRole("button", { name: "Chat · demo" });
   await expect(tabs).toHaveCount(2);
@@ -236,6 +239,7 @@ test("project chat uses explicit connection and structured fixture events", asyn
   });
   await page.goto(`${base}/#token=fixture-token`);
   await page.getByRole("button", { name: "Show sidebar" }).click();
+  await page.locator(".sb-row", { has: page.locator(".project-name", { hasText: "demo" }) }).hover();
   await page.getByRole("button", { name: "New chat for demo" }).click();
   await expect(page.getByText("Work with an agent")).toBeVisible();
   await expect(page.getByText("Source checkout:", { exact: false })).toContainText("/fixture/demo-feature");
@@ -254,6 +258,7 @@ test("project chat uses explicit connection and structured fixture events", asyn
   await page.getByRole("button", { name: "Send message" }).click();
   await page.locator(".agent-chat").getByRole("button", { name: "Stop", exact: true }).click();
   await expect(page.getByText("The agent stopped this turn.")).toBeVisible();
+  await page.locator(".sb-row", { has: page.locator(".project-name", { hasText: "demo" }) }).hover();
   await page.getByRole("button", { name: "New chat for demo" }).click();
   await expect(page.getByRole("button", { name: "Chat · demo" })).toHaveCount(2);
   expect(calls.filter(call => call.method === "codex.worktree.create")).toHaveLength(1);

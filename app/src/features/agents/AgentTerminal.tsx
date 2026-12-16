@@ -28,7 +28,7 @@ function terminalTheme(): ITheme {
     red: v("--red"),
     green: v("--green"),
     yellow: v("--yellow"),
-    blue: v("--accent"),
+    blue: v("--terminal-blue"),
   };
   if (light) {
     // xterm's defaults assume a dark background: white text would vanish.

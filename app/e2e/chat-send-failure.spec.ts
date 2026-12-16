@@ -6,7 +6,7 @@ if (process.env.RIG_TEST_CHROMIUM) test.use({ launchOptions: { executablePath: p
 let server: ViteDevServer;
 let base: string;
 test.beforeAll(async () => {
-  server = await createServer({ configFile: false, root: process.cwd(), server: { port: 0, host: "127.0.0.1" } });
+  server = await createServer({ root: process.cwd(), server: { port: 0, host: "127.0.0.1" } });
   await server.listen();
   const address = server.httpServer!.address();
   if (!address || typeof address === "string") throw new Error("No fixture server");

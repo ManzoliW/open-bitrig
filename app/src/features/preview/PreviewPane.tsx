@@ -10,6 +10,7 @@ import { sortedJobs, type JobState } from "../../lib/jobs";
 import type { RigClient } from "../../lib/rpc";
 import { DuoPreview } from "../../shell/lazy";
 import { useWorkspace } from "../../shell/store";
+import { keyLabel } from "../toolbar/shortcuts";
 import { formatFps, type Zoom } from "./geometry";
 import { RunPicker, ToolButton, useNote, useScreenshots, useStored } from "./parts";
 import { chosenRun, isBuilding, platformOf, previewRuns, runPhase, type Pick } from "./runs";
@@ -42,14 +43,24 @@ export function PreviewPane() {
 
 function EmptyPreview() {
   return (
-    <div className="pv-empty">
-      <Smartphone className="pv-empty-icon" size={36} strokeWidth={1.5} aria-hidden />
-      <div className="pv-empty-title">No app running</div>
-      <div className="pv-empty-hint">
-        Click Run in the toolbar or press <kbd>Ctrl</kbd>+<kbd>R</kbd> to build your app and see it
-        here.
+    <>
+      <header className="pv-header pv-header-empty">
+        <div className="pv-title">
+          <div className="pv-device-name">Preview</div>
+          <div className="pv-subline">Simulator</div>
+        </div>
+      </header>
+      <div className="pv-empty">
+        <div className="pv-empty-illustration" aria-hidden="true">
+          <Smartphone className="pv-empty-icon" size={25} strokeWidth={1.5} />
+        </div>
+        <div className="pv-empty-title">No app running</div>
+        <div className="pv-empty-hint">
+          Click Run in the toolbar or press <kbd>{keyLabel("R")}</kbd> to build your app and see it
+          here.
+        </div>
       </div>
-    </div>
+    </>
   );
 }
 

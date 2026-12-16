@@ -7,7 +7,7 @@ if (process.env.RIG_TEST_CHROMIUM) test.use({ launchOptions: { executablePath: p
 let server: ViteDevServer;
 let base: string;
 test.beforeAll(async () => {
-  server = await createServer({ configFile: false, root: process.cwd(), server: { port: 0, host: "127.0.0.1" } });
+  server = await createServer({ root: process.cwd(), server: { port: 0, host: "127.0.0.1" } });
   await server.listen();
   const address = server.httpServer!.address();
   if (!address || typeof address === "string") throw new Error("No fixture server");
@@ -21,8 +21,14 @@ test("panels start closed and remember the user's choices", async ({ page }) => 
   // busy machine.
   await expect(page.getByRole("heading", { name: "What app do you want to build?" })).toBeVisible({ timeout: 30_000 });
   await expect(page.getByRole("button", { name: "Show sidebar" })).toHaveAttribute("aria-pressed", "false");
+  await expect(page.getByRole("button", { name: "Show preview" })).toBeVisible();
+  await page.getByRole("button", { name: "Show preview" }).click();
+  await expect(page.getByText("No app running")).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole("button", { name: "Hide preview" })).toHaveAttribute("aria-pressed", "true");
   await page.getByRole("button", { name: "Continue" }).click();
-  await expect(page.getByRole("button", { name: "Show preview" })).toHaveAttribute("aria-pressed", "false");
+  await expect(page.getByRole("button", { name: "Hide preview" })).toHaveAttribute("aria-pressed", "true");
+  await page.getByRole("button", { name: "Hide preview" }).click();
   await expect(page.locator(".sidebar")).toBeHidden();
   await expect(page.getByText("No app running")).toBeHidden();
 
@@ -38,7 +44,6 @@ test("panels start closed and remember the user's choices", async ({ page }) => 
   await page.getByRole("button", { name: "Hide preview" }).click();
   await page.reload();
   await expect(page.getByRole("button", { name: "Show sidebar" })).toBeVisible();
-  await page.getByRole("button", { name: "Continue" }).click();
   await expect(page.getByRole("button", { name: "Show preview" })).toBeVisible();
 });
 
@@ -67,6 +72,7 @@ test("a project and draft enter a chat without starting a provider", async ({ pa
   const start = page.getByRole("button", { name: "Continue" });
   await expect(start).toBeVisible();
   await expect(page.getByRole("button", { name: "New project" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Show preview" })).toBeVisible();
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
   expect(overflow).toBe(false);
   await start.click();

@@ -267,3 +267,68 @@
 .sb-children { padding-left: 24px; }
 .sb-row { position: relative; min-width: 0; }
 .sb-actions { position: absolute; right: 0; padding-left: 3px; background: var(--sidebar-bg); }
+
+/* Navigation stays quiet until hover or selection, like the desktop shell. */
+.sidebar { min-width: 0; color: var(--text); background: var(--sidebar-bg); }
+.sb-machine { padding: 15px 18px 12px; color: var(--text); font-size: 12px; }
+.sb-machine svg { color: var(--muted); }
+.sb-navigation { display: flex; flex-direction: column; gap: 2px; padding: 0 10px 13px; }
+.sidebar .sb-nav-item {
+  min-height: 32px; padding: 0 9px; border: 1px solid transparent;
+  background: transparent; color: var(--text);
+}
+.sb-nav-item svg { flex: none; color: var(--muted); }
+.sidebar .sb-nav-item:hover, .sidebar .sb-nav-item.selected { background: var(--hover); }
+.sidebar .sb-nav-item:focus-visible, .sidebar .sb-toggle:focus-visible, .sidebar .icon-btn:focus-visible {
+  outline: 2px solid var(--accent); outline-offset: -2px;
+}
+.sb-header { height: 30px; padding: 0 13px 0 18px; }
+.sb-title { color: var(--muted); }
+.sidebar .scroll { min-height: 0; }
+.sidebar .sb-row { border-radius: 7px; }
+.sidebar .sb-toggle { min-height: 32px; padding: 6px; border-color: transparent; color: var(--text); }
+.sb-chevron, .sb-folder { color: var(--muted); }
+.sb-count { background: transparent; padding: 0 3px; }
+.sb-children { padding-left: 19px; }
+.sidebar .sb-children .agent {
+  min-width: 0; min-height: 30px; padding: 5px 7px;
+  border-color: transparent; border-radius: 7px; color: var(--text);
+}
+.sidebar .sb-children .agent:hover, .sidebar .sb-children .agent.active { background: var(--hover); }
+.sidebar .sb-children .agent-meta { overflow: hidden; text-overflow: ellipsis; max-width: 40%; }
+
+/* Reserve room for project actions when revealed, instead of covering the name. */
+.sb-actions { right: 3px; gap: 0; padding: 0; background: var(--hover); border-radius: 6px; }
+.sb-actions { pointer-events: none; }
+.sb-row:hover .sb-actions, .sb-row:focus-within .sb-actions, .sb-row.has-panel .sb-actions, .sb-row:has(dialog[open]) .sb-actions { pointer-events: auto; opacity: 1; }
+.sb-row:hover .sb-toggle, .sb-row:focus-within .sb-toggle, .sb-row.has-panel .sb-toggle { padding-right: 100px; }
+.sb-row:hover .sb-count, .sb-row:focus-within .sb-count, .sb-row.has-panel .sb-count { display: none; }
+.sidebar .icon-btn, .sidebar .sb-new-agent .link {
+  display: inline-grid; place-items: center; width: 23px; height: 24px;
+  padding: 0; border: 1px solid transparent; border-radius: 5px;
+  background: transparent; color: var(--muted);
+}
+.sidebar .icon-btn:hover, .sidebar .sb-new-agent .link:hover { color: var(--text); background-color: var(--panel-2); }
+.sidebar .sb-new-agent .link {
+  font-size: 0;
+  background-image: linear-gradient(currentColor, currentColor), linear-gradient(currentColor, currentColor);
+  background-size: 11px 1px, 1px 11px;
+  background-position: center;
+  background-repeat: no-repeat;
+}
+@media (hover: none) {
+  .sidebar .sb-toggle { padding-right: 100px; }
+  .sb-count { display: none; }
+  .sb-actions { background: var(--sidebar-bg); pointer-events: auto; }
+}
+
+/* At narrow pane widths, put actions below the project instead of squeezing
+   its name. Focus keeps the row expanded while moving between its buttons. */
+.sidebar-narrow .sb-row { align-items: flex-start; }
+.sidebar-narrow .sb-row:hover, .sidebar-narrow .sb-row:focus-within, .sidebar-narrow .sb-row.has-panel { padding-bottom: 28px; }
+.sidebar-narrow .sb-row:hover .sb-toggle, .sidebar-narrow .sb-row:focus-within .sb-toggle, .sidebar-narrow .sb-row.has-panel .sb-toggle { padding-right: 6px; }
+.sidebar-narrow .sb-actions { top: 32px; left: 23px; right: auto; }
+@media (hover: none) {
+  .sidebar-narrow .sb-row { padding-bottom: 28px; }
+  .sidebar-narrow .sb-toggle { padding-right: 6px; }
+}

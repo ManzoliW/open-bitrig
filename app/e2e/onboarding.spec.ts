@@ -45,6 +45,7 @@ test("a first run starts on Home and reaches a project, a chat and pairing", asy
   }
 
   // A chat opens the workspace: its tab, and the status bar.
+  await page.locator(".sb-row", { has: page.locator(".project-name", { hasText: "demo" }) }).hover();
   await sidebar.getByRole("button", { name: "New chat for demo", exact: true }).click();
   await expect(page.locator(".tab.active")).toContainText("Chat · demo");
   await expect(page.locator(".statusbar")).toBeVisible();
@@ -76,6 +77,7 @@ test("a first run starts on Home and reaches a project, a chat and pairing", asy
   // New chat goes back to Home; removing the project empties the list.
   await page.getByRole("button", { name: "New chat", exact: true }).click();
   await expect(page.getByRole("heading", { name: "What app do you want to build?" })).toBeVisible();
+  await page.locator(".sb-row", { has: page.locator(".project-name", { hasText: "demo" }) }).hover();
   await sidebar.getByRole("button", { name: "Remove", exact: true }).click();
   await expect(page.locator(".project-name", { hasText: "demo" })).toBeHidden();
 });

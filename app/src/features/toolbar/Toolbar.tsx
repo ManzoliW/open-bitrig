@@ -225,7 +225,7 @@ export function Toolbar({ sidebarOpen, sidebarWidth, previewOpen, onToggleSideba
   return (
     <header className={`toolbar ${sidebarOpen ? "sidebar-open" : ""}`} style={{ "--sidebar-width": `${sidebarWidth}px` } as React.CSSProperties} data-tauri-drag-region>
       {mac && isTauri() && <span className="window-controls-space" data-tauri-drag-region aria-hidden="true" />}
-      <button className="tb-button tb-icon panel-toggle" aria-label={sidebarOpen ? "Hide sidebar" : "Show sidebar"} aria-pressed={sidebarOpen} title="Projects" onClick={onToggleSidebar}><PanelLeft size={17} /></button>
+      <button className="tb-button tb-icon panel-toggle sidebar-toggle" aria-label={sidebarOpen ? "Hide sidebar" : "Show sidebar"} aria-pressed={sidebarOpen} title="Projects" onClick={onToggleSidebar}><PanelLeft size={17} /></button>
       {ws.active && <button className="tb-button tb-new" onClick={onNewChat} aria-label="New chat" title="New chat"><Plus size={16} /></button>}
       <span className="toolbar-title" data-tauri-drag-region>{ws.active ? (project ? ws.projects.find(p => p.path === project)?.name : "OpenBitRig") : "New Project"}</span>
 
@@ -378,7 +378,7 @@ export function Toolbar({ sidebarOpen, sidebarWidth, previewOpen, onToggleSideba
       >
         {theme === "dark" ? <Sun size={ICON} /> : <Moon size={ICON} />}
       </button>}
-      {ws.active && <button className="tb-button tb-icon panel-toggle" aria-label={previewOpen ? "Hide preview" : "Show preview"} aria-pressed={previewOpen} title="Preview" onClick={onTogglePreview}><PanelRight size={17} /></button>}
+      <button className="tb-button tb-icon panel-toggle preview-toggle" aria-label={previewOpen ? "Hide preview" : "Show preview"} aria-pressed={previewOpen} title="Preview" onClick={onTogglePreview}><PanelRight size={17} /></button>
 
       {/* Loaded on first open; the shortcut above lives in this chunk. */}
       {palette && (

@@ -15,8 +15,8 @@
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  height: 30px;
-  padding: 0 var(--space-2) 0 var(--space-1);
+  min-height: 40px;
+  padding: 4px 10px;
   border-bottom: 1px solid var(--line);
   white-space: nowrap;
   overflow: hidden;
@@ -26,26 +26,32 @@
 }
 .drawer-tabs {
   display: flex;
-  align-self: stretch;
+  align-items: center;
+  gap: 2px;
 }
 .drawer-tab {
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  min-height: 28px;
   padding: 0 10px;
   background: none;
   border: none;
-  border-bottom: 2px solid transparent;
-  border-radius: 0;
+  border-radius: 8px;
   color: var(--muted);
   font-size: 12px;
 }
 .drawer-tab:hover {
   color: var(--text);
+  background: var(--hover);
 }
 .drawer-tab.active {
   color: var(--text);
-  border-bottom-color: var(--accent);
+  background: var(--panel-2);
+}
+.drawer-tab:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 .out-ic.s-error {
   color: var(--red);
@@ -84,7 +90,7 @@
   gap: 2px;
   background: var(--panel-2);
   border: 1px solid var(--line);
-  border-radius: var(--radius);
+  border-radius: 9px;
 }
 .out-seg button {
   padding: 1px 8px;

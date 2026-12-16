@@ -1,6 +1,6 @@
 // Projects, their agents, and recent builds.
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { ChevronRight, FolderGit2, FolderPlus, GitBranch, Hammer, Laptop, MessageSquare, Plus, Search, X } from "lucide-react";
 import type { AgentInfo } from "../../proto/AgentInfo";
@@ -19,6 +19,15 @@ let nextChat = 0;
 
 export function Sidebar() {
   const ws = useWorkspace();
+  const sidebarRef = useRef<HTMLElement>(null);
+  const [narrow, setNarrow] = useState(false);
+  useEffect(() => {
+    const element = sidebarRef.current;
+    if (!element) return;
+    const observer = new ResizeObserver(([entry]) => setNarrow(entry.contentRect.width <= 240));
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
   const [collapsed, setCollapsed] = useState(readCollapsed);
   const listed = new Set(ws.projects.map((p) => p.path));
   const others = ws.agents.filter((a) => !listed.has(a.repo));
@@ -37,7 +46,7 @@ export function Sidebar() {
   const add = () => void addProject(ws.openProject).catch(ws.report);
 
   return (
-    <aside className="sidebar">
+    <aside ref={sidebarRef} className={`sidebar${narrow ? " sidebar-narrow" : ""}`}>
       <div className="sb-machine" title={ws.node?.name ?? "This machine"}>
         <Laptop size={17} aria-hidden />
         <span>{ws.node?.name ?? "This machine"}</span>

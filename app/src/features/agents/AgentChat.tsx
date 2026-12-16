@@ -3,6 +3,9 @@ import type { FormEvent } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { ArrowUp, ChevronDown, MessageSquare } from "lucide-react";
 import Markdown from "react-markdown";
+import { Message as MessageRoot, MessageContent, MessageHeader } from "../../components/ui/message";
+import { Bubble, BubbleContent } from "../../components/ui/bubble";
+import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from "../../components/ui/input-group";
 import { RigClient } from "../../lib/rpc";
 import { findConnection } from "../../lib/connection";
 import type { CodexEventParams } from "../../proto/CodexEventParams";
@@ -190,17 +193,29 @@ export function AgentChat({ repo, checkout, visible, initialDraft = "", initialM
     <section className="agent-chat" aria-label="Agent chat" style={{ display: visible ? "flex" : "none" }}>
       <div className="chat-history" aria-live="polite" aria-label="Conversation">
         {messages.length === 0 && <div className="chat-empty"><MessageSquare size={22} aria-hidden="true" /><h2>Work with an agent</h2><p>Connect Codex to start a conversation in a separate worktree.</p></div>}
-        {messages.map((message, index) => <article className={`chat-message chat-${message.role}`} key={index}><span>{message.role === "user" ? "You" : message.role === "assistant" ? "Codex" : "Notice"}</span>{message.role === "assistant" ? <div className="chat-markdown"><Markdown skipHtml disallowedElements={["img"]} components={{ a: ({ href, children }) => {
-          // Treat model output as untrusted. Do not navigate to file:, javascript:,
-          // relative paths, or URLs carrying embedded credentials.
-          try {
-            const url = new URL(href ?? "");
-            if ((url.protocol === "https:" || url.protocol === "http:") && !url.username && !url.password) {
-              return <a href={url.href} target="_blank" rel="noopener noreferrer">{children}</a>;
-            }
-          } catch { /* Show the text without making it a link. */ }
-          return <span>{children}</span>;
-        } }}>{message.text}</Markdown></div> : <div>{message.text}</div>}</article>)}
+        {messages.map((message, index) => message.role === "notice" ? (
+          <article className="chat-message chat-notice" key={index}><span>Notice</span><div>{message.text}</div></article>
+        ) : (
+          <MessageRoot className={`chat-message chat-${message.role}`} align={message.role === "user" ? "end" : "start"} key={index}>
+            <MessageContent>
+              <MessageHeader>{message.role === "user" ? "You" : "Codex"}</MessageHeader>
+              {message.role === "user" ? (
+                <Bubble align="end" variant="muted"><BubbleContent>{message.text}</BubbleContent></Bubble>
+              ) : (
+                <div className="chat-markdown"><Markdown skipHtml disallowedElements={["img"]} components={{ a: ({ href, children }) => {
+                  // Model output is untrusted; accept only credential-free HTTP(S) links.
+                  try {
+                    const url = new URL(href ?? "");
+                    if ((url.protocol === "https:" || url.protocol === "http:") && !url.username && !url.password) {
+                      return <a href={url.href} target="_blank" rel="noopener noreferrer">{children}</a>;
+                    }
+                  } catch { /* Show text without making it a link. */ }
+                  return <span>{children}</span>;
+                } }}>{message.text}</Markdown></div>
+              )}
+            </MessageContent>
+          </MessageRoot>
+        ))}
         {working && <div className="chat-working" role="status">Working…</div>}
         <div ref={bottom} />
       </div>
@@ -213,13 +228,15 @@ export function AgentChat({ repo, checkout, visible, initialDraft = "", initialM
           <button type="button" disabled={connection === "connecting"} onClick={() => void connect()}>{connection === "disconnected" ? "Connect" : "Retry"}</button>
         </div>}
         {connection === "ready" && <p className="chat-account">Codex · {authMode}{authMode === "API key" && " · API usage is billed separately"}</p>}
-        <form className="chat-compose" onSubmit={event => void send(event)}>
-          <label className="sr-only" htmlFor={inputId}>Message</label>
-          <textarea id={inputId} placeholder="Ask about this project…" value={draft} onChange={event => setDraft(event.target.value)} disabled={connection !== "ready" || working} rows={3} />
-          <div className="chat-compose-actions">
-            <label className="chat-model"><span className="sr-only">Model</span><select value={model} onChange={event => { const value = event.target.value; if (value.startsWith("claude:")) onClaude?.(value.slice(7), draft); else setModel(value); }} disabled={working || (!onClaude && (connection !== "ready" || models.length === 0 || thread.current !== null))}><optgroup label="Codex">{(!model || models.length === 0) && <option value="">{models.length === 0 ? "Connect Codex to load models" : "Choose a model"}</option>}{models.map(item => <option key={item.id} value={item.id} disabled={thread.current !== null}>{item.display_name}</option>)}</optgroup>{onClaude && <optgroup label="Claude Code · opens terminal"><option value="claude:default">Default</option><option value="claude:sonnet">Sonnet</option><option value="claude:opus">Opus</option><option value="claude:haiku">Haiku</option></optgroup>}</select><ChevronDown size={13} aria-hidden="true" /></label>
-            {working ? <button type="button" onClick={() => void cancel()} disabled={cancelling || !turn}>{cancelling ? "Stopping…" : "Stop"}</button> : <button className="chat-send" type="submit" aria-label="Send message" disabled={connection !== "ready" || !model || !draft.trim()}><ArrowUp size={16} /></button>}
-          </div>
+        <form onSubmit={event => void send(event)}>
+          <InputGroup className="chat-compose">
+            <label className="sr-only" htmlFor={inputId}>Message</label>
+            <InputGroupTextarea id={inputId} placeholder="Ask about this project…" value={draft} onChange={event => setDraft(event.target.value)} disabled={connection !== "ready" || working} rows={3} />
+            <InputGroupAddon align="block-end" className="chat-compose-actions">
+              <label className="chat-model"><span className="sr-only">Model</span><select value={model} onChange={event => { const value = event.target.value; if (value.startsWith("claude:")) onClaude?.(value.slice(7), draft); else setModel(value); }} disabled={working || (!onClaude && (connection !== "ready" || models.length === 0 || thread.current !== null))}><optgroup label="Codex">{(!model || models.length === 0) && <option value="">{models.length === 0 ? "Connect Codex to load models" : "Choose a model"}</option>}{models.map(item => <option key={item.id} value={item.id} disabled={thread.current !== null}>{item.display_name}</option>)}</optgroup>{onClaude && <optgroup label="Claude Code · opens terminal"><option value="claude:default">Default</option><option value="claude:sonnet">Sonnet</option><option value="claude:opus">Opus</option><option value="claude:haiku">Haiku</option></optgroup>}</select><ChevronDown size={13} aria-hidden="true" /></label>
+              {working ? <InputGroupButton type="button" onClick={() => void cancel()} disabled={cancelling || !turn}>{cancelling ? "Stopping…" : "Stop"}</InputGroupButton> : <InputGroupButton variant="default" size="icon-sm" className="chat-send" type="submit" aria-label="Send message" disabled={connection !== "ready" || !model || !draft.trim()}><ArrowUp size={16} /></InputGroupButton>}
+            </InputGroupAddon>
+          </InputGroup>
         </form>
         <p className="chat-footnote">{onClaude && <button type="button" className="link" onClick={() => onClaude("default", draft)}>Open Claude Code</button>} · Claude Code runs in its own terminal. Codex approval requests in this chat are declined.</p>
       </div>

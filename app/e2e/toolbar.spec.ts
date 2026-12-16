@@ -174,6 +174,7 @@ const shell =
 test("terminals keep their keys, except the palette's", async ({ page }) => {
   await open(page);
   const section = page.locator(".project", { has: page.locator(".project-name", { hasText: "demo" }) });
+  await section.locator(".sb-row").hover();
   await section.getByRole("button", { name: "+ Agent" }).click();
   await page.getByLabel("Command").fill(shell.cmd);
   await page.getByLabel("Arguments").fill(shell.args);

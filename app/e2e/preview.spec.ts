@@ -171,7 +171,8 @@ test.use({ viewport: { width: 1200, height: 780 } });
 test("no run: the empty state points at Run", async ({ page }) => {
   await open(page, []);
   await expect(preview(page).getByText("No app running")).toBeVisible();
-  await expect(preview(page).getByText(/Ctrl\s*\+\s*R/)).toBeVisible();
+  const mac = await page.evaluate(() => /mac|iphone|ipad/i.test(navigator.platform));
+  await expect(preview(page).getByText(mac ? "⌘R" : "Ctrl+R", { exact: false })).toBeVisible();
   await shoot(page, "empty");
 });
 

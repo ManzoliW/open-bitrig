@@ -80,7 +80,7 @@ function Layout() {
   const [sidebar, setSidebar] = usePaneSize({ id: "sidebar", initial: 260, min: 180, max: 480 });
   const [preview, setPreview] = usePaneSize({ id: "preview", initial: 340, min: 220, max: 720 });
   return (
-    <div className="workspace">
+    <div className={`workspace ${sidebarOpen ? "workspace-sidebar-open" : ""}`} style={{ "--sidebar-width": `${sidebar}px` } as React.CSSProperties}>
       <Toolbar sidebarOpen={sidebarOpen} sidebarWidth={sidebar} previewOpen={previewOpen} onToggleSidebar={() => setSidebarOpen(!sidebarOpen)} onTogglePreview={() => setPreviewOpen(!previewOpen)} onNewChat={() => ws.setActive(null)} />
       <div className="workspace-body">
         {sidebarOpen && <><div className="pane" style={{ width: sidebar }}>

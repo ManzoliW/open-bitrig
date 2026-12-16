@@ -1,5 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { ArrowUp, ChevronDown, Laptop, Monitor, Plus, Smartphone, SquarePlus, Tablet, Watch, Glasses } from "lucide-react";
+import { Button } from "../../components/ui/button";
+import { InputGroup, InputGroupTextarea } from "../../components/ui/input-group";
 import { RigClient } from "../../lib/rpc";
 import { findConnection } from "../../lib/connection";
 import type { Project } from "../../proto/Project";
@@ -80,17 +82,18 @@ export function Home({ projects, onStart, onCreate, busy = false }: HomeProps) {
         <h1 id="home-title">What app do you want to build?</h1>
         <div className="home-platforms" role="group" aria-label="Optional target platform for the conversation">
           {platforms.map(({ name, icon: Icon }) => (
-            <button key={name} type="button" className="home-platform" aria-label={name} title={`Add ${name} as context to your draft`} aria-pressed={platform === name} onClick={() => setPlatform(platform === name ? "" : name)}>
+            <Button key={name} type="button" variant="ghost" size="icon" className="home-platform" aria-label={name} title={`Add ${name} as context to your draft`} aria-pressed={platform === name} onClick={() => setPlatform(platform === name ? "" : name)}>
               <Icon size={22} strokeWidth={1.8} aria-hidden="true" />
-            </button>
+            </Button>
           ))}
         </div>
       </div>
 
-      <form className="home-composer" onSubmit={(event) => {
+      <form className="home-form" onSubmit={(event) => {
         event.preventDefault();
         if (canStart) onStart(selected, draftWithPlatform, model);
       }}>
+        <InputGroup className="home-composer">
         <div className="home-project-row">
           <div className="home-project-picker">
             <SquarePlus size={16} aria-hidden="true" />
@@ -101,12 +104,12 @@ export function Home({ projects, onStart, onCreate, busy = false }: HomeProps) {
             </select>
             <ChevronDown size={14} aria-hidden="true" />
           </div>
-          <button className="home-new-project" type="button" onClick={() => onCreate(draftWithPlatform, model)} disabled={busy} title="Create a project">
-            <Plus size={16} aria-hidden="true" /><span>New project</span>
-          </button>
+          <Button variant="ghost" size="sm" className="home-new-project" type="button" onClick={() => onCreate(draftWithPlatform, model)} disabled={busy} title="Create a project">
+            <Plus aria-hidden="true" /><span>New project</span>
+          </Button>
         </div>
         <label className="home-sr-only" htmlFor={messageId}>Describe what you want to build</label>
-        <textarea id={messageId} value={draft} onChange={(event) => setDraft(event.target.value)} placeholder="Describe what you want to build…" rows={2} disabled={busy} />
+        <InputGroupTextarea id={messageId} value={draft} onChange={(event) => setDraft(event.target.value)} placeholder="Describe what you want to build…" rows={2} disabled={busy} />
         <div className="home-actions">
           <div className="home-models">
             <label className="home-model"><span className="home-sr-only">Model</span><select value={model} onChange={event => setModel(event.target.value)}>
@@ -119,10 +122,11 @@ export function Home({ projects, onStart, onCreate, busy = false }: HomeProps) {
             {modelStatus === "error" && <span role="status">Codex unavailable.</span>}
             {modelStatus === "ready" && models.length === 0 && <span role="status">No Codex models available.</span>}
           </div>
-          <button className="home-submit" type="submit" aria-label="Continue" title="Continue to conversation" disabled={!canStart}>
-            <ArrowUp size={20} aria-hidden="true" />
-          </button>
+          <Button variant="default" size="icon" className="home-submit" type="submit" aria-label="Continue" title="Continue to conversation" disabled={!canStart}>
+            <ArrowUp aria-hidden="true" />
+          </Button>
         </div>
+        </InputGroup>
       </form>
     </section>
   );
