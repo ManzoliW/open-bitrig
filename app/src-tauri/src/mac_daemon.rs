@@ -166,17 +166,17 @@ impl Daemon {
 
     pub fn start(&self, root: &Path) -> Result<(), String> {
         let mut guard = self.0.lock().map_err(|_| "daemon state unavailable")?;
-        if let Some(run) = guard.as_mut() {
-            if run.child.try_wait().map_err(|e| e.to_string())?.is_none() {
-                return if owns_listener(run.child.id(), run.port) {
-                    Ok(())
-                } else {
-                    Err(
-                        "Private daemon is running but its local listener could not be verified."
-                            .into(),
-                    )
-                };
-            }
+        if let Some(run) = guard.as_mut()
+            && run.child.try_wait().map_err(|e| e.to_string())?.is_none()
+        {
+            return if owns_listener(run.child.id(), run.port) {
+                Ok(())
+            } else {
+                Err(
+                    "Private daemon is running but its local listener could not be verified."
+                        .into(),
+                )
+            };
         }
         if let Some(previous) = guard.take() {
             previous.projects.save(&previous.home)?;
@@ -257,14 +257,20 @@ impl Daemon {
     }
 
     pub fn stop(&self) {
-        if let Ok(mut guard) = self.0.lock() {
-            if let Some(mut run) = guard.take() {
-                stop_child(&mut run.child);
-                if let Err(error) = run.projects.save(&run.home) {
-                    eprintln!("{error}");
-                }
+        if let Ok(mut guard) = self.0.lock()
+            && let Some(mut run) = guard.take()
+        {
+            stop_child(&mut run.child);
+            if let Err(error) = run.projects.save(&run.home) {
+                eprintln!("{error}");
             }
         }
+    }
+}
+
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        self.stop();
     }
 }
 
@@ -323,10 +329,5 @@ mod tests {
             std::process::id(),
             listener.local_addr().unwrap().port()
         ));
-    }
-}
-impl Drop for Daemon {
-    fn drop(&mut self) {
-        self.stop();
     }
 }
