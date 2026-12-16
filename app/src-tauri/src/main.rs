@@ -6,12 +6,19 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[cfg(not(target_os = "macos"))]
 mod daemon;
+#[cfg(target_os = "macos")]
+mod mac_daemon;
+mod project_menu;
 mod update;
 
 use rig_core::client::local_url;
+#[cfg(not(target_os = "macos"))]
 use rig_core::{Config, auth, config};
 use serde::Serialize;
+#[cfg(target_os = "macos")]
+use tauri::Manager;
 use tauri_plugin_autostart::ManagerExt;
 
 #[derive(Debug, Serialize)]
@@ -25,6 +32,65 @@ struct Connection {
     log: String,
 }
 
+fn valid_login_url(value: &str) -> bool {
+    let Ok(url) = tauri::Url::parse(value) else {
+        return false;
+    };
+    let authority = value
+        .split_once("://")
+        .map(|(_, rest)| rest.split(['/', '?', '#']).next().unwrap_or(""));
+    url.scheme() == "https"
+        && matches!(url.host_str(), Some("chatgpt.com" | "auth.openai.com"))
+        && url.port().is_none()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && authority.is_some_and(|part| !part.contains('@'))
+}
+
+/// Called only after the user chooses to connect their account.
+#[tauri::command]
+fn open_codex_login(url: String) -> Result<(), String> {
+    if !valid_login_url(&url) {
+        return Err("Invalid login URL.".into());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::io::Write;
+        // The URL goes over stdin, not in argv, so process listings do not
+        // disclose OAuth query parameters. JSON encoding makes it a JS literal.
+        let encoded = serde_json::to_string(&url).map_err(|_| "Could not open the login page.")?;
+        let script = format!(
+            "ObjC.import('AppKit'); if (!$.NSWorkspace.sharedWorkspace.openURL($.NSURL.URLWithString({encoded}))) throw new Error('open failed');"
+        );
+        let mut child = std::process::Command::new("/usr/bin/osascript")
+            .args(["-l", "JavaScript"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .map_err(|_| "Could not open the login page.")?;
+        let write_result = child
+            .stdin
+            .take()
+            .ok_or("Could not open the login page.")?
+            .write_all(script.as_bytes());
+        let status = child.wait().map_err(|_| "Could not open the login page.")?;
+        if write_result.is_err() {
+            return Err("Could not open the login page.".into());
+        }
+        if status.success() {
+            Ok(())
+        } else {
+            Err("Could not open the login page.".into())
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Err("Opening the login page is unavailable on this platform.".into())
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
 fn load_config() -> Result<(Config, std::path::PathBuf), String> {
     let config = Config::load().map_err(|e| format!("cannot load the rig config: {e}"))?;
     let home = config::rig_home().map_err(|e| e.to_string())?;
@@ -33,6 +99,7 @@ fn load_config() -> Result<(Config, std::path::PathBuf), String> {
 
 /// Where the local rigd listens, the token it accepts, and whether it runs.
 #[tauri::command]
+#[cfg(not(target_os = "macos"))]
 async fn connection() -> Result<Connection, String> {
     tauri::async_runtime::spawn_blocking(|| {
         let (config, home) = load_config()?;
@@ -58,6 +125,7 @@ async fn connection() -> Result<Connection, String> {
 
 /// Starts the bundled rigd unless one already answers, and waits for it.
 #[tauri::command]
+#[cfg(not(target_os = "macos"))]
 async fn start_rigd(app: tauri::AppHandle) -> Result<(), String> {
     let version = app.package_info().version.to_string();
     tauri::async_runtime::spawn_blocking(move || {
@@ -68,9 +136,40 @@ async fn start_rigd(app: tauri::AppHandle) -> Result<(), String> {
     .map_err(|e| e.to_string())?
 }
 
+#[tauri::command]
+#[cfg(target_os = "macos")]
+async fn connection(app: tauri::AppHandle) -> Result<Connection, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let info = app.state::<mac_daemon::Daemon>().connection()?;
+        Ok(Connection {
+            url: local_url(info.port),
+            token: info.token,
+            running: info.running,
+            log: info.log.display().to_string(),
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+#[cfg(target_os = "macos")]
+async fn start_rigd(app: tauri::AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = app.path().app_data_dir().map_err(|e| e.to_string())?;
+        app.state::<mac_daemon::Daemon>().start(&root)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// Whether the app opens at login (off unless the user turns it on).
 #[tauri::command]
 fn autostart(app: tauri::AppHandle, enable: Option<bool>) -> Result<bool, String> {
+    #[cfg(target_os = "macos")]
+    if enable == Some(true) {
+        return Err("Open at login is unavailable in this local desktop build.".into());
+    }
     let launcher = app.autolaunch();
     match enable {
         Some(true) => launcher.enable(),
@@ -82,7 +181,7 @@ fn autostart(app: tauri::AppHandle, enable: Option<bool>) -> Result<bool, String
 }
 
 fn main() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default()
         // "Add project" opens the system's folder picker.
         .plugin(tauri_plugin_dialog::init())
         // Desktop notifications when an agent needs the user.
@@ -91,20 +190,53 @@ fn main() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         // "Open rig at login" in the palette; nothing is registered until then.
         .plugin(tauri_plugin_autostart::Builder::new().build())
+        .menu(project_menu::menu)
+        .on_menu_event(project_menu::handle)
         .manage(update::Pending::default())
         .invoke_handler(tauri::generate_handler![
             connection,
             start_rigd,
             autostart,
+            open_codex_login,
+            project_menu::clone_github,
+            project_menu::create_project,
             update::update_check,
             update::update_install
-        ])
-        .run(tauri::generate_context!())
+        ]);
+    #[cfg(target_os = "macos")]
+    let builder = builder.manage(mac_daemon::Daemon::default());
+    let app = builder
+        .build(tauri::generate_context!())
         .expect("the rig window failed to start");
+    app.run(|app, event| {
+        #[cfg(target_os = "macos")]
+        if matches!(event, tauri::RunEvent::Exit) {
+            app.state::<mac_daemon::Daemon>().stop();
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = (app, event);
+    });
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn login_urls_are_limited_to_official_https_hosts() {
+        use super::valid_login_url;
+        assert!(valid_login_url("https://chatgpt.com/auth?code=example"));
+        assert!(valid_login_url("https://auth.openai.com/authorize"));
+        for url in [
+            "http://chatgpt.com/",
+            "https://chatgpt.com.evil.example/",
+            "https://chatgpt.com@evil.example/",
+            "https://@chatgpt.com/",
+            "https://user@chatgpt.com/",
+            "https://chatgpt.com:444/",
+            "file:///tmp/a",
+        ] {
+            assert!(!valid_login_url(url));
+        }
+    }
     /// The app ships with the daemon it bundles, so their versions match:
     /// bump `version` in app/src-tauri/Cargo.toml with the workspace's.
     #[test]

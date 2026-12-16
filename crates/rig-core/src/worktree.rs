@@ -267,6 +267,43 @@ pub async fn create(
     })
 }
 
+/// Creates a new branch and worktree from `base`. Unlike [`create`], an
+/// existing branch is an error. Git performs the exclusive branch creation,
+/// so a concurrent creator cannot silently change the intended starting point.
+pub async fn create_new(
+    dir: &Path,
+    branch: &str,
+    base: &str,
+    worktrees_root: &Path,
+) -> Result<Worktree, WorktreeError> {
+    validate_branch(branch).await?;
+    let repo = repo_root(dir).await?;
+    let path = worktree_path(worktrees_root, &repo, branch);
+    if path.exists() {
+        return Err(WorktreeError::Exists(path));
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(WorktreeError::GitMissing)?;
+    }
+    git([
+        OsStr::new("-C"),
+        repo.as_os_str(),
+        OsStr::new("worktree"),
+        OsStr::new("add"),
+        OsStr::new("-b"),
+        OsStr::new(branch),
+        path.as_os_str(),
+        OsStr::new(base),
+    ])
+    .await?;
+    tracing::info!(branch, path = %path.display(), "created worktree");
+    Ok(Worktree {
+        repo,
+        path,
+        branch: branch.to_owned(),
+    })
+}
+
 /// The commit checked out in `dir`.
 pub async fn head(dir: &Path) -> Result<String, WorktreeError> {
     git([

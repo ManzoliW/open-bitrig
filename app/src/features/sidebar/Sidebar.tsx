@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import type { FormEvent, ReactNode } from "react";
-import { ChevronRight, FolderGit2, FolderPlus, GitBranch, Hammer, X } from "lucide-react";
+import { ChevronRight, FolderGit2, FolderPlus, GitBranch, Hammer, Laptop, MessageSquare, Plus, Search, X } from "lucide-react";
 import type { AgentInfo } from "../../proto/AgentInfo";
 import type { Project } from "../../proto/Project";
 import { sortedJobs } from "../../lib/jobs";
@@ -15,12 +15,17 @@ import { BuildList } from "../build/BuildList";
 import { ADD_PROJECT_INPUT, addProject, inDesktopApp, readCollapsed, writeCollapsed } from "./folders";
 import "./sidebar.css";
 
+let nextChat = 0;
+
 export function Sidebar() {
   const ws = useWorkspace();
   const [collapsed, setCollapsed] = useState(readCollapsed);
   const listed = new Set(ws.projects.map((p) => p.path));
   const others = ws.agents.filter((a) => !listed.has(a.repo));
   const desktop = inDesktopApp();
+  const [searching, setSearching] = useState(false);
+  const [query, setQuery] = useState("");
+  const projects = ws.projects.filter((p) => p.name.toLowerCase().includes(query.toLowerCase()));
 
   const toggle = (path: string) =>
     setCollapsed((old) => {
@@ -33,25 +38,30 @@ export function Sidebar() {
 
   return (
     <aside className="sidebar">
+      <div className="sb-machine" title={ws.node?.name ?? "This machine"}>
+        <Laptop size={17} aria-hidden />
+        <span>{ws.node?.name ?? "This machine"}</span>
+      </div>
+      <nav className="sb-navigation" aria-label="Workspace">
+        <button className={`sb-nav-item ${ws.active === null ? "selected" : ""}`} onClick={() => ws.setActive(null)}>
+          <Plus size={17} /> New
+        </button>
+        <button className={`sb-nav-item ${searching ? "selected" : ""}`} aria-expanded={searching} onClick={() => { setSearching(!searching); setQuery(""); }}>
+          <Search size={17} /> Search
+        </button>
+        {searching && <input className="sb-search" aria-label="Search projects" placeholder="Search projects" value={query} onChange={(e) => setQuery(e.target.value)} autoFocus />}
+      </nav>
       <div className="sb-header">
         <span className="sb-title">Projects</span>
-        <IconButton label="Add project" onClick={add}>
-          <FolderPlus size={15} />
-        </IconButton>
+        {ws.openingProject && <span className="muted small" role="status">Opening…</span>}
+        {desktop && <IconButton label="Add project" onClick={add}><FolderPlus size={15} /></IconButton>}
       </div>
-      {desktop ? (
-        <button className="sb-add" onClick={add}>
-          <FolderPlus size={14} />
-          Add project…
-        </button>
-      ) : (
-        <AddProjectInput onOpen={ws.openProject} />
-      )}
+      {!desktop && <AddProjectInput onOpen={ws.openProject} />}
       <div className="scroll">
         {ws.projects.length === 0 && (
-          <p className="sb-hint muted small">Add a git repository to start agents in it.</p>
+          <p className="sb-hint muted small">Open a git repository to start.</p>
         )}
-        {ws.projects.map((project) => (
+        {projects.map((project) => (
           <ProjectSection
             key={project.path}
             project={project}
@@ -83,11 +93,13 @@ export function IconButton({
   label,
   onClick,
   pressed,
+  disabled,
   children,
 }: {
   label: string;
   onClick: () => void;
   pressed?: boolean;
+  disabled?: boolean;
   children: ReactNode;
 }) {
   return (
@@ -96,6 +108,7 @@ export function IconButton({
       className={`icon-btn ${pressed ? "pressed" : ""}`}
       aria-label={label}
       aria-pressed={pressed}
+      disabled={disabled}
       title={label}
       onClick={onClick}
     >
@@ -104,7 +117,7 @@ export function IconButton({
   );
 }
 
-function AddProjectInput({ onOpen }: { onOpen: (path: string) => Promise<void> }) {
+function AddProjectInput({ onOpen }: { onOpen: (path: string) => Promise<unknown> }) {
   const [path, setPath] = useState("");
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -145,7 +158,7 @@ function ProjectSection({
 
   return (
     <section className="sb-project project">
-      <div className={`sb-row ${building ? "has-panel" : ""}`} title={project.path}>
+      <div className={`sb-row ${building ? "has-panel" : ""}`} title={`Project: ${project.path}\nCheckout: ${project.selected_checkout ?? project.path}`}>
         <button
           type="button"
           className="sb-toggle"
@@ -167,6 +180,9 @@ function ProjectSection({
           )}
         </button>
         <span className="sb-actions">
+          <IconButton disabled={ws.openingProject} label={`New chat for ${project.name}`} onClick={() => ws.openTab(`chat:${encodeURIComponent(project.path)}:${encodeURIComponent(project.selected_checkout ?? project.path)}:${++nextChat}`)}>
+            <MessageSquare size={13} />
+          </IconButton>
           {/* Stream E's new-agent dialog; its button keeps the name "+ Agent". */}
           <span className="sb-new-agent" title="New agent">
             <NewAgentButton repo={project.path} />

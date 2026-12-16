@@ -275,6 +275,7 @@ async fn a_folder_in_an_agent_worktree_builds_the_agents_checkout() {
             cmd: "git".into(),
             args: vec!["status".into()],
             repo: repo.path().to_string_lossy().into_owned(),
+            checkout: None,
             branch: None,
             base: None,
             cols: 80,

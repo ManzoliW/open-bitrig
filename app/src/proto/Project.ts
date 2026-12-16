@@ -12,4 +12,8 @@ name: string,
  * Absolute path of the repository's main folder. Agents' `repo` field
  * holds the same path.
  */
-path: string, };
+path: string, 
+/**
+ * Checkout selected when this project was opened; older records omit it.
+ */
+selected_checkout?: string, };

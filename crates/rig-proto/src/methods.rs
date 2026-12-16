@@ -40,6 +40,128 @@ pub struct AuthResult {
 /// `node.info`: who this `rigd` is and what it runs on.
 pub struct NodeInfoMethod;
 
+// The Codex app-server bridge is available only on an authenticated,
+// loopback-only local connection. It never passes raw account objects.
+macro_rules! codex_method {
+    ($name:ident, $wire:literal, $params:ty, $result:ty) => {
+        pub struct $name;
+        impl Method for $name {
+            const NAME: &'static str = $wire;
+            type Params = $params;
+            type Result = $result;
+        }
+    };
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct CodexAccountResult {
+    pub authenticated: bool,
+    pub auth_mode: Option<String>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct CodexLoginResult {
+    pub auth_url: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct CodexModel {
+    pub id: String,
+    pub display_name: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct CodexModelsResult {
+    pub models: Vec<CodexModel>,
+    pub default_model: Option<String>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct CodexThreadParams {
+    pub cwd: String,
+    pub model: Option<String>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct CodexThreadResult {
+    pub thread_id: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct CodexTurnParams {
+    pub thread_id: String,
+    pub text: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct CodexTurnResult {
+    pub turn_id: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct CodexCancelParams {
+    pub thread_id: String,
+    pub turn_id: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct CodexWorktreeParams {
+    pub repo: String,
+    #[serde(default)]
+    #[ts(optional)]
+    pub checkout: Option<String>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct CodexWorktreeResult {
+    pub path: String,
+    pub branch: String,
+    pub source_checkout: String,
+    pub base_commit: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct CodexEventParams {
+    pub kind: String,
+    pub thread_id: Option<String>,
+    pub turn_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub item_id: Option<String>,
+    pub text: Option<String>,
+}
+
+codex_method!(CodexStart, "codex.start", (), ());
+codex_method!(CodexStop, "codex.stop", (), ());
+codex_method!(CodexAccount, "codex.account", (), CodexAccountResult);
+codex_method!(CodexLoginStart, "codex.login.start", (), CodexLoginResult);
+codex_method!(CodexModels, "codex.models", (), CodexModelsResult);
+codex_method!(
+    CodexThreadStart,
+    "codex.thread.start",
+    CodexThreadParams,
+    CodexThreadResult
+);
+codex_method!(
+    CodexTurnStart,
+    "codex.turn.start",
+    CodexTurnParams,
+    CodexTurnResult
+);
+codex_method!(CodexTurnCancel, "codex.turn.cancel", CodexCancelParams, ());
+codex_method!(
+    CodexWorktreeCreate,
+    "codex.worktree.create",
+    CodexWorktreeParams,
+    CodexWorktreeResult
+);
+pub struct CodexEvent;
+impl NotificationMethod for CodexEvent {
+    const NAME: &'static str = "codex.event";
+    type Params = CodexEventParams;
+}
+
 impl Method for NodeInfoMethod {
     const NAME: &'static str = "node.info";
     type Params = ();
@@ -172,6 +294,11 @@ pub struct AgentSpawnParams {
     pub args: Vec<String>,
     /// Any folder inside the git repository to work on.
     pub repo: String,
+    /// Optional checkout to use as the starting point for a new branch.
+    /// Must belong to `repo`; older clients can omit this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub checkout: Option<String>,
     /// Branch for the worktree: created if missing, checked out if it exists.
     /// Defaults to `rig/<cmd>-<id>`.
     #[serde(default)]
@@ -560,6 +687,10 @@ pub struct Project {
     /// Absolute path of the repository's main folder. Agents' `repo` field
     /// holds the same path.
     pub path: String,
+    /// Checkout selected when this project was opened; older records omit it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub selected_checkout: Option<String>,
 }
 
 /// `project.open`: add a repository to the project list. Opening one that is

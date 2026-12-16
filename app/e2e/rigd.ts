@@ -38,7 +38,7 @@ export async function startRigd(): Promise<Rigd> {
   // TOML basic strings take backslashes as escapes; literal strings do not.
   writeFileSync(
     join(home, "config.toml"),
-    `[daemon]\nport = ${port}\nui_dir = '${ui}'\n`,
+    `[daemon]\nbind = "127.0.0.1"\nport = ${port}\nui_dir = '${ui}'\n[node]\nbind = "127.0.0.1"\ndiscovery = false\n`,
   );
   const child: ChildProcess = spawn(binary, ["--config", join(home, "config.toml")], {
     env: { ...process.env, RIG_HOME: home, RUST_LOG: "info" },
@@ -66,7 +66,7 @@ export async function startRigd(): Promise<Rigd> {
       new Promise((done) => {
         if (child.exitCode !== null) return done();
         child.once("exit", () => done());
-        child.kill();
+        child.kill(process.platform === "win32" ? "SIGTERM" : "SIGINT");
       }),
   };
 }
@@ -76,7 +76,7 @@ export function testRepo(home: string): string {
   const dir = join(home, "repos", "demo");
   mkdirSync(dir, { recursive: true });
   const git = (...args: string[]) =>
-    execFileSync("git", ["-C", dir, "-c", "user.name=rig e2e", "-c", "user.email=e2e@example.invalid", ...args]);
+    execFileSync("git", ["-C", dir, "-c", "commit.gpgsign=false", "-c", "user.name=rig e2e", "-c", "user.email=e2e@example.invalid", ...args]);
   git("init", "-q");
   writeFileSync(join(dir, "README.md"), "demo\n");
   git("add", ".");

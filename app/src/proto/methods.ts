@@ -19,6 +19,17 @@ import type { AgentSpawnParams } from "./AgentSpawnParams";
 import type { AuthParams } from "./AuthParams";
 import type { AuthResult } from "./AuthResult";
 import type { BuildStartParams } from "./BuildStartParams";
+import type { CodexAccountResult } from "./CodexAccountResult";
+import type { CodexCancelParams } from "./CodexCancelParams";
+import type { CodexEventParams } from "./CodexEventParams";
+import type { CodexLoginResult } from "./CodexLoginResult";
+import type { CodexModelsResult } from "./CodexModelsResult";
+import type { CodexThreadParams } from "./CodexThreadParams";
+import type { CodexThreadResult } from "./CodexThreadResult";
+import type { CodexTurnParams } from "./CodexTurnParams";
+import type { CodexTurnResult } from "./CodexTurnResult";
+import type { CodexWorktreeParams } from "./CodexWorktreeParams";
+import type { CodexWorktreeResult } from "./CodexWorktreeResult";
 import type { DuoSimulators } from "./DuoSimulators";
 import type { JobDetail } from "./JobDetail";
 import type { JobDiagnosticParams } from "./JobDiagnosticParams";
@@ -68,6 +79,15 @@ import type { XcodeListParams } from "./XcodeListParams";
 /** Every method: its params and result. */
 export type Methods = {
   "auth": { params: AuthParams; result: AuthResult };
+  "codex.start": { params: null; result: null };
+  "codex.stop": { params: null; result: null };
+  "codex.account": { params: null; result: CodexAccountResult };
+  "codex.login.start": { params: null; result: CodexLoginResult };
+  "codex.models": { params: null; result: CodexModelsResult };
+  "codex.thread.start": { params: CodexThreadParams; result: CodexThreadResult };
+  "codex.turn.start": { params: CodexTurnParams; result: CodexTurnResult };
+  "codex.turn.cancel": { params: CodexCancelParams; result: null };
+  "codex.worktree.create": { params: CodexWorktreeParams; result: CodexWorktreeResult };
   "node.info": { params: null; result: NodeInfo };
   "project.open": { params: ProjectPathParams; result: Project };
   "project.list": { params: null; result: Array<Project> };
@@ -126,6 +146,7 @@ export type Methods = {
 
 /** Every notification rigd pushes: its params. */
 export type Notifications = {
+  "codex.event": CodexEventParams;
   "agent.output": AgentOutputParams;
   "agent.exit": AgentExitParams;
   "job.started": JobInfo;

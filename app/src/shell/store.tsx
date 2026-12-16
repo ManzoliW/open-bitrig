@@ -4,7 +4,7 @@
 // Feature work: add new state or actions here as small, separate additions
 // (one block per feature, marked with a comment) so parallel branches merge.
 
-import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import type { AgentInfo } from "../proto/AgentInfo";
 import type { AgentSpawnParams } from "../proto/AgentSpawnParams";
@@ -50,6 +50,7 @@ export type Workspace = {
   nodeStartedAt: number | null;
   nodes: NodeListResult | null;
   projects: Project[];
+  openingProject: boolean;
   agents: AgentInfo[];
   jobs: Jobs;
   /** Run targets this machine or a connected node offers. */
@@ -66,9 +67,9 @@ export type Workspace = {
   clearError: () => void;
   openTab: (id: string) => void;
   closeTab: (id: string) => void;
-  setActive: (id: string) => void;
+  setActive: (id: string | null) => void;
   loadJob: (id: string) => Promise<void>;
-  openProject: (path: string) => Promise<void>;
+  openProject: (path: string) => Promise<Project | null>;
   closeProject: (path: string) => Promise<void>;
   spawn: (repo: string, cmd: string, branch: string, args: string) => Promise<boolean>;
   stopAgent: (id: string) => Promise<void>;
@@ -114,6 +115,8 @@ export function WorkspaceProvider({ client, children }: { client: RigClient; chi
   const [loaded, setLoaded] = useState(false);
   const [nodes, setNodes] = useState<NodeListResult | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
+  const [openingProjects, setOpeningProjects] = useState(0);
+  const projectRevision = useRef(0);
   const [agents, setAgents] = useState<AgentInfo[]>([]);
   const [tabs, setTabs] = useState<string[]>([]);
   const [active, setActive] = useState<string | null>(null);
@@ -122,6 +125,7 @@ export function WorkspaceProvider({ client, children }: { client: RigClient; chi
   const [pairing, setPairing] = useState<string | null>(null); // onboarding (stream D)
 
   const refresh = useCallback(async () => {
+    const revision = projectRevision.current;
     try {
       const [p, a, n, l] = await Promise.all([
         client.call("project.list", null),
@@ -129,7 +133,7 @@ export function WorkspaceProvider({ client, children }: { client: RigClient; chi
         client.call("node.info", null),
         client.call("node.list", null),
       ]);
-      setProjects(p);
+      if (revision === projectRevision.current) setProjects(p);
       setAgents(a);
       setNode(n);
       setNodeStartedAt(Date.now() - n.uptime_ms);
@@ -146,7 +150,7 @@ export function WorkspaceProvider({ client, children }: { client: RigClient; chi
     const offs = [
       client.on("agent.changed", (agent) => setAgents((list) => upsertAgent(list, agent))),
       client.on("agent.removed", ({ id }) => setAgents((list) => removeAgent(list, id))),
-      client.on("project.changed", ({ projects }) => setProjects(projects)),
+      client.on("project.changed", ({ projects }) => { projectRevision.current++; setProjects(projects); }),
       client.on("node.changed", (list) => setNodes(list)),
     ];
     void refresh();
@@ -186,6 +190,7 @@ export function WorkspaceProvider({ client, children }: { client: RigClient; chi
     nodeStartedAt,
     nodes,
     projects,
+    openingProject: openingProjects > 0,
     agents,
     jobs,
     targets,
@@ -201,18 +206,25 @@ export function WorkspaceProvider({ client, children }: { client: RigClient; chi
     setActive,
     loadJob: load,
     openProject: async (path) => {
+      setOpeningProjects((count) => count + 1);
       try {
         const project = await client.call("project.open", { path });
         setError(null);
         // project.changed follows; show it now all the same.
-        setProjects((list) => (list.some((p) => p.path === project.path) ? list : [...list, project]));
+        projectRevision.current++;
+        setProjects((list) => (list.some((p) => p.path === project.path) ? list.map((p) => p.path === project.path ? project : p) : [...list, project]));
+        return project;
       } catch (e) {
         report(e);
+        return null;
+      } finally {
+        setOpeningProjects((count) => count - 1);
       }
     },
     closeProject: async (path) => {
       try {
         await client.call("project.close", { path });
+        projectRevision.current++;
         setProjects((list) => list.filter((p) => p.path !== path));
       } catch (e) {
         report(e);

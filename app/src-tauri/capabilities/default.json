@@ -3,5 +3,5 @@
   "identifier": "default",
   "description": "The main window: core APIs, the folder picker behind \"Add project\", and desktop notifications when an agent needs the user. The app's own `connection` command needs no permission.",
   "windows": ["main"],
-  "permissions": ["core:default", "dialog:allow-open", "notification:default"]
+  "permissions": ["core:default", "core:window:allow-start-dragging", "dialog:allow-open", "notification:default"]
 }

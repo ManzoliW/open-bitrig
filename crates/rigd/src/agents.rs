@@ -38,6 +38,22 @@ fn now_ms() -> Option<u64> {
         .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
+/// Finder-launched apps do not inherit a user's shell PATH. Anthropic's
+/// native installer uses ~/.local/bin; prefer that exact binary when asked
+/// for Claude Code, without altering PATH or resolving arbitrary commands.
+fn agent_program(cmd: &str) -> String {
+    if cmd == "claude"
+        && let Some(path) = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .map(|home| home.join(".local").join("bin").join("claude"))
+        && path.is_file()
+        && let Some(path) = path.to_str()
+    {
+        return path.to_owned();
+    }
+    cmd.to_owned()
+}
+
 /// One session and what `rigd` knows about it.
 struct Entry {
     info: AgentInfo,
@@ -126,14 +142,24 @@ impl Agents {
             }
         };
 
-        let tree = worktree::create(
-            params.repo.as_ref(),
-            &branch,
-            params.base.as_deref(),
-            &self.worktrees_root,
-        )
-        .await
-        .map_err(|e| RpcError::failed(e.to_string()))?;
+        // An explicit checkout must never be silently replaced by the HEAD of
+        // an existing branch with the requested name.
+        let tree = if params.branch.is_none() || params.checkout.is_some() {
+            let base = match &params.base {
+                Some(base) => base.clone(),
+                None => worktree::head(params.repo.as_ref()).await.map_err(failed)?,
+            };
+            worktree::create_new(params.repo.as_ref(), &branch, &base, &self.worktrees_root).await
+        } else {
+            worktree::create(
+                params.repo.as_ref(),
+                &branch,
+                params.base.as_deref(),
+                &self.worktrees_root,
+            )
+            .await
+        }
+        .map_err(failed)?;
         let base = worktree::head(&tree.path)
             .await
             .map_err(|e| RpcError::failed(e.to_string()))?;
@@ -147,7 +173,7 @@ impl Agents {
         };
 
         let session = Session::spawn(SpawnOptions {
-            cmd: params.cmd.clone(),
+            cmd: agent_program(&params.cmd),
             args: params.args.clone(),
             cwd: tree.path.clone(),
             env: vec![

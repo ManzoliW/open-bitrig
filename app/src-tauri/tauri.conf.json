@@ -10,14 +10,15 @@
   },
   "app": {
     "withGlobalTauri": false,
+    "macOSPrivateApi": true,
     "windows": [
       {
-        "title": "rig",
+        "title": "OpenBitRig",
         "width": 1200,
         "height": 780,
         "minWidth": 720,
         "minHeight": 480,
-        "backgroundColor": "#15171c",
+        "backgroundColor": "#eeedf0",
         "dragDropEnabled": false
       }
     ],

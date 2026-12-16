@@ -56,7 +56,9 @@ export function desktopCommands(): Command[] {
     },
   ];
   const login = autostartEnabled();
-  if (login !== null)
+  // macOS does not enable a login item; still allow removing a previous one.
+  const isMac = /Mac/i.test(navigator.platform);
+  if (login !== null && (login || !isMac))
     list.push({
       id: "autostart",
       label: login ? "Don't open rig at login" : "Open rig at login",

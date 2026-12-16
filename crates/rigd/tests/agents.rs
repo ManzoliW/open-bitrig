@@ -23,6 +23,7 @@ fn spawn_params(repo: &std::path::Path, cmd: &str, args: &[&str]) -> AgentSpawnP
         cmd: cmd.into(),
         args: args.iter().map(|a| (*a).to_owned()).collect(),
         repo: repo.to_string_lossy().into_owned(),
+        checkout: None,
         branch: None,
         base: None,
         cols: 80,

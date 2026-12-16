@@ -3,7 +3,7 @@
 // on its own with the Issues, the Issues link to the editor, the log search
 // and Ctrl+J. With SHOTS=<folder>, also saves screenshots in both themes.
 
-import { expect, test, type Page, type WebSocketRoute } from "@playwright/test";
+import { expect, test, type Page, type WebSocketRoute } from "./panels";
 import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 
@@ -121,7 +121,9 @@ async function mockRigd(page: Page, onReady?: (scene: Scene) => void) {
             : { jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: `not in this test: ${msg.method}` } },
         ),
       );
-      if (msg.method === "auth") setTimeout(() => onReady?.({ send }), 300);
+      // The workspace's socket lists jobs; Home opens others (for the model
+      // list) that must not take its place.
+      if (msg.method === "job.list") setTimeout(() => onReady?.({ send }), 300);
     });
   });
 }
@@ -156,12 +158,13 @@ for (const scheme of ["dark", "light"] as const) {
     let scene: Scene | undefined;
     await mockRigd(page, (s) => (scene = s));
     await open(page, scheme);
-    await expect(page.locator(".drawer.collapsed")).toBeVisible();
     await expect.poll(() => scene !== undefined).toBe(true);
 
     // The build starts: its tab opens from the sidebar, then it fails.
     scene!.send("job.started", info("2", "build", "running", Date.now() - 12_000));
     await page.locator(".job-item", { hasText: "HelloRig (Debug)" }).click();
+    // The drawer shows with a tab open, still hidden.
+    await expect(page.locator(".drawer.collapsed")).toBeVisible();
     await expect(page.locator(".bv-progress.on")).toBeVisible();
     scene!.send("job.log", { job_id: "2", text: buildLog(40).split("\n").slice(0, 30).join("\n") + "\n" });
     await expect(page.locator(".build-view:visible .log-line").nth(20)).toBeVisible();

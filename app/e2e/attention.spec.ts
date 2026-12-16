@@ -2,7 +2,7 @@
 // other's changes at once, without the old 2 s poll; an agent that rings the
 // bell gets a badge and a count in the title until its tab is shown.
 
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page, connected } from "./panels";
 import { startRigd, testRepo, type Rigd } from "./rigd";
 
 let rigd: Rigd;
@@ -51,7 +51,7 @@ async function rpc(method: string, params: unknown): Promise<unknown> {
 
 async function open(page: Page) {
   await page.goto(`${rigd.base}/#token=${rigd.token}`);
-  await expect(page.locator(".statusbar")).toBeVisible();
+  await connected(page);
 }
 
 test("a second window sees projects and agents change at once", async ({ context }) => {
@@ -102,7 +102,7 @@ test("an agent that rings the bell is badged until its tab is shown", async ({ p
   await expect(row).toBeVisible(PUSHED);
   await expect(row.locator(".attention-badge")).toBeVisible({ timeout: 10_000 });
   await expect(page).toHaveTitle("(1) rig");
-  await expect(page.locator(".attention-count")).toHaveText("1 agent needs you");
+  // (The status bar's count shows with a tab open; Home has none.)
 
   // Showing it, in a focused window, marks it seen.
   await row.click();

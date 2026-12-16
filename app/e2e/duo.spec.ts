@@ -5,11 +5,11 @@
 //
 // DUO_SHOTS=<folder> also saves screenshots of each posture in both themes.
 
-import { expect, test, type Page, type WebSocketRoute } from "@playwright/test";
+import { expect, test, type Page, type WebSocketRoute, connected, workspace } from "./panels";
 import { join } from "node:path";
 import { deflateSync } from "node:zlib";
 import type { JobInfo } from "../src/proto/JobInfo";
-import { startRigd, type Rigd } from "./rigd";
+import { startRigd, testRepo, type Rigd } from "./rigd";
 
 let rigd: Rigd;
 
@@ -115,7 +115,9 @@ async function open(page: Page, jobs: JobInfo[]): Promise<Fake> {
   // exists goes straight to rigd, and `ready` never comes (it hung slow
   // macOS runners for the whole test timeout).
   await page.routeWebSocket(/\/rpc$/, (socket) => {
-    fake.socket = socket;
+    // The workspace's own socket carries frames and notifications. Home
+    // opens others (for the model list) that must not take its place.
+    fake.socket ??= socket;
     const server = socket.connectToServer();
     const reply = (id: number, result: unknown) => socket.send(JSON.stringify({ jsonrpc: "2.0", id, result }));
     const sim = (udid: string) => [cover, inner].find((s) => s.udid === udid);
@@ -123,6 +125,7 @@ async function open(page: Page, jobs: JobInfo[]): Promise<Fake> {
       const call = typeof message === "string" ? JSON.parse(message) : null;
       switch (call?.method) {
         case "job.list":
+          fake.socket = socket;
           return reply(call.id, jobs);
         case "node.info":
           // A paired Mac's target, so the toolbar offers the Duo.
@@ -136,6 +139,7 @@ async function open(page: Page, jobs: JobInfo[]): Promise<Fake> {
             targets: ["ios-sim"],
           });
         case "sim.stream.start":
+          fake.socket = socket;
           fake.started.push(call.params.simulator);
           return reply(call.id, { stream: STREAMS[call.params.simulator], simulator: sim(call.params.simulator) });
         case "sim.stream.stop":
@@ -156,7 +160,7 @@ async function open(page: Page, jobs: JobInfo[]): Promise<Fake> {
   });
   await page.goto(`${rigd.base}/#token=${rigd.token}`);
   await ready;
-  await expect(page.getByText("this machine", { exact: true })).toBeVisible();
+  await connected(page);
   return fake;
 }
 
@@ -250,6 +254,11 @@ test("a Duo run streams both simulators and folds between them", async ({ page }
 
 test("the toolbar offers the emulated iPhone Duo with an iOS target", async ({ page }) => {
   await open(page, []);
+  // The run target is picked in the toolbar's Build settings, which show
+  // with a tab open: a chat for a project.
+  await page.getByPlaceholder("Add project").fill(testRepo(rigd.home));
+  await page.getByPlaceholder("Add project").press("Enter");
+  await workspace(page, "demo");
   const target = page.getByRole("combobox", { name: "Run target" });
   await expect(target.locator("option", { hasText: "iPhone Duo (emulated)" })).toHaveCount(1);
 });

@@ -1,8 +1,11 @@
-// First run: the welcome card with its steps, pairing from the UI, and
-// adding a project, which hides the card.
+// First run: the app opens on Home with the sidebar and the preview closed
+// (decision 017). Adding a project from the sidebar, opening a chat for it,
+// then this machine's details and pairing a Mac from the status bar.
 
+// Not ./panels: this spec is about the first run, before any panel is open.
 import { expect, test } from "@playwright/test";
 import { startRigd, testRepo, type Rigd } from "./rigd";
+import { connected } from "./panels";
 
 let rigd: Rigd;
 
@@ -14,23 +17,50 @@ test.afterAll(async () => {
   await rigd?.stop();
 });
 
-test("the welcome card guides a first run", async ({ page }) => {
+test("a first run starts on Home and reaches a project, a chat and pairing", async ({ page }) => {
   const repo = testRepo(rigd.home);
   await page.goto(`${rigd.base}/#token=${rigd.token}`);
 
-  const welcome = page.getByRole("region", { name: "Welcome to rig" });
-  await expect(welcome).toBeVisible();
-  const step = (n: number) => welcome.locator(`[data-step="${n}"]`);
-  await expect(step(1).getByRole("img", { name: "done" })).toBeVisible();
-  await expect(step(1)).toContainText("Connected to");
+  // Home, with both panels closed.
+  await expect(page.getByRole("heading", { name: "What app do you want to build?" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Show sidebar" })).toHaveAttribute("aria-pressed", "false");
+  await expect(page.locator(".sidebar")).toBeHidden();
 
-  // Step 2 on a PC: pair a Mac, or skip it for Android only.
+  // The sidebar shows this machine once rigd answers, and adds a project.
+  await page.getByRole("button", { name: "Show sidebar" }).click();
+  await connected(page);
+  await page.getByPlaceholder("Add project").fill(repo);
+  await page.getByPlaceholder("Add project").press("Enter");
+  await expect(page.locator(".project-name", { hasText: "demo" })).toBeVisible();
+
+  // The project row folds, and its actions have names.
+  const sidebar = page.getByRole("complementary");
+  const toggle = page.getByRole("button", { name: /^demo, 0 branches/ });
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  // Its actions show over the right of the row on hover: click the chevron.
+  await toggle.click({ position: { x: 12, y: 12 } });
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  for (const name of ["New chat for demo", "+ Agent", "Build", "Remove"]) {
+    await expect(sidebar.getByRole("button", { name, exact: true })).toHaveCount(1);
+  }
+
+  // A chat opens the workspace: its tab, and the status bar.
+  await sidebar.getByRole("button", { name: "New chat for demo", exact: true }).click();
+  await expect(page.locator(".tab.active")).toContainText("Chat · demo");
+  await expect(page.locator(".statusbar")).toBeVisible();
+
+  // The status bar opens this machine's details.
+  await page.locator(".statusbar").getByText("this machine", { exact: true }).click();
+  const details = page.getByRole("dialog", { name: "Node details" });
+  await expect(details).toContainText("System");
+  await page.keyboard.press("Escape");
+  await expect(details).toBeHidden();
+
+  // On a PC with no Mac paired, it offers to pair one; the dialog checks
+  // the code before it lets you pair. (A Mac builds for itself.)
   const info = await page.evaluate(() => navigator.platform);
   if (!/^Mac/.test(info)) {
-    await expect(step(2).getByRole("img", { name: "to do" })).toBeVisible();
-
-    // The dialog checks the code before it lets you pair.
-    await step(2).getByRole("button", { name: "Pair a Mac…" }).click();
+    await page.locator(".statusbar").getByText("Pair a Mac…").click();
     const dialog = page.getByRole("dialog", { name: "Pair a Mac" });
     await expect(dialog).toBeVisible();
     await dialog.getByLabel("Pairing code").fill("rig node add mac-rig.local abcd-efgh-ugzm-hvhf");
@@ -41,43 +71,20 @@ test("the welcome card guides a first run", async ({ page }) => {
     await expect(dialog.getByRole("button", { name: "Pair", exact: true })).toBeDisabled();
     await page.keyboard.press("Escape");
     await expect(dialog).toBeHidden();
-
-    await step(2).getByRole("button", { name: "Android only — skip" }).click();
-    await expect(step(2).getByRole("img", { name: "skipped" })).toBeVisible();
   }
 
-  // The status bar opens this machine's details.
-  await page.getByText("this machine", { exact: true }).click();
-  const details = page.getByRole("dialog", { name: "Node details" });
-  await expect(details).toContainText("System");
-  await page.keyboard.press("Escape");
-  await expect(details).toBeHidden();
-
-  // Adding a project hides the card.
-  await page.getByPlaceholder("Add project").fill(repo);
-  await page.getByPlaceholder("Add project").press("Enter");
-  await expect(page.locator(".project-name", { hasText: "demo" })).toBeVisible();
-  await expect(welcome).toBeHidden();
-
-  // The project row folds, and its actions have names.
-  const sidebar = page.getByRole("complementary");
-  const toggle = page.getByRole("button", { name: /^demo, 0 branches/ });
-  await expect(toggle).toHaveAttribute("aria-expanded", "true");
-  await toggle.click();
-  await expect(toggle).toHaveAttribute("aria-expanded", "false");
-  for (const name of ["+ Agent", "Build", "Remove"]) {
-    await expect(sidebar.getByRole("button", { name, exact: true })).toHaveCount(1);
-  }
+  // New chat goes back to Home; removing the project empties the list.
+  await page.getByRole("button", { name: "New chat", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "What app do you want to build?" })).toBeVisible();
   await sidebar.getByRole("button", { name: "Remove", exact: true }).click();
   await expect(page.locator(".project-name", { hasText: "demo" })).toBeHidden();
 });
 
-test("a dismissed welcome stays dismissed", async ({ page }) => {
+test("an opened sidebar stays open after a reload", async ({ page }) => {
   await page.goto(`${rigd.base}/#token=${rigd.token}`);
-  const welcome = page.getByRole("region", { name: "Welcome to rig" });
-  await welcome.getByRole("button", { name: "Dismiss the welcome" }).click();
-  await expect(welcome).toBeHidden();
+  await page.getByRole("button", { name: "Show sidebar" }).click();
+  await connected(page);
   await page.reload();
-  await expect(page.getByText("this machine", { exact: true })).toBeVisible();
-  await expect(welcome).toBeHidden();
+  await expect(page.getByRole("button", { name: "Hide sidebar" })).toHaveAttribute("aria-pressed", "true");
+  await connected(page);
 });
