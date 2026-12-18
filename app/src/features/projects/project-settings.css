@@ -1,0 +1,11 @@
+.project-settings { max-height: min(720px, calc(100vh - 32px)); overflow-y: auto; color: var(--text); background: var(--panel); border-color: var(--line); }
+.project-settings-content { display: grid; gap: 16px; }
+.project-settings-section { padding-top: 14px; border-top: 1px solid var(--line); }
+.project-settings-section h3, .project-settings-section summary { margin: 0; font-size: 13px; font-weight: 600; }
+.project-settings-section summary { cursor: pointer; }
+.project-settings-label { display: block; margin: 12px 0 6px; font-size: 12px; font-weight: 600; }
+.project-settings-save { display: flex; align-items: center; gap: 10px; margin-top: 14px; font-size: 12px; color: var(--muted); }
+.project-settings-section p { margin: 6px 0 10px; color: var(--muted); font-size: 12px; line-height: 1.5; }
+.project-settings-section .project-settings-path { overflow-wrap: anywhere; user-select: text; }
+.project-settings-section .spawn { margin-top: 12px; }
+.project-settings-actions { display: flex; gap: 8px; }

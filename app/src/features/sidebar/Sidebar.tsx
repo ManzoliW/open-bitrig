@@ -1,23 +1,21 @@
 // Projects, their agents, and recent builds.
 
-import { useEffect, useRef, useState } from "react";
+import { Suspense, useEffect, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
-import { ChevronRight, FolderGit2, FolderPlus, GitBranch, Hammer, Laptop, MessageSquare, Plus, Search, X } from "lucide-react";
+import { ChevronRight, FolderGit2, FolderPlus, GitBranch, Laptop, MoreHorizontal, Plus, Search } from "lucide-react";
 import type { AgentInfo } from "../../proto/AgentInfo";
 import type { Project } from "../../proto/Project";
 import { sortedJobs } from "../../lib/jobs";
-import { joinPath } from "../../lib/targets";
 import { BUILD_TAB, useWorkspace } from "../../shell/store";
 import { AgentList } from "../agents/AgentList";
-import { NewAgentButton } from "../agents/NewAgentButton";
-import { BuildForm } from "../build/BuildForm";
+import { ProjectSettings } from "../projects/ProjectSettings";
+import { NewAgentDialog } from "../../shell/lazy";
+import { IconTooltip } from "../../components/ui/icon-tooltip";
 import { BuildList } from "../build/BuildList";
 import { ADD_PROJECT_INPUT, addProject, inDesktopApp, readCollapsed, writeCollapsed } from "./folders";
 import "./sidebar.css";
 
-let nextChat = 0;
-
-export function Sidebar({ onSearch }: { onSearch: () => void }) {
+export function Sidebar({ onSearch, onNew }: { onSearch: () => void; onNew: (projectPath?: string) => void }) {
   const ws = useWorkspace();
   const sidebarRef = useRef<HTMLElement>(null);
   const [narrow, setNarrow] = useState(false);
@@ -59,7 +57,7 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
         <span>{ws.node?.name ?? "This machine"}</span>
       </div>
       <nav className="sb-navigation" aria-label="Workspace">
-        <button className={`sb-nav-item ${ws.active === null ? "selected" : ""}`} onClick={() => ws.setActive(null)}>
+        <button className={`sb-nav-item ${ws.active === null ? "selected" : ""}`} onClick={() => onNew()}>
           <Plus size={17} /> New
         </button>
         <button className="sb-nav-item" onClick={onSearch}>
@@ -83,6 +81,7 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
             agents={ws.agents.filter((a) => a.repo === project.path)}
             collapsed={collapsed.has(project.path)}
             onToggle={() => toggle(project.path)}
+            onNew={() => onNew(project.path)}
           />
         ))}
         {others.length > 0 && (
@@ -118,17 +117,16 @@ export function IconButton({
   children: ReactNode;
 }) {
   return (
-    <button
+    <IconTooltip label={label} disabled={disabled}><button
       type="button"
       className={`icon-btn ${pressed ? "pressed" : ""}`}
       aria-label={label}
       aria-pressed={pressed}
       disabled={disabled}
-      title={label}
       onClick={onClick}
     >
       {children}
-    </button>
+    </button></IconTooltip>
   );
 }
 
@@ -160,20 +158,23 @@ function ProjectSection({
   agents,
   collapsed,
   onToggle,
+  onNew,
 }: {
   project: Project;
   agents: AgentInfo[];
   collapsed: boolean;
   onToggle: () => void;
+  onNew: () => void;
 }) {
   const ws = useWorkspace();
-  const [building, setBuilding] = useState(false);
+  const [settings, setSettings] = useState(false);
+  const [advancedAgent, setAdvancedAgent] = useState(false);
   const running = agents.filter((a) => a.status.state === "running").length;
-  const open = !collapsed || building;
+  const open = !collapsed;
 
   return (
     <section className="sb-project project" data-project-path={project.path}>
-      <div className={`sb-row ${building ? "has-panel" : ""}`} title={`Project: ${project.path}\nCheckout: ${project.selected_checkout ?? project.path}`}>
+      <div className="sb-row" title={`Project: ${project.path}\nCheckout: ${project.selected_checkout ?? project.path}`}>
         <button
           type="button"
           className="sb-toggle"
@@ -195,29 +196,16 @@ function ProjectSection({
           )}
         </button>
         <span className="sb-actions">
-          <IconButton disabled={ws.openingProject} label={`New chat for ${project.name}`} onClick={() => ws.openTab(`chat:${encodeURIComponent(project.path)}:${encodeURIComponent(project.selected_checkout ?? project.path)}:${++nextChat}`)}>
-            <MessageSquare size={13} />
+          <IconButton disabled={ws.openingProject} label={`New chat for ${project.name}`} onClick={onNew}>
+            <Plus size={15} />
           </IconButton>
-          {/* Stream E's new-agent dialog; its button keeps the name "+ Agent". */}
-          <span className="sb-new-agent" title="New agent">
-            <NewAgentButton repo={project.path} />
-          </span>
-          <IconButton label="Build" pressed={building} onClick={() => setBuilding((b) => !b)}>
-            <Hammer size={13} />
-          </IconButton>
-          <IconButton label="Remove" onClick={() => void ws.closeProject(project.path)}>
-            <X size={14} />
+          <IconButton label={`Settings for ${project.name}`} onClick={() => setSettings(true)}>
+            <MoreHorizontal size={16} />
           </IconButton>
         </span>
       </div>
-      {building && (
-        <BuildForm
-          targets={ws.targets}
-          onBuild={(folder, o) => ws.build(joinPath(project.path, folder), o)}
-          onRun={(folder, o) => ws.run(joinPath(project.path, folder), o)}
-          onDone={() => setBuilding(false)}
-        />
-      )}
+      {settings && <ProjectSettings project={project} onClose={() => setSettings(false)} onAdvancedAgent={() => { setSettings(false); setAdvancedAgent(true); }} />}
+      {advancedAgent && <Suspense fallback={null}><NewAgentDialog repo={project.path} onClose={() => setAdvancedAgent(false)} /></Suspense>}
       {open && (
         <div className="sb-children">
           <AgentList agents={agents} active={ws.active} onSelect={ws.openTab} />

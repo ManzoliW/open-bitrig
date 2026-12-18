@@ -40,7 +40,9 @@ async function openWithAgent(page: Page) {
   await expect(page.locator(".project-name", { hasText: "demo" })).toBeVisible();
 
   await page.locator(".sb-row", { has: page.locator(".project-name", { hasText: "demo" }) }).hover();
-  await page.getByRole("button", { name: "+ Agent" }).click();
+  await page.getByRole("button", { name: "Settings for demo" }).click();
+  await page.getByRole("dialog", { name: "Project settings" }).getByText("Advanced", { exact: true }).click();
+  await page.getByRole("button", { name: "Open agent options" }).click();
   const dialog = page.getByRole("dialog", { name: "New agent" });
   await expect(dialog).toBeVisible();
   await expect(dialog.getByRole("button", { name: /Claude Code/ })).toBeVisible();
@@ -92,7 +94,9 @@ test("the Changes view shows what an agent did", async ({ page }) => {
       await page.screenshot({ path: `${shots}/streamE-terminal-${scheme}.png` });
     }
     await page.locator(".sb-row", { has: page.locator(".project-name", { hasText: "demo" }) }).hover();
-    await page.getByRole("button", { name: "+ Agent" }).click();
+    await page.getByRole("button", { name: "Settings for demo" }).click();
+  await page.getByRole("dialog", { name: "Project settings" }).getByText("Advanced", { exact: true }).click();
+  await page.getByRole("button", { name: "Open agent options" }).click();
     for (const scheme of ["dark", "light"] as const) {
       await page.emulateMedia({ colorScheme: scheme });
       await page.screenshot({ path: `${shots}/streamE-dialog-${scheme}.png` });

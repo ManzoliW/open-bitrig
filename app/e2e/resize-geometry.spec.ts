@@ -41,6 +41,36 @@ test("resize cursor stays on the actual edge while hovering and dragging", async
   }
 });
 
+test("command palette stays above both resize edges and releases them when closed", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.setViewportSize({ width: 1200, height: 780 });
+  await page.goto(`${base}/e2e/fixtures/visual.html`);
+  await page.getByRole("button", { name: "Show sidebar" }).click();
+  await page.getByRole("button", { name: "Show preview" }).click();
+  await page.keyboard.press("ControlOrMeta+k");
+  const dialog = page.getByRole("dialog", { name: "Command palette" });
+  await expect(dialog).toBeVisible();
+  const paletteBox = (await dialog.boundingBox())!;
+  for (const side of ["sidebar", "preview"] as const) {
+    const splitter = page.getByRole("separator", { name: `Resize the ${side}` });
+    const edge = (await splitter.boundingBox())!;
+    const x = edge.x, y = paletteBox.y + paletteBox.height / 2;
+    const hit = await page.evaluate(({ x, y }) => {
+      const element = document.elementFromPoint(x, y);
+      return { palette: !!element?.closest(".palette-backdrop"), splitter: !!element?.closest(".splitter") };
+    }, { x, y });
+    expect(hit, `${side} edge must be beneath the palette layer`).toEqual({ palette: true, splitter: false });
+    await page.mouse.move(x, y);
+    await expect(page.locator(".workspace")).not.toHaveAttribute("data-resize-active", "true");
+  }
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  const splitter = page.getByRole("separator", { name: "Resize the sidebar" });
+  const edge = (await splitter.boundingBox())!;
+  await page.mouse.move(edge.x, edge.y + edge.height / 2);
+  await expect(page.locator(".workspace")).toHaveAttribute("data-resize-active", "true");
+});
+
 test("preview tabs match the toggle height and are centered over the panel", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.setViewportSize({ width: 1200, height: 780 });

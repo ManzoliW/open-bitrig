@@ -81,9 +81,11 @@ test("a project and draft enter a chat without starting a provider", async ({ pa
   expect(overflow).toBe(false);
   await start.click();
   await expect(page.locator(".agent-chat:visible").getByLabel("Message", { exact: true })).toHaveValue(draft);
-  await expect(page.locator(".agent-chat:visible").getByLabel("Message", { exact: true })).toBeDisabled();
+  await expect(page.locator(".agent-chat:visible").getByLabel("Message", { exact: true })).toBeEnabled();
+  await expect(page.locator(".agent-chat:visible").getByRole("button", { name: "Send message" })).toBeDisabled();
+  await page.locator(".agent-chat:visible summary").click();
   await expect(page.locator(".agent-chat:visible").getByText("/fixture/open-bitrig-feature", { exact: false })).toBeVisible();
-  await expect(page.locator(".agent-chat:visible").getByRole("button", { name: "Connect", exact: true })).toBeVisible();
+  await expect(page.locator(".agent-chat:visible").getByRole("button", { name: "Connect Codex", exact: true })).toBeVisible();
   await expect(page.getByText("Fixture response", { exact: false })).toHaveCount(0);
 });
 
@@ -94,7 +96,7 @@ test("selects a discovered Codex model before opening the conversation", async (
   await page.getByLabel("Describe what you want to build").fill("Test selection");
   await page.getByLabel("Choose a project").selectOption("/fixture/open-bitrig");
   await page.getByRole("button", { name: "Continue" }).click();
-  await page.locator(".agent-chat:visible").getByRole("button", { name: "Connect", exact: true }).click();
+  await page.locator(".agent-chat:visible").getByRole("button", { name: "Connect Codex", exact: true }).click();
   await expect(page.locator(".agent-chat:visible").getByLabel("Model")).toHaveValue("fixture-model-b");
   await expect(page.locator(".agent-chat:visible").getByLabel("Message", { exact: true })).toHaveValue("Test selection");
   await page.locator(".agent-chat:visible").getByRole("button", { name: "Send message" }).click();
@@ -145,7 +147,7 @@ test("new project uses the primary action and cancel preserves draft and model",
   await page.getByRole("button", { name: "Continue" }).click();
   const chat = page.locator(".agent-chat:visible");
   await expect(chat.getByLabel("Message", { exact: true })).toHaveValue("Build a small idea");
-  await chat.getByRole("button", { name: "Connect", exact: true }).click();
+  await chat.getByRole("button", { name: "Connect Codex", exact: true }).click();
   await expect(chat.getByLabel("Model")).toHaveValue("fixture-model-b");
   expect(await invocations()).not.toContain("create_project");
 });
@@ -211,8 +213,9 @@ test("creating a project carries the draft and model into its new chat", async (
   await dialog.getByRole("button", { name: "Create project" }).click();
   const chat = page.locator(".agent-chat:visible");
   await expect(chat.getByLabel("Message", { exact: true })).toHaveValue("An offline journal");
+  await chat.locator("summary").click();
   await expect(chat.getByText("/fixture/projects/NewIdea", { exact: false })).toBeVisible();
-  await chat.getByRole("button", { name: "Connect", exact: true }).click();
+  await chat.getByRole("button", { name: "Connect Codex", exact: true }).click();
   await expect(chat.getByLabel("Model")).toHaveValue("fixture-model-b");
   const calls = await page.evaluate(() => (window as unknown as { __testInvocations: {command: string; args: unknown}[] }).__testInvocations);
   expect(calls.filter(call => call.command === "create_project")).toEqual([{ command: "create_project", args: { name: "NewIdea", parent: "/fixture/projects" } }]);

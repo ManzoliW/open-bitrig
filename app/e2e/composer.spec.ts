@@ -43,10 +43,11 @@ test("chat prompt sizes restored draft and resets after sending", async ({ page 
   const chat = page.locator(".agent-chat:visible");
   const input = chat.getByLabel("Message", { exact: true });
   await expect(input).toHaveValue(draft);
-  await expect(input).toBeDisabled();
+  await expect(input).toBeEnabled();
+  await expect(chat.getByRole("button", { name: "Send message" })).toBeDisabled();
   const expanded = await height(input);
   expect(expanded).toBeGreaterThan(54);
-  await chat.getByRole("button", { name: "Connect", exact: true }).click();
+  await chat.getByRole("button", { name: "Connect Codex", exact: true }).click();
   await expect(input).toBeEnabled();
   await chat.getByRole("button", { name: "Send message" }).click();
   await expect(page.getByText("Fixture response:", { exact: false })).toBeVisible();
@@ -80,7 +81,7 @@ test("reopening a mounted chat restores the edited prompt and its height", async
   await page.getByLabel("Choose a project").selectOption("/fixture/open-bitrig");
   await page.getByRole("button", { name: "Continue" }).click();
   const chat = page.locator(".agent-chat:visible");
-  await chat.getByRole("button", { name: "Connect", exact: true }).click();
+  await chat.getByRole("button", { name: "Connect Codex", exact: true }).click();
   const input = chat.getByLabel("Message", { exact: true });
   const draft = Array.from({ length: 7 }, (_, i) => `Retained line ${i}`).join("\n");
   await input.fill(draft);

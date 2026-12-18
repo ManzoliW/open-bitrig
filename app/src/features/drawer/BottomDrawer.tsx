@@ -5,6 +5,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, ChevronUp, CircleX, TriangleExclamationPoint } from "lucide-react";
+import { IconTooltip } from "../../components/ui/icon-tooltip";
 import { sortedJobs, type JobState } from "../../lib/jobs";
 import { BUILD_TAB, useWorkspace } from "../../shell/store";
 import { Splitter, usePaneSize } from "../../ui/Splitter";
@@ -144,14 +145,13 @@ export function BottomDrawer() {
       )}
       {drawer.open && tab === "build" && <LogActions controls={buildControls} />}
       {drawer.open && tab === "app" && <LogActions controls={appControls} />}
-      <button
+      <IconTooltip label={drawer.open ? "Hide the drawer (Ctrl+J)" : "Show the drawer (Ctrl+J)"}><button
         className="out-btn"
-        title={drawer.open ? "Hide the drawer (Ctrl+J)" : "Show the drawer (Ctrl+J)"}
         aria-label={drawer.open ? "Hide the drawer" : "Show the drawer"}
         onClick={toggleDrawer}
       >
         {drawer.open ? <ChevronDown size={14} /> : <ChevronUp size={14} />}
-      </button>
+      </button></IconTooltip>
     </div>
   );
 

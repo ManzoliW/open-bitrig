@@ -1,4 +1,4 @@
-// The future tabs are announced without pretending to implement their content.
+// The right panel exposes keyboard-accessible views at supported sizes.
 import { expect, test } from "@playwright/test";
 import { createServer, type ViteDevServer } from "vite";
 
@@ -14,22 +14,26 @@ test.beforeAll(async () => {
 });
 test.afterAll(async () => { await server?.close(); });
 
-test("the right panel exposes its available and future tabs", async ({ page }) => {
+test("the right panel switches between its views", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.setViewportSize({ width: 1200, height: 780 });
   await page.goto(`${base}/e2e/fixtures/visual.html`);
   await page.getByRole("button", { name: "Show preview" }).click();
   const preview = page.getByRole("tab", { name: "Preview", exact: true });
-  const files = page.getByRole("tab", { name: "Files (coming soon)", exact: true });
-  const diffs = page.getByRole("tab", { name: "Changes (coming soon)", exact: true });
+  const files = page.getByRole("tab", { name: "Files", exact: true });
+  const diffs = page.getByRole("tab", { name: "Changes", exact: true });
   await expect(preview).toHaveAttribute("aria-selected", "true");
   for (const tab of [files, diffs]) {
-    await expect(tab).toBeDisabled();
-    await expect(tab).toHaveAttribute("title", /coming soon/i);
+    await expect(tab).toBeEnabled();
   }
   await preview.focus();
   await page.keyboard.press("ArrowRight");
-  await expect(preview).toHaveAttribute("aria-selected", "true");
+  await expect(files).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByText("Files will appear when this chat has a worktree.")).toBeVisible();
+  await page.keyboard.press("ArrowRight");
+  await expect(diffs).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByText("Start a conversation to create its worktree and see changes.")).toBeVisible();
+  await preview.click();
   await expect(page.getByText("No app running")).toBeVisible();
   for (const theme of ["light", "dark"]) {
     await page.evaluate((value) => { document.documentElement.dataset.theme = value; }, theme);

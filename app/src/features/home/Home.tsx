@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { ArrowUp, ChevronDown, Laptop, Monitor, Smartphone, SquarePlus, Tablet, Watch, Glasses } from "lucide-react";
 import { Button } from "../../components/ui/button";
+import { IconTooltip } from "../../components/ui/icon-tooltip";
 import { InputGroup } from "../../components/ui/input-group";
 import { NativeSelect, NativeSelectOption } from "../../components/ui/native-select";
 import { PromptInputTextarea } from "../../components/ai-elements/prompt-input";
@@ -14,6 +15,7 @@ type HomeProps = {
   onStart: (projectPath: string, draft: string, model: string) => void;
   onCreate: (draft: string, model: string) => void;
   busy?: boolean;
+  projectSelection?: { path: string; request: number };
 };
 
 const platforms = [
@@ -26,10 +28,11 @@ const platforms = [
 ];
 
 /** A draft is carried into a new conversation; it is never sent from here. */
-export function Home({ projects, onStart, onCreate, busy = false }: HomeProps) {
+export function Home({ projects, onStart, onCreate, busy = false, projectSelection }: HomeProps) {
   const [draft, setDraft] = useState("");
   // An empty selection means a new project; existing projects are explicit.
   const [selected, setSelected] = useState("");
+  useEffect(() => { if (projectSelection) setSelected(projectSelection.path); }, [projectSelection]);
   const [platform, setPlatform] = useState("");
   const [models, setModels] = useState<{ id: string; display_name: string }[]>([]);
   const [model, setModel] = useState("");
@@ -81,9 +84,9 @@ export function Home({ projects, onStart, onCreate, busy = false }: HomeProps) {
         <h1 id="home-title">What app do you want to build?</h1>
         <div className="home-platforms" role="group" aria-label="Optional target platform for the conversation">
           {platforms.map(({ name, icon: Icon }) => (
-            <Button key={name} type="button" variant="ghost" size="icon" className="home-platform" aria-label={name} title={`Add ${name} as context to your draft`} aria-pressed={platform === name} onClick={() => setPlatform(platform === name ? "" : name)}>
+            <IconTooltip key={name} label={`Add ${name} as context to your draft`}><Button type="button" variant="ghost" size="icon" className="home-platform" aria-label={name} aria-pressed={platform === name} onClick={() => setPlatform(platform === name ? "" : name)}>
               <Icon size={22} strokeWidth={1.8} aria-hidden="true" />
-            </Button>
+            </Button></IconTooltip>
           ))}
         </div>
       </div>
@@ -112,18 +115,20 @@ export function Home({ projects, onStart, onCreate, busy = false }: HomeProps) {
         <div className="home-actions">
           <div className="home-models">
             <label className="home-model"><span className="home-sr-only">Model</span><select value={model} onChange={event => setModel(event.target.value)}>
-              {!model && <option value="">Choose a model</option>}
-              {models.length > 0 && <optgroup label="Codex">{models.map(item => <option key={item.id} value={item.id}>{item.display_name}</option>)}</optgroup>}
-              <optgroup label="Claude Code · opens terminal"><option value="claude:default">Claude · Default</option><option value="claude:sonnet">Claude · Sonnet</option><option value="claude:opus">Claude · Opus</option><option value="claude:haiku">Claude · Haiku</option></optgroup>
+              {!model && <option value="">Choose an AI model</option>}
+              {models.length > 0 && <optgroup label="Codex · chat">{models.map(item => <option key={item.id} value={item.id}>Codex · {item.display_name}</option>)}</optgroup>}
+              <optgroup label="Claude Code · terminal"><option value="claude:default">Claude · Default</option><option value="claude:sonnet">Claude · Sonnet</option><option value="claude:opus">Claude · Opus</option><option value="claude:haiku">Claude · Haiku</option></optgroup>
             </select><ChevronDown size={13} aria-hidden="true" /></label>
-            {modelStatus !== "ready" && <button type="button" className="home-load-models" disabled={modelStatus === "loading"} onClick={() => void loadModels()}>{modelStatus === "loading" ? "Loading Codex…" : modelStatus === "idle" ? "Connect Codex" : "Retry Codex"}</button>}
-            {modelStatus === "login" && <span role="status">Sign in to Codex, then retry.</span>}
-            {modelStatus === "error" && <span role="status">Codex unavailable.</span>}
-            {modelStatus === "ready" && models.length === 0 && <span role="status">No Codex models available.</span>}
+            {!model.startsWith("claude:") && modelStatus !== "ready" && <button type="button" className="home-load-models" disabled={modelStatus === "loading"} onClick={() => void loadModels()}>{modelStatus === "loading" ? "Checking Codex…" : modelStatus === "idle" ? "Connect Codex" : "Retry Codex"}</button>}
+            {model.startsWith("claude:") ? <span className="home-model-note">Claude Code opens in a terminal. Copy your message there to continue.</span> : <>
+              {modelStatus === "login" && <span className="home-model-note" role="status">Sign in to Codex, then retry.</span>}
+              {modelStatus === "error" && <span className="home-model-note" role="status">Codex unavailable. Check that Codex is installed, then retry.</span>}
+              {modelStatus === "ready" && models.length === 0 && <span className="home-model-note" role="status">No Codex models available for this account.</span>}
+            </>}
           </div>
-          <Button variant="default" size="icon" className="home-submit" type="submit" aria-label="Continue" title={selected ? "Continue to conversation" : "Create a project"} disabled={!canStart}>
+          <IconTooltip label={selected ? "Continue to conversation" : "Create a project"} disabled={!canStart}><Button variant="default" size="icon" className="home-submit" type="submit" aria-label="Continue" disabled={!canStart}>
             <ArrowUp aria-hidden="true" />
-          </Button>
+          </Button></IconTooltip>
         </div>
         </InputGroup>
       </form>

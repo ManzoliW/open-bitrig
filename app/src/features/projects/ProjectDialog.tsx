@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { X } from "lucide-react";
 import { Button } from "../../components/ui/button";
+import { IconTooltip } from "../../components/ui/icon-tooltip";
 import { Input } from "../../components/ui/input";
 import { pickFolder } from "../sidebar/folders";
 import "./project-dialog.css";
@@ -53,7 +54,7 @@ export function ProjectDialog({ mode, onClose, onCreated }: {
             <h2 id="project-dialog-title">{creating ? "New project" : "Clone from GitHub"}</h2>
             <p>{creating ? "Start with an empty Git project and a new chat." : "Clone a public GitHub repository. Private repositories are not supported yet."}</p>
           </div>
-          <Button variant="ghost" size="icon-sm" type="button" onClick={onClose} disabled={busy} aria-label="Close"><X aria-hidden="true" /></Button>
+          <IconTooltip label="Close" disabled={busy}><Button variant="ghost" size="icon-sm" type="button" onClick={onClose} disabled={busy} aria-label="Close"><X aria-hidden="true" /></Button></IconTooltip>
         </div>
         <form onSubmit={(e) => void submit(e)}>
           <label htmlFor="project-dialog-value">{creating ? "Project name" : "GitHub repository URL"}</label>

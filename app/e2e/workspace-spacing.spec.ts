@@ -16,7 +16,7 @@ test("title and quiet toolbar controls stay clear in each panel state", async ({
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.setViewportSize({ width: 1200, height: 780 });
   await page.goto(`${base}/e2e/fixtures/visual.html`);
-  await expect(page.getByText("New Project", { exact: true })).toBeVisible();
+  await expect(page.locator(".toolbar-title")).toHaveText("New chat");
   for (const mac of [false, true]) {
     await page.evaluate(value => document.documentElement.classList.toggle("macos-window", value), mac);
     for (const sidebar of [false, true]) for (const preview of [false, true]) {
@@ -65,7 +65,7 @@ test("title and quiet toolbar controls stay clear in each panel state", async ({
 
 test("surface border is subtle but remains visible in both themes", async ({ page }) => {
   await page.goto(`${base}/e2e/fixtures/visual.html`);
-  await expect(page.getByText("New Project", { exact: true })).toBeVisible();
+  await expect(page.locator(".toolbar-title")).toHaveText("New chat");
   for (const theme of ["light", "dark"]) {
     const colors = await page.evaluate(value => {
       document.documentElement.dataset.theme = value;

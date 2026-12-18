@@ -40,7 +40,9 @@ test("agents are usable from a browser", async ({ page }) => {
   await expect(page.locator(".project-name", { hasText: "demo" })).toBeVisible();
 
   await page.locator(".sb-row", { has: page.locator(".project-name", { hasText: "demo" }) }).hover();
-  await page.getByRole("button", { name: "+ Agent" }).click();
+  await page.getByRole("button", { name: "Settings for demo" }).click();
+  await page.getByRole("dialog", { name: "Project settings" }).getByText("Advanced", { exact: true }).click();
+  await page.getByRole("button", { name: "Open agent options" }).click();
   await page.getByLabel("Command").fill(shell.cmd);
   await page.getByLabel("Arguments").fill(shell.args);
   await page.getByRole("button", { name: "Start agent" }).click();

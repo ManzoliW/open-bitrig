@@ -285,6 +285,9 @@
   background: linear-gradient(to bottom, var(--bg), color-mix(in srgb, var(--bg) 70%, transparent) 45%, transparent);
   pointer-events: none;
 }
+/* The tab strip is part of the header: fade content beneath it instead of
+   painting the toolbar fade over its first row. */
+.workspace:has(.tabs) .toolbar::after { display: none; }
 .preview-header-slot {
   /* Mirror the toggle's side of the header so the tabs sit at the panel's
      center. Keep enough space for the tabs when the panel is very narrow. */
@@ -322,7 +325,7 @@
   background: var(--bg);
 }
 /* The tab strip also meets scrolling content; let its fade replace the rule. */
-.tabs { border-bottom-color: transparent; }
+.tabs-scroll { border-bottom-color: transparent; }
 :root:not(.macos-window) .toolbar .sidebar-toggle {
   margin-right: max(0px, calc(var(--sidebar-width) - 75px));
 }

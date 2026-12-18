@@ -24,6 +24,15 @@
   min-height: 0;
   min-width: 0;
 }
+/* Radix keeps a visited inactive panel hidden; do not let display:flex override it. */
+.preview .right-panel-content[hidden] { display: none; }
+.preview .changes { position: relative; inset: auto; flex: 1; min-height: 0; }
+.preview .changes-body { flex-direction: column; }
+.preview .change-files { width: 100%; max-height: 35%; border-right: 0; border-bottom: 1px solid var(--line); }
+.preview .file-diff { min-height: 0; }
+.preview .counts { font-family: var(--font-mono); font-size: 11px; white-space: nowrap; }
+.preview .plus { color: var(--green); }
+.preview .minus { color: var(--red); }
 
 /* Header: device name, live status, tools. */
 .pv-header {
@@ -387,40 +396,6 @@
   padding: 24px;
   text-align: center;
 }
-.pv-empty-illustration {
-  display: grid;
-  place-items: center;
-  width: 52px;
-  height: 52px;
-  margin-bottom: 8px;
-  color: var(--muted);
-  background: var(--panel);
-  border: 1px solid var(--line);
-  border-radius: 16px;
-}
-.pv-empty-icon {
-  opacity: 0.85;
-}
-.pv-empty-title {
-  font-weight: 600;
-  font-size: 13px;
-}
-.pv-empty-hint {
-  max-width: 240px;
-  color: var(--muted);
-  font-size: 12px;
-  line-height: 1.5;
-}
-.pv-empty-hint kbd {
-  font-family: var(--font-mono);
-  font-size: 11px;
-  padding: 0 4px;
-  border: 1px solid var(--line);
-  border-radius: 5px;
-  background: var(--panel-2);
-  color: var(--text);
-}
-
 @media (prefers-reduced-motion: reduce) {
   .pv-dot,
   .pv-spin,

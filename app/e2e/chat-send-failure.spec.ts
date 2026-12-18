@@ -41,7 +41,7 @@ for (const [method, message, sent] of [
     await page.getByLabel("Choose a project").selectOption("/fixture/demo");
     await page.getByRole("button", { name: "Continue" }).click();
     const chat = page.locator(".agent-chat:visible");
-    await chat.getByRole("button", { name: "Connect", exact: true }).click();
+    await chat.getByRole("button", { name: "Connect Codex", exact: true }).click();
     const input = chat.getByLabel("Message", { exact: true });
     await input.fill("Keep this draft");
     await chat.getByRole("button", { name: "Send message" }).click();

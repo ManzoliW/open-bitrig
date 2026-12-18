@@ -40,13 +40,15 @@ test("a first run starts on Home and reaches a project, a chat and pairing", asy
   // Its actions show over the right of the row on hover: click the chevron.
   await toggle.click({ position: { x: 12, y: 12 } });
   await expect(toggle).toHaveAttribute("aria-expanded", "false");
-  for (const name of ["New chat for demo", "+ Agent", "Build", "Remove"]) {
+  for (const name of ["New chat for demo", "Settings for demo"]) {
     await expect(sidebar.getByRole("button", { name, exact: true })).toHaveCount(1);
   }
 
   // A chat opens the workspace: its tab, and the status bar.
   await page.locator(".sb-row", { has: page.locator(".project-name", { hasText: "demo" }) }).hover();
   await sidebar.getByRole("button", { name: "New chat for demo", exact: true }).click();
+  await expect(page.getByLabel("Choose a project")).toHaveValue(repo);
+  await page.getByRole("button", { name: "Continue", exact: true }).click();
   await expect(page.locator(".tab.active")).toContainText("Chat · demo");
   await expect(page.locator(".statusbar")).toBeVisible();
 
@@ -78,7 +80,10 @@ test("a first run starts on Home and reaches a project, a chat and pairing", asy
   await page.getByRole("button", { name: "New chat", exact: true }).click();
   await expect(page.getByRole("heading", { name: "What app do you want to build?" })).toBeVisible();
   await page.locator(".sb-row", { has: page.locator(".project-name", { hasText: "demo" }) }).hover();
-  await sidebar.getByRole("button", { name: "Remove", exact: true }).click();
+  await sidebar.getByRole("button", { name: "Settings for demo", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Project settings" });
+  await settings.getByRole("button", { name: "Remove from list…" }).click();
+  await settings.getByRole("button", { name: "Remove from list", exact: true }).click();
   await expect(page.locator(".project-name", { hasText: "demo" })).toBeHidden();
 });
 

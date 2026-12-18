@@ -8,11 +8,12 @@ import { AttentionBadge, StatusDot } from "../features/agents/AgentList";
 import { BuildView } from "../features/build/BuildView";
 import { JobDot } from "../features/build/BuildList";
 import { BUILD_TAB, useWorkspace } from "./store";
+import { IconTooltip } from "../components/ui/icon-tooltip";
 
 const chatParts = (id: string) => id.slice(5).split(":").map(decodeURIComponent);
 const chatRepo = (id: string) => chatParts(id)[0];
 
-export function Tabs({ home, initialDrafts = {}, initialModels = {}, onClaude }: { home?: ReactNode; initialDrafts?: Record<string, string>; initialModels?: Record<string, string>; onClaude?: (repo: string, checkout: string, model: string, draft: string) => void }) {
+export function Tabs({ home, initialDrafts = {}, initialModels = {}, onClaude, onWorktree }: { home?: ReactNode; initialDrafts?: Record<string, string>; initialModels?: Record<string, string>; onClaude?: (repo: string, checkout: string, model: string, draft: string) => void; onWorktree?: (id: string, info: { path: string; base_commit: string } | null) => void }) {
   const ws = useWorkspace();
   const { tabs, active, jobs } = ws;
   const byId = useMemo(() => new Map(ws.agents.map((a) => [a.id, a])), [ws.agents]);
@@ -20,14 +21,15 @@ export function Tabs({ home, initialDrafts = {}, initialModels = {}, onClaude }:
   return (
     <>
       {tabs.length > 0 && (
-        <nav className="tabs">
+        <nav className="tabs" aria-label="Open tabs">
+          <div className="tabs-scroll">
           {tabs.map((id) => {
             if (id.startsWith("chat:")) {
               const repo = chatRepo(id);
               const project = ws.projects.find(item => item.path === repo);
               return <div key={id} className={`tab ${id === active ? "active" : ""}`}>
                 <button className="tab-label" onClick={() => ws.setActive(id)}>Chat · {project?.name ?? repo}</button>
-                <button className="tab-action" title="Close this tab" onClick={() => ws.closeTab(id)}>×</button>
+                <IconTooltip label="Close chat tab"><button className="tab-action" aria-label="Close chat tab" onClick={() => ws.closeTab(id)}>×</button></IconTooltip>
               </div>;
             }
             if (id.startsWith(BUILD_TAB)) {
@@ -38,9 +40,9 @@ export function Tabs({ home, initialDrafts = {}, initialModels = {}, onClaude }:
                     <JobDot job={job} />
                     {job ? `${job.info.kind} · ${job.info.title}` : "job"}
                   </button>
-                  <button className="tab-action" title="Close this tab" onClick={() => ws.closeTab(id)}>
+                  <IconTooltip label="Close build tab"><button className="tab-action" aria-label="Close build tab" onClick={() => ws.closeTab(id)}>
                     ×
-                  </button>
+                  </button></IconTooltip>
                 </div>
               );
             }
@@ -61,20 +63,21 @@ export function Tabs({ home, initialDrafts = {}, initialModels = {}, onClaude }:
                     Stop
                   </button>
                 )}
-                <button
+                <IconTooltip label={agent?.status.state === "running" ? "Close tab; agent keeps running" : "Close agent tab"}><button
                   className="tab-action"
-                  title="Close this tab (the agent keeps running)"
+                  aria-label={agent?.status.state === "running" ? "Close tab; agent keeps running" : "Close agent tab"}
                   onClick={() => ws.closeTab(id)}
                 >
                   ×
-                </button>
+                </button></IconTooltip>
               </div>
             );
           })}
+          </div>
         </nav>
       )}
       <div className="terminals">
-        {tabs.filter(id => id.startsWith("chat:")).map(id => <AgentChat key={id} repo={chatRepo(id)} checkout={chatParts(id)[1]} visible={id === active} initialDraft={initialDrafts[id]} initialModel={initialModels[id]} onClaude={onClaude ? (model, draft) => onClaude(chatRepo(id), chatParts(id)[1], model, draft) : undefined} />)}
+        {tabs.filter(id => id.startsWith("chat:")).map(id => <AgentChat key={id} repo={chatRepo(id)} checkout={chatParts(id)[1]} visible={id === active} initialDraft={initialDrafts[id]} initialModel={initialModels[id]} onWorktree={info => onWorktree?.(id, info)} onClaude={onClaude ? (model, draft) => onClaude(chatRepo(id), chatParts(id)[1], model, draft) : undefined} />)}
         {tabs.map((id) => {
           if (!id.startsWith(BUILD_TAB)) return null;
           const job = jobs[id.slice(BUILD_TAB.length)];

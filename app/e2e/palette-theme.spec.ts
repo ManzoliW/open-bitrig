@@ -4,7 +4,7 @@ if (process.env.RIG_TEST_CHROMIUM) test.use({ launchOptions: { executablePath: p
 let server: ViteDevServer; let base: string;
 test.beforeAll(async () => { server = await createServer({ root: process.cwd(), server: { port: 0, host: "127.0.0.1" } }); await server.listen(); const a = server.httpServer!.address(); if (!a || typeof a === "string") throw new Error("No server"); base = `http://127.0.0.1:${a.port}`; });
 test.afterAll(async () => { await server?.close(); });
-async function palette(page: import('@playwright/test').Page) { await page.keyboard.press('Meta+k'); return page.getByRole('dialog', { name: 'Command palette' }); }
+async function palette(page: import('@playwright/test').Page) { await page.keyboard.press('ControlOrMeta+k'); return page.getByRole('dialog', { name: 'Command palette' }); }
 test('theme choices follow system, persist overrides and restore system', async ({ page }) => {
   await page.emulateMedia({ colorScheme: 'light' });
   await page.goto(`${base}/e2e/fixtures/visual.html`);

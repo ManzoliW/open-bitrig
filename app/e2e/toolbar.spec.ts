@@ -83,16 +83,19 @@ test("the toolbar picks, remembers and starts", async ({ page }) => {
   await expect(toolbar(page).getByRole("button", { name: "Stop" })).toBeDisabled();
 
   // Build reaches rigd, which has no Mac paired here.
-  const banner = page.getByRole("alert");
+  const notice = page.locator("[data-sonner-toast]").filter({ hasText: "no node is paired" });
+  const dismissNotice = async () => {
+    await expect(notice.getByRole("alert")).toContainText("no node is paired");
+    await notice.hover();
+    await notice.locator("[data-close-button]").click();
+    await expect(notice.getByRole("alert")).toHaveCount(0);
+  };
   await toolbar(page).getByRole("button", { name: "Build", exact: true }).click();
-  await expect(banner).toContainText("no node is paired");
-  await banner.getByRole("button", { name: "Dismiss" }).click();
-  await expect(banner).toBeHidden();
+  await dismissNotice();
 
   // The build shortcut uses Shift+B because B toggles the sidebar.
   await page.locator("body").press(`${mod}+Shift+b`);
-  await expect(banner).toContainText("no node is paired");
-  await banner.getByRole("button", { name: "Dismiss" }).click();
+  await dismissNotice();
 });
 
 test("the command palette", async ({ page }) => {
@@ -175,7 +178,9 @@ test("terminal keys remain usable alongside workspace shortcuts", async ({ page 
   await open(page);
   const section = page.locator(".project", { has: page.locator(".project-name", { hasText: "demo" }) });
   await section.locator(".sb-row").hover();
-  await section.getByRole("button", { name: "+ Agent" }).click();
+  await section.getByRole("button", { name: "Settings for demo" }).click();
+  await page.getByRole("dialog", { name: "Project settings" }).getByText("Advanced", { exact: true }).click();
+  await page.getByRole("button", { name: "Open agent options" }).click();
   await page.getByLabel("Command").fill(shell.cmd);
   await page.getByLabel("Arguments").fill(shell.args);
   await page.getByRole("button", { name: "Start agent" }).click();

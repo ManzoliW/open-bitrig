@@ -31,11 +31,14 @@ test("sidebar build selects preserve labels, values and Android behavior", async
   await page.getByRole("button", { name: "Show sidebar" }).click();
   const project = page.locator(".project").filter({ has: page.getByText("demo", { exact: true }) });
   await project.locator(".sb-row").hover();
-  await project.getByRole("button", { name: "Build", exact: true }).click();
+  await project.getByRole("button", { name: "Settings for demo", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Project settings" });
+  await settings.getByText("Build or run now", { exact: true }).click();
+  const form = settings.locator(".spawn");
 
-  const destination = project.getByLabel("Destination");
-  const configuration = project.getByLabel("Configuration");
-  const target = project.getByLabel("Target");
+  const destination = form.getByLabel("Destination");
+  const configuration = form.getByLabel("Configuration", { exact: true });
+  const target = form.getByLabel("Target", { exact: true });
   await destination.selectOption("macos");
   await configuration.selectOption("Release");
   await target.selectOption("ios-sim");
@@ -44,10 +47,10 @@ test("sidebar build selects preserve labels, values and Android behavior", async
   await expect(target).toHaveValue("ios-sim");
 
   await target.selectOption("android-emu");
-  await expect(project.getByLabel("Destination")).toHaveCount(0);
-  await expect(project.getByLabel("Module")).toBeVisible();
-  await expect(project.getByRole("button", { name: "Build on the Mac" })).toHaveCount(0);
+  await expect(form.getByLabel("Destination")).toHaveCount(0);
+  await expect(form.getByLabel("Module")).toBeVisible();
+  await expect(form.getByRole("button", { name: "Build on the Mac" })).toHaveCount(0);
   await expect(configuration).toHaveValue("Release");
   await target.selectOption("ios-sim");
-  await expect(project.getByLabel("Destination")).toHaveValue("macos");
+  await expect(form.getByLabel("Destination")).toHaveValue("macos");
 });

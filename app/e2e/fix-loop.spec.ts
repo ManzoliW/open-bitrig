@@ -88,7 +88,9 @@ test("errors go from a failed build to the agent whose worktree was built", asyn
   await expect(toolbar.getByRole("combobox", { name: "Source" })).toHaveCount(0);
 
   await page.locator(".sb-row", { has: page.locator(".project-name", { hasText: "demo" }) }).hover();
-  await page.getByRole("button", { name: "+ Agent" }).click();
+  await page.getByRole("button", { name: "Settings for demo" }).click();
+  await page.getByRole("dialog", { name: "Project settings" }).getByText("Advanced", { exact: true }).click();
+  await page.getByRole("button", { name: "Open agent options" }).click();
   const dialog = page.getByRole("dialog", { name: "New agent" });
   await dialog.getByLabel("Command").fill(shell.cmd);
   await dialog.getByLabel("Arguments").fill(shell.args);
@@ -123,7 +125,13 @@ test("errors go from a failed build to the agent whose worktree was built", asyn
   await page.getByRole("tab", { name: /Issues/ }).click();
   await expect(page.getByRole("button", { name: "Send 1 issue to agent" })).toBeVisible();
   await page.locator(".issue").first().hover();
-  await expect(page.getByRole("button", { name: "Fix this issue with an agent" })).toBeVisible();
+  const issueFix = page.getByRole("button", { name: "Fix this issue with an agent" });
+  await expect(issueFix).toBeVisible();
+  await issueFix.hover();
+  await expect(page.getByRole("tooltip")).toContainText("Fix this issue with an agent");
+  await page.mouse.move(0, 0);
+  await issueFix.focus();
+  await expect(page.getByRole("tooltip")).toContainText("Fix this issue with an agent");
   if (process.env.SHOTS) await page.screenshot({ path: join(process.env.SHOTS, "fix-loop.png") });
 
   // Picking the main checkout builds the project's own folder.

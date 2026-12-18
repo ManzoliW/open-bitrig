@@ -224,20 +224,6 @@
   padding: 8px 8px 4px;
 }
 
-/* Stream E's "+ Agent" button, sized like the icon buttons beside it. */
-.sb-new-agent .link {
-  height: 22px;
-  padding: 0 6px;
-  border-radius: var(--radius-sm);
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--muted);
-}
-.sb-new-agent .link:hover {
-  color: var(--accent);
-  background: var(--hover);
-}
-
 /* Workspace navigation follows the hierarchy of the desktop sidebar. */
 .sidebar { background: var(--sidebar-bg); color: #dedee0; }
 @media (prefers-color-scheme: light) {
@@ -300,23 +286,16 @@
 .sb-actions { right: 3px; gap: 0; padding: 0; background: var(--hover); border-radius: var(--radius); }
 .sb-actions { pointer-events: none; }
 .sb-row:hover .sb-actions, .sb-row:focus-within .sb-actions, .sb-row.has-panel .sb-actions, .sb-row:has(dialog[open]) .sb-actions { pointer-events: auto; opacity: 1; }
-.sb-row:hover .sb-toggle, .sb-row:focus-within .sb-toggle, .sb-row.has-panel .sb-toggle { padding-right: 100px; }
+.sb-row:hover .sb-toggle, .sb-row:focus-within .sb-toggle, .sb-row.has-panel .sb-toggle { padding-right: 54px; }
 .sb-row:hover .sb-count, .sb-row:focus-within .sb-count, .sb-row.has-panel .sb-count { display: none; }
-.sidebar .icon-btn, .sidebar .sb-new-agent .link {
+.sidebar .icon-btn {
   display: inline-grid; place-items: center; width: 23px; height: 24px;
   padding: 0; border: 1px solid transparent; border-radius: var(--radius);
   background: transparent; color: var(--muted);
 }
-.sidebar .icon-btn:hover, .sidebar .sb-new-agent .link:hover { color: var(--text); background-color: var(--panel-2); }
-.sidebar .sb-new-agent .link {
-  font-size: 0;
-  background-image: linear-gradient(currentColor, currentColor), linear-gradient(currentColor, currentColor);
-  background-size: 11px 1px, 1px 11px;
-  background-position: center;
-  background-repeat: no-repeat;
-}
+.sidebar .icon-btn:hover { color: var(--text); background-color: var(--panel-2); }
 @media (hover: none) {
-  .sidebar .sb-toggle { padding-right: 100px; }
+  .sidebar .sb-toggle { padding-right: 54px; }
   .sb-count { display: none; }
   .sb-actions { background: var(--sidebar-bg); pointer-events: auto; }
 }

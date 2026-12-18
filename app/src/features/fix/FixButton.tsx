@@ -9,6 +9,7 @@ import { Bot, Sparkles } from "lucide-react";
 import type { JobState } from "../../lib/jobs";
 import type { AgentInfo } from "../../proto/AgentInfo";
 import type { Diagnostic } from "../../proto/Diagnostic";
+import { IconTooltip } from "../../components/ui/icon-tooltip";
 import { useWorkspace } from "../../shell/store";
 import { builtBy, fixMessage, fixTarget } from "./fix";
 import "./fix.css";
@@ -49,12 +50,10 @@ export function FixButton({ job, issues, label, compact, className }: Props) {
     else setMenu(target);
   };
 
-  return (
-    <>
-      <button
+  const trigger = <button
         ref={button}
         className={`fix-btn ${compact ? "compact" : ""} ${className ?? ""}`}
-        title={compact ? label : "Send the issues to an agent's terminal"}
+        title={compact ? undefined : "Send the issues to an agent's terminal"}
         aria-label={label}
         aria-haspopup="menu"
         aria-expanded={menu !== null}
@@ -63,7 +62,11 @@ export function FixButton({ job, issues, label, compact, className }: Props) {
       >
         <Bot size={compact ? 13 : 14} />
         {!compact && <span>{label}</span>}
-      </button>
+      </button>;
+
+  return (
+    <>
+      {compact ? <IconTooltip label={label} disabled={busy}>{trigger}</IconTooltip> : trigger}
       {menu && (
         <FixMenu
           anchor={button.current}

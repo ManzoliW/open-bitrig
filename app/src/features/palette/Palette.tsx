@@ -1,5 +1,6 @@
 // Shared command bar for the sidebar and Cmd/Ctrl+K.
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { Command as CommandRoot, CommandInput, CommandItem, CommandList } from "../../components/ui/command";
 import { fuzzyFilter } from "./fuzzy";
 import "./palette.css";
@@ -8,7 +9,7 @@ export type Command = { id: string; label: string; hint?: string; icon?: ReactNo
 
 export function Palette({ open, commands, onClose }: { open: boolean; commands: Command[]; onClose: () => void }) {
   if (!open) return null;
-  return <PaletteDialog commands={commands} onClose={onClose} />;
+  return createPortal(<PaletteDialog commands={commands} onClose={onClose} />, document.body);
 }
 
 function PaletteDialog({ commands, onClose }: { commands: Command[]; onClose: () => void }) {

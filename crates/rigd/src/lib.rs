@@ -28,25 +28,26 @@ use rig_core::tls::Identity;
 use rig_core::worktree;
 use rig_proto::frame::{FrameKind, decode_frame};
 use rig_proto::methods::{
-    AgentAttach, AgentAttachResult, AgentCommit, AgentCommitParams, AgentDetach, AgentDiff,
-    AgentDiscard, AgentDiscardParams, AgentExit, AgentExitParams, AgentIdParams, AgentInput,
-    AgentInputParams, AgentKill, AgentList, AgentMerge, AgentOutput, AgentOutputParams, AgentPr,
-    AgentPrParams, AgentResize, AgentResizeParams, AgentSeen, AgentShipInfo, AgentSpawn,
-    AgentSpawnParams, Auth, AuthParams, AuthResult, BuildCancel, BuildStart, BuildStartParams,
-    CodexAccount, CodexCancelParams, CodexLoginStart, CodexModels, CodexStart, CodexStop,
-    CodexThreadParams, CodexThreadStart, CodexTurnCancel, CodexTurnParams, CodexTurnStart,
-    CodexWorktreeCreate, CodexWorktreeParams, JobGet, JobIdParams, JobList, Method, NodeAdd,
-    NodeAddParams, NodeChanged, NodeInfo, NodeInfoMethod, NodeList, NodeListResult, NodeNameParams,
-    NodeParams, NodeRemove, NotificationMethod, PairClaim, PairClaimParams, PairStart, Project,
-    ProjectChanged, ProjectChangedParams, ProjectClose, ProjectList, ProjectOpen,
-    ProjectPathParams, ProjectSchemes, ProjectSchemesParams, RunStart, RunStartParams, RunStop,
-    SimAct, SimActParams, SimBoot, SimList, SimParams, SimScreenshot, SimSnapshot, SimStreamStart,
-    SimStreamStop, SimWait, SimWaitParams, SimctlAct, SimctlActParams, SimctlBoot, SimctlDuo,
-    SimctlList, SimctlRun, SimctlRunParams, SimctlScreenshot, SimctlSnapshot, SimctlStreamParams,
-    SimctlStreamStart, SimctlStreamStop, StreamParams, SyncBegin, SyncBeginResult, SyncCommit,
-    SyncCommitParams, SyncCommitResult, SyncFilesParams, SyncManifest, SyncManifestResult, SyncRun,
-    SyncRunParams, UdidParams, XcodeBuild, XcodeBuildParams, XcodeCancel, XcodeListMethod,
-    XcodeListParams,
+    AGENT_DIFF_MAX_PATCH, AgentAttach, AgentAttachResult, AgentCommit, AgentCommitParams,
+    AgentDetach, AgentDiff, AgentDiscard, AgentDiscardParams, AgentExit, AgentExitParams,
+    AgentIdParams, AgentInput, AgentInputParams, AgentKill, AgentList, AgentMerge, AgentOutput,
+    AgentOutputParams, AgentPr, AgentPrParams, AgentResize, AgentResizeParams, AgentSeen,
+    AgentShipInfo, AgentSpawn, AgentSpawnParams, Auth, AuthParams, AuthResult, BuildCancel,
+    BuildStart, BuildStartParams, CodexAccount, CodexCancelParams, CodexLoginStart, CodexModels,
+    CodexStart, CodexStop, CodexThreadParams, CodexThreadStart, CodexTurnCancel, CodexTurnParams,
+    CodexTurnStart, CodexWorktreeCreate, CodexWorktreeParams, JobGet, JobIdParams, JobList, Method,
+    NodeAdd, NodeAddParams, NodeChanged, NodeInfo, NodeInfoMethod, NodeList, NodeListResult,
+    NodeNameParams, NodeParams, NodeRemove, NotificationMethod, PairClaim, PairClaimParams,
+    PairStart, Project, ProjectChanged, ProjectChangedParams, ProjectClose, ProjectList,
+    ProjectOpen, ProjectPathParams, ProjectSchemes, ProjectSchemesParams, RunStart, RunStartParams,
+    RunStop, SimAct, SimActParams, SimBoot, SimList, SimParams, SimScreenshot, SimSnapshot,
+    SimStreamStart, SimStreamStop, SimWait, SimWaitParams, SimctlAct, SimctlActParams, SimctlBoot,
+    SimctlDuo, SimctlList, SimctlRun, SimctlRunParams, SimctlScreenshot, SimctlSnapshot,
+    SimctlStreamParams, SimctlStreamStart, SimctlStreamStop, StreamParams, SyncBegin,
+    SyncBeginResult, SyncCommit, SyncCommitParams, SyncCommitResult, SyncFilesParams, SyncManifest,
+    SyncManifestResult, SyncRun, SyncRunParams, UdidParams, WorktreeDiff, WorktreeDiffParams,
+    WorktreeFilesParams, WorktreeList, WorktreeRead, XcodeBuild, XcodeBuildParams, XcodeCancel,
+    XcodeListMethod, XcodeListParams,
 };
 use rig_proto::rpc::{Message, Notification, Request, Response, RpcError};
 use serde::Serialize;
@@ -69,6 +70,7 @@ pub mod nodes;
 pub mod sim;
 pub mod sync;
 pub mod ui;
+mod worktree_files;
 
 use agents::Agents;
 use discovery::Discovery;
@@ -112,6 +114,7 @@ pub struct ServerState {
     node_builds: build::Busy,
     runs: sim::Runs,
     codex_worktree_lock: tokio::sync::Mutex<()>,
+    chat_worktrees: RwLock<HashMap<PathBuf, (PathBuf, String)>>,
 }
 
 /// Errors from setting up a [`ServerState`].
@@ -151,6 +154,7 @@ impl ServerState {
             node_builds: build::Busy::default(),
             runs: sim::Runs::default(),
             codex_worktree_lock: tokio::sync::Mutex::new(()),
+            chat_worktrees: RwLock::new(HashMap::new()),
             name,
             home,
             ui_dir: None,
@@ -567,7 +571,7 @@ async fn dispatch(state: &Arc<ServerState>, conn: &mut Connection, request: Requ
     }
     // Origin::Local identifies the normal listener, which may be configured
     // on a non-loopback interface. Never expose the bridge on that listener.
-    if request.method.starts_with("codex.")
+    if (request.method.starts_with("codex.") || request.method.starts_with("worktree."))
         && (!state.loopback_only || conn.origin != Origin::Local || conn.peer != "local")
     {
         return Response::err(Some(id), RpcError::method_not_found(&request.method));
@@ -636,6 +640,13 @@ async fn dispatch(state: &Arc<ServerState>, conn: &mut Connection, request: Requ
                     let _guard = state.codex_worktree_lock.lock().await;
                     match create_chat_worktree(&repo, Path::new(&source), &root).await {
                         Ok(result) => {
+                            if let Ok(path) = dunce::canonicalize(&result.path) {
+                                state
+                                    .chat_worktrees
+                                    .write()
+                                    .expect("worktree registry")
+                                    .insert(path, (repo.clone(), result.base_commit.clone()));
+                            }
                             conn.codex_worktrees.push(PathBuf::from(&result.path));
                             to_value(result)
                         }
@@ -777,6 +788,39 @@ async fn dispatch(state: &Arc<ServerState>, conn: &mut Connection, request: Requ
             Err(e) => Err(e),
         },
         AgentList::NAME => to_value(state.agents.list()),
+        WorktreeList::NAME | WorktreeRead::NAME => {
+            match parse_params::<WorktreeFilesParams>(&request) {
+                Ok(p) => match worktree_access(state, &p.repo, &p.worktree, p.agent_id.as_deref())
+                    .await
+                {
+                    Ok((root, _)) => {
+                        let list = request.method == WorktreeList::NAME;
+                        tokio::task::spawn_blocking(move || {
+                            if list {
+                                worktree_files::list(&root, &p.path).and_then(to_value)
+                            } else {
+                                worktree_files::read(&root, &p.path).and_then(to_value)
+                            }
+                        })
+                        .await
+                        .unwrap_or_else(|_| Err(RpcError::failed("Could not inspect worktree")))
+                    }
+                    Err(e) => Err(e),
+                },
+                Err(e) => Err(e),
+            }
+        }
+        WorktreeDiff::NAME => match parse_params::<WorktreeDiffParams>(&request) {
+            Ok(p) => match worktree_access(state, &p.repo, &p.worktree, None).await {
+                Ok((root, Some(base))) => worktree::diff(&root, &base, AGENT_DIFF_MAX_PATCH)
+                    .await
+                    .map_err(|e| RpcError::failed(e.to_string()))
+                    .and_then(to_value),
+                Ok(_) => Err(RpcError::invalid_params("No chat worktree base")),
+                Err(e) => Err(e),
+            },
+            Err(e) => Err(e),
+        },
         AgentDiff::NAME => match parse_params::<AgentIdParams>(&request) {
             Ok(p) => state.agents.diff(&p.id).await.and_then(to_value),
             Err(e) => Err(e),
@@ -1023,6 +1067,52 @@ async fn dispatch(state: &Arc<ServerState>, conn: &mut Connection, request: Requ
     match result {
         Ok(value) => Response::ok(id, value),
         Err(error) => Response::err(Some(id), error),
+    }
+}
+
+async fn worktree_access(
+    state: &ServerState,
+    repo: &str,
+    tree: &str,
+    agent_id: Option<&str>,
+) -> Result<(PathBuf, Option<String>), RpcError> {
+    let repo =
+        dunce::canonicalize(repo).map_err(|_| RpcError::invalid_params("Invalid project"))?;
+    let open = state
+        .projects
+        .lock()
+        .await
+        .list()
+        .iter()
+        .any(|p| dunce::canonicalize(&p.path).is_ok_and(|path| path == repo));
+    if !open {
+        return Err(RpcError::invalid_params("Select an open project"));
+    }
+    let tree =
+        dunce::canonicalize(tree).map_err(|_| RpcError::invalid_params("Worktree unavailable"))?;
+    if let Some(id) = agent_id {
+        let (info, _) = state.agents.get(id)?;
+        if dunce::canonicalize(&info.repo).is_ok_and(|p| p == repo)
+            && dunce::canonicalize(&info.worktree).is_ok_and(|p| p == tree)
+        {
+            return Ok((tree, None));
+        }
+        return Err(RpcError::invalid_params(
+            "Worktree does not belong to this agent",
+        ));
+    }
+    let base = state
+        .chat_worktrees
+        .read()
+        .expect("worktree registry")
+        .get(&tree)
+        .filter(|(owner, _)| *owner == repo)
+        .map(|(_, base)| base.clone());
+    match base {
+        Some(base) => Ok((tree, Some(base))),
+        None => Err(RpcError::invalid_params(
+            "Select a worktree created by this chat",
+        )),
     }
 }
 

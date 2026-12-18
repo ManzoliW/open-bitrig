@@ -52,7 +52,8 @@ test("activating a project chat selects its build context, while manual choices 
   await expect(page.locator(".toolbar-title")).toHaveText("beta");
   await page.locator("details.tb-configuration summary").click();
   await expect(buildProject).toHaveValue("/fixture/beta:repo");
-  await expect(page.locator(".agent-chat:visible .chat-source")).toContainText("/fixture/beta:repo");
+  await page.locator(".agent-chat:visible .chat-details summary").click();
+  await expect(page.locator(".agent-chat:visible .chat-details")).toContainText("/fixture/beta:repo");
 
   // The sidebar agent belongs to beta, even when the preceding chat is alpha.
   await page.locator("details.tb-configuration summary").click();

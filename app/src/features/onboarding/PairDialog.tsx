@@ -8,6 +8,7 @@ import { createPortal } from "react-dom";
 import type { FormEvent } from "react";
 import { Laptop, LoaderCircle, X } from "lucide-react";
 import { Button } from "../../components/ui/button";
+import { IconTooltip } from "../../components/ui/icon-tooltip";
 import { Input } from "../../components/ui/input";
 import { useWorkspace } from "../../shell/store";
 import { formatCode, isCompleteCode, matchDiscovered, parsePairText } from "./pairing";
@@ -103,9 +104,9 @@ function PairForm({ initialHost }: { initialHost: string }) {
     <form className="pair-form" onSubmit={(e) => void submit(e)}>
       <header className="pair-head">
         <h2 id="pair-title">Pair a Mac</h2>
-        <Button type="button" variant="ghost" size="icon-sm" aria-label="Close" title="Close" onClick={ws.closePairing}>
+        <IconTooltip label="Close"><Button type="button" variant="ghost" size="icon-sm" aria-label="Close" onClick={ws.closePairing}>
           <X aria-hidden="true" />
-        </Button>
+        </Button></IconTooltip>
       </header>
       <p className="muted">
         The Mac builds and runs the iOS apps you code here. On the Mac, with Xcode installed, run{" "}

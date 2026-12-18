@@ -53,6 +53,8 @@ import { foldKeyLabel, isMac, keyLabel, shortcutFor, shortcutLabel } from "./sho
 import { currentTheme, setTheme, themePreference, toggleTheme, type Theme } from "./theme";
 import { useSchemes } from "./useSchemes";
 import "./toolbar.css";
+import { hasOpenModal } from "../../ui/modal";
+import { IconTooltip } from "../../components/ui/icon-tooltip";
 
 // The saved theme is applied in main.tsx, before the connection screen paints.
 
@@ -69,6 +71,14 @@ export function Toolbar({ paletteOpen, setPaletteOpen, sidebarOpen, previewOpen,
   const [wanted, setWanted] = useState(loadProject);
   const project = pickProject(paths, wanted);
   const [edits, setEdits] = useState<Record<string, Selection>>({});
+  useEffect(() => {
+    const sync = (event: Event) => {
+      const path = (event as CustomEvent<string>).detail;
+      if (typeof path === "string") setEdits(old => ({ ...old, [path]: loadSelection(path) }));
+    };
+    window.addEventListener("rig:build-settings-changed", sync);
+    return () => window.removeEventListener("rig:build-settings-changed", sync);
+  }, []);
   const sel: Selection | null = project ? (edits[project] ?? loadSelection(project)) : null;
   const update = (patch: Partial<Selection>) => {
     if (!project || !sel) return;
@@ -167,10 +177,10 @@ export function Toolbar({ paletteOpen, setPaletteOpen, sidebarOpen, previewOpen,
   paletteRef.current = palette;
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (document.querySelector("dialog[open]")) return;
       const inTerminal = e.target instanceof Element && e.target.closest(".xterm") !== null;
       const hit = shortcutFor(e, mac, inTerminal);
       if (!hit) return;
+      if (hasOpenModal(true)) { e.preventDefault(); e.stopPropagation(); return; }
       if (e.repeat || (paletteRef.current && hit !== "palette")) return;
       // Tauri's Project menu already owns Cmd/Ctrl+N; let its native
       // accelerator dispatch the action once. Browsers use this handler.
@@ -263,9 +273,9 @@ export function Toolbar({ paletteOpen, setPaletteOpen, sidebarOpen, previewOpen,
   return (
     <header className={`toolbar ${sidebarOpen ? "sidebar-open" : ""}`} data-tauri-drag-region>
       {mac && isTauri() && <span className="window-controls-space" data-tauri-drag-region aria-hidden="true" />}
-      <button className="tb-button tb-icon panel-toggle sidebar-toggle" aria-label={sidebarOpen ? "Hide sidebar" : "Show sidebar"} aria-keyshortcuts={mac ? "Meta+B" : "Control+B"} aria-pressed={sidebarOpen} title={`Projects (${shortcutLabel("sidebar", mac)})`} onClick={onToggleSidebar}><PanelLeft size={17} /></button>
-      {ws.active && <button className="tb-button tb-new" onClick={onNewChat} aria-label="New chat" aria-keyshortcuts={mac ? "Meta+N" : "Control+N"} title={`New chat (${shortcutLabel("newChat", mac)})`}><Plus size={16} /></button>}
-      <span className="toolbar-title" data-tauri-drag-region>{ws.active ? (project ? ws.projects.find(p => p.path === project)?.name : "OpenBitRig") : "New Project"}</span>
+      <IconTooltip label={`${sidebarOpen ? "Hide sidebar" : "Show sidebar"} (${shortcutLabel("sidebar", mac)})`}><button className="tb-button tb-icon panel-toggle sidebar-toggle" aria-label={sidebarOpen ? "Hide sidebar" : "Show sidebar"} aria-keyshortcuts={mac ? "Meta+B" : "Control+B"} aria-pressed={sidebarOpen} onClick={onToggleSidebar}><PanelLeft size={17} /></button></IconTooltip>
+      {ws.active && <IconTooltip label={`New chat (${shortcutLabel("newChat", mac)})`}><button className="tb-button tb-new" onClick={onNewChat} aria-label="New chat" aria-keyshortcuts={mac ? "Meta+N" : "Control+N"}><Plus size={16} /></button></IconTooltip>}
+      <span className="toolbar-title" data-tauri-drag-region>{ws.active ? (project ? ws.projects.find(p => p.path === project)?.name : "OpenBitRig") : "New chat"}</span>
 
       {ws.active && <details className="tb-configuration">
         <summary title="Build and run settings"><Hammer size={14} /> <span>Build settings</span></summary>
@@ -383,41 +393,38 @@ export function Toolbar({ paletteOpen, setPaletteOpen, sidebarOpen, previewOpen,
           {starting === "build" ? <LoaderCircle size={ICON} className="tb-spin" /> : <Hammer size={ICON} />}
           <span>Build</span>
         </button>
-        <button
+        <IconTooltip disabled={!running} label={running ? `Stop ${running.info.title} (${keyLabel(".", mac)})` : "Nothing running in this project"}><button
           className="tb-button tb-stop"
           aria-label="Stop"
-          title={running ? `Stop ${running.info.title} (${keyLabel(".", mac)})` : "Nothing running in this project"}
           disabled={!running}
           onClick={stop}
         >
           <Square size={ICON - 2} fill="currentColor" />
-        </button>
+        </button></IconTooltip>
       </div>}
 
       {newest && <JobBadge job={newest} onOpen={() => ws.openTab(BUILD_TAB + newest.info.id)} />}
 
       <span className="spacer" data-tauri-drag-region />
 
-      {ws.active && <button
+      {ws.active && <IconTooltip label={`Open commands (${shortcutLabel("palette", mac)})`}><button
         className="tb-button tb-palette"
         aria-label="Open palette"
         aria-keyshortcuts={mac ? "Meta+K" : "Control+K"}
-        title="Commands, projects, agents and builds"
         onClick={() => setPalette(true)}
       >
         <Search size={ICON - 1} />
         <kbd>{keyLabel("k", mac)}</kbd>
-      </button>}
-      {ws.active && <button
+      </button></IconTooltip>}
+      {ws.active && <IconTooltip label={theme === "dark" ? "Switch to the light theme" : "Switch to the dark theme"}><button
         className="tb-button tb-icon"
         aria-label={theme === "dark" ? "Switch to the light theme" : "Switch to the dark theme"}
-        title={theme === "dark" ? "Light theme" : "Dark theme"}
         onClick={flipTheme}
       >
         {theme === "dark" ? <Sun size={ICON} /> : <Moon size={ICON} />}
-      </button>}
+      </button></IconTooltip>}
       <div id="preview-header-slot" className="preview-header-slot" role="region" aria-label="Preview controls" aria-controls="preview-pane" inert={!previewOpen} aria-hidden={!previewOpen} />
-      <button className="tb-button tb-icon panel-toggle preview-toggle" aria-label={previewOpen ? "Hide preview" : "Show preview"} aria-pressed={previewOpen} title="Preview" onClick={onTogglePreview}><PanelRight size={17} /></button>
+      <IconTooltip label={previewOpen ? "Hide preview" : "Show preview"}><button className="tb-button tb-icon panel-toggle preview-toggle" aria-label={previewOpen ? "Hide preview" : "Show preview"} aria-pressed={previewOpen} onClick={onTogglePreview}><PanelRight size={17} /></button></IconTooltip>
 
       {/* Loaded on first open; the shortcut above lives in this chunk. */}
       {palette && (
@@ -440,6 +447,7 @@ function FolderField({
   onCommit: (folder: string) => void;
 }) {
   const [draft, setDraft] = useState(value);
+  useEffect(() => setDraft(value), [value]);
   const commit = () => {
     const folder = draft.trim().replace(/^[\\/.]+|[\\/]+$/g, "");
     setDraft(folder);
@@ -502,15 +510,14 @@ function SchemePicker({
           </option>
         ))}
       </select>
-      <button
+      <IconTooltip disabled={disabled || loading} label={error ? `Schemes not listed: ${error}. Try again` : "List the schemes on the Mac"}><button
         className="tb-button tb-icon tb-reload"
         aria-label="List schemes"
-        title={error ? `Schemes not listed: ${error}. Try again` : "List the schemes on the Mac"}
         disabled={disabled || loading}
         onClick={onReload}
       >
         <RefreshCw size={12} className={loading ? "tb-spin" : undefined} />
-      </button>
+      </button></IconTooltip>
     </span>
   );
 }
