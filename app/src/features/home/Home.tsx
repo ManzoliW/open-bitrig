@@ -1,7 +1,9 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { ArrowUp, ChevronDown, Laptop, Monitor, Plus, Smartphone, SquarePlus, Tablet, Watch, Glasses } from "lucide-react";
+import { ArrowUp, ChevronDown, Laptop, Monitor, Smartphone, SquarePlus, Tablet, Watch, Glasses } from "lucide-react";
 import { Button } from "../../components/ui/button";
-import { InputGroup, InputGroupTextarea } from "../../components/ui/input-group";
+import { InputGroup } from "../../components/ui/input-group";
+import { NativeSelect, NativeSelectOption } from "../../components/ui/native-select";
+import { PromptInputTextarea } from "../../components/ai-elements/prompt-input";
 import { RigClient } from "../../lib/rpc";
 import { findConnection } from "../../lib/connection";
 import type { Project } from "../../proto/Project";
@@ -26,7 +28,8 @@ const platforms = [
 /** A draft is carried into a new conversation; it is never sent from here. */
 export function Home({ projects, onStart, onCreate, busy = false }: HomeProps) {
   const [draft, setDraft] = useState("");
-  const [selected, setSelected] = useState(() => projects[0]?.path ?? "");
+  // An empty selection means a new project; existing projects are explicit.
+  const [selected, setSelected] = useState("");
   const [platform, setPlatform] = useState("");
   const [models, setModels] = useState<{ id: string; display_name: string }[]>([]);
   const [model, setModel] = useState("");
@@ -61,14 +64,10 @@ export function Home({ projects, onStart, onCreate, busy = false }: HomeProps) {
   useEffect(() => { mounted.current = true; void loadModels(); return () => { mounted.current = false; modelRequest.current++; modelLoading.current = false; modelSocket.current?.close(); modelSocket.current = null; }; }, []);
   const messageId = useId();
   const projectId = useId();
+  const projectErrorId = useId();
 
-  useEffect(() => {
-    if (!projects.some((project) => project.path === selected)) {
-      setSelected(projects[0]?.path ?? "");
-    }
-  }, [projects, selected]);
-
-  const canStart = !busy && projects.some((project) => project.path === selected);
+  const missingProject = !!selected && !projects.some((project) => project.path === selected);
+  const canStart = !busy && !missingProject;
   // Platform is context for the agent, not a claim that a template or simulator exists.
   const draftWithPlatform = platform ? `Target platform: ${platform}.\n\n${draft}` : draft;
 
@@ -91,25 +90,25 @@ export function Home({ projects, onStart, onCreate, busy = false }: HomeProps) {
 
       <form className="home-form" onSubmit={(event) => {
         event.preventDefault();
-        if (canStart) onStart(selected, draftWithPlatform, model);
+        if (!canStart) return;
+        if (selected) onStart(selected, draftWithPlatform, model);
+        else onCreate(draftWithPlatform, model);
       }}>
         <InputGroup className="home-composer">
         <div className="home-project-row">
           <div className="home-project-picker">
             <SquarePlus size={16} aria-hidden="true" />
             <label className="home-sr-only" htmlFor={projectId}>Choose a project</label>
-            <select id={projectId} value={selected} onChange={(event) => setSelected(event.target.value)} disabled={busy || projects.length === 0}>
-              {projects.length === 0 && <option value="">Choose a project</option>}
-              {projects.map((project) => <option key={project.path} value={project.path}>{project.name}</option>)}
-            </select>
-            <ChevronDown size={14} aria-hidden="true" />
+            <NativeSelect id={projectId} value={selected} onChange={(event) => setSelected(event.target.value)} disabled={busy} aria-describedby={missingProject ? projectErrorId : undefined} aria-invalid={missingProject || undefined}>
+              {missingProject && <NativeSelectOption value={selected} disabled>Project unavailable</NativeSelectOption>}
+              <NativeSelectOption value="">New project</NativeSelectOption>
+              {projects.map((project) => <NativeSelectOption key={project.path} value={project.path}>{project.name}</NativeSelectOption>)}
+            </NativeSelect>
+            {missingProject && <span id={projectErrorId} className="home-project-error" role="status">Choose another project.</span>}
           </div>
-          <Button variant="ghost" size="sm" className="home-new-project" type="button" onClick={() => onCreate(draftWithPlatform, model)} disabled={busy} title="Create a project">
-            <Plus aria-hidden="true" /><span>New project</span>
-          </Button>
         </div>
         <label className="home-sr-only" htmlFor={messageId}>Describe what you want to build</label>
-        <InputGroupTextarea id={messageId} value={draft} onChange={(event) => setDraft(event.target.value)} placeholder="Describe what you want to build…" rows={2} disabled={busy} />
+        <PromptInputTextarea id={messageId} value={draft} onChange={(event) => setDraft(event.target.value)} placeholder="Describe what you want to build…" rows={2} disabled={busy} />
         <div className="home-actions">
           <div className="home-models">
             <label className="home-model"><span className="home-sr-only">Model</span><select value={model} onChange={event => setModel(event.target.value)}>
@@ -122,7 +121,7 @@ export function Home({ projects, onStart, onCreate, busy = false }: HomeProps) {
             {modelStatus === "error" && <span role="status">Codex unavailable.</span>}
             {modelStatus === "ready" && models.length === 0 && <span role="status">No Codex models available.</span>}
           </div>
-          <Button variant="default" size="icon" className="home-submit" type="submit" aria-label="Continue" title="Continue to conversation" disabled={!canStart}>
+          <Button variant="default" size="icon" className="home-submit" type="submit" aria-label="Continue" title={selected ? "Continue to conversation" : "Create a project"} disabled={!canStart}>
             <ArrowUp aria-hidden="true" />
           </Button>
         </div>

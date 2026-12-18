@@ -2,7 +2,7 @@
 // configuration, then Run / Build / Stop and the newest job's status. It
 // also owns the command palette and the global shortcuts.
 
-import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import {
   Bot,
@@ -49,8 +49,8 @@ import {
   type Selection,
   type SourcePick,
 } from "./selection";
-import { foldKeyLabel, isMac, keyLabel, shortcutFor } from "./shortcuts";
-import { currentTheme, toggleTheme, type Theme } from "./theme";
+import { foldKeyLabel, isMac, keyLabel, shortcutFor, shortcutLabel } from "./shortcuts";
+import { currentTheme, setTheme, themePreference, toggleTheme, type Theme } from "./theme";
 import { useSchemes } from "./useSchemes";
 import "./toolbar.css";
 
@@ -58,8 +58,8 @@ import "./toolbar.css";
 
 const ICON = 15;
 
-export function Toolbar({ sidebarOpen, sidebarWidth, previewOpen, onToggleSidebar, onTogglePreview, onNewChat }: {
-  sidebarOpen: boolean; sidebarWidth: number; previewOpen: boolean; onToggleSidebar: () => void; onTogglePreview: () => void; onNewChat: () => void;
+export function Toolbar({ paletteOpen, setPaletteOpen, sidebarOpen, previewOpen, onToggleSidebar, onTogglePreview, onNewChat, onNewProject }: {
+  paletteOpen: boolean; setPaletteOpen: React.Dispatch<React.SetStateAction<boolean>>; sidebarOpen: boolean; sidebarWidth: number; previewOpen: boolean; onToggleSidebar: () => void; onTogglePreview: () => void; onNewChat: () => void; onNewProject: () => void;
 }) {
   const ws = useWorkspace();
   const mac = useMemo(() => isMac(), []);
@@ -76,10 +76,26 @@ export function Toolbar({ sidebarOpen, sidebarWidth, previewOpen, onToggleSideba
     setEdits((e) => ({ ...e, [project]: next }));
     saveSelection(project, next);
   };
+  const syncedTab = useRef<{ id: string | null; done: boolean }>({ id: null, done: false });
   const chooseProject = useCallback((path: string) => {
+    syncedTab.current.done = true;
     setWanted(path);
     saveProject(path);
   }, []);
+
+  // An activated chat or agent belongs to a repository. Synchronize once per
+  // tab activation, including when agent metadata arrives after the tab; later
+  // refreshes must not undo a deliberate choice in Build settings.
+  useLayoutEffect(() => {
+    if (syncedTab.current.id !== ws.active) syncedTab.current = { id: ws.active, done: false };
+    if (!ws.active || syncedTab.current.done || ws.active.startsWith(BUILD_TAB)) return;
+    try {
+      const repo = ws.active.startsWith("chat:")
+        ? decodeURIComponent(ws.active.slice(5).split(":")[0])
+        : ws.agents.find(agent => agent.id === ws.active)?.repo;
+      if (repo) { chooseProject(repo); syncedTab.current.done = true; }
+    } catch { syncedTab.current.done = true; /* Ignore malformed legacy tab identifiers. */ }
+  }, [ws.active, ws.agents, chooseProject]);
 
   // --- Source: the main checkout or an agent's worktree ---
   // By default the worktree of the agent whose tab was shown last, so Run
@@ -135,17 +151,30 @@ export function Toolbar({ sidebarOpen, sidebarWidth, previewOpen, onToggleSideba
   // --- Theme and palette ---
   const [theme, setThemeState] = useState<Theme>(currentTheme);
   const flipTheme = () => setThemeState(toggleTheme());
-  const [palette, setPalette] = useState(false);
+  useEffect(() => {
+    const media = window.matchMedia("(prefers-color-scheme: light)");
+    const update = () => setThemeState(currentTheme());
+    media.addEventListener("change", update);
+    return () => media.removeEventListener("change", update);
+  }, []);
+  const palette = paletteOpen;
+  const setPalette = setPaletteOpen;
 
   // Shortcuts, in the capture phase so a terminal does not see Ctrl+K.
-  const actions = useRef({ run, build, stop, fold: requestFold });
-  actions.current = { run, build, stop, fold: requestFold };
+  const actions = useRef({ run, build, stop, fold: requestFold, newChat: onNewChat, sidebar: onToggleSidebar });
+  actions.current = { run, build, stop, fold: requestFold, newChat: onNewChat, sidebar: onToggleSidebar };
+  const paletteRef = useRef(palette);
+  paletteRef.current = palette;
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (document.querySelector("dialog[open]")) return;
       const inTerminal = e.target instanceof Element && e.target.closest(".xterm") !== null;
       const hit = shortcutFor(e, mac, inTerminal);
       if (!hit) return;
+      if (e.repeat || (paletteRef.current && hit !== "palette")) return;
+      // Tauri's Project menu already owns Cmd/Ctrl+N; let its native
+      // accelerator dispatch the action once. Browsers use this handler.
+      if (hit === "newChat" && isTauri()) return;
       e.preventDefault();
       e.stopPropagation();
       if (hit === "palette") setPalette((p) => !p);
@@ -158,10 +187,16 @@ export function Toolbar({ sidebarOpen, sidebarWidth, previewOpen, onToggleSideba
   // Built only while the palette is open.
   const commands = (): Command[] => {
     const list: Command[] = [];
+    list.push({ id: "new", label: "New", icon: <Plus size={14} />, children: [
+      { id: "new-chat", label: "New chat", hint: shortcutLabel("newChat", mac), icon: <Plus size={14} />, run: onNewChat },
+      { id: "new-project", label: "New project", icon: <Folder size={14} />, run: onNewProject },
+    ] });
+    list.push({ id: "toggle-sidebar", label: sidebarOpen ? "Hide sidebar" : "Show sidebar", hint: shortcutLabel("sidebar", mac), icon: <PanelLeft size={14} />, run: onToggleSidebar });
+    list.push({ id: "toggle-preview", label: previewOpen ? "Hide preview" : "Show preview", icon: <PanelRight size={14} />, run: onTogglePreview });
     if (project) {
       list.push({ id: "run", label: "Run", hint: keyLabel("r", mac), icon: <Play size={14} />, run });
       if (canBuild)
-        list.push({ id: "build", label: "Build", hint: keyLabel("b", mac), icon: <Hammer size={14} />, run: build });
+        list.push({ id: "build", label: "Build", hint: shortcutLabel("build", mac), icon: <Hammer size={14} />, run: build });
     }
     // The preview of an emulated iPhone Duo run listens for this.
     if (sortedJobs(ws.jobs).some((j) => j.info.kind === "run" && j.info.duo))
@@ -169,13 +204,12 @@ export function Toolbar({ sidebarOpen, sidebarWidth, previewOpen, onToggleSideba
     if (running)
       list.push({ id: "stop", label: `Stop ${running.info.title}`, hint: keyLabel(".", mac), icon: <Square size={14} />, run: stop });
     for (const p of ws.projects) {
-      if (p.path === project) continue;
       list.push({
         id: "project:" + p.path,
         label: `Switch to project ${p.name}`,
         hint: "Project",
         icon: <Folder size={14} />,
-        run: () => chooseProject(p.path),
+        run: () => { chooseProject(p.path); window.dispatchEvent(new CustomEvent("rig:show-project", { detail: p.path })); },
       });
     }
     for (const a of ws.agents) {
@@ -215,6 +249,10 @@ export function Toolbar({ sidebarOpen, sidebarWidth, previewOpen, onToggleSideba
       icon: theme === "dark" ? <Sun size={14} /> : <Moon size={14} />,
       run: flipTheme,
     });
+    if (themePreference() !== "system") list.push({
+      id: "theme-system", label: "Use system theme", hint: "Appearance", icon: <Smartphone size={14} />,
+      run: () => { setTheme("system"); setThemeState(currentTheme()); },
+    });
     list.push(notificationsCommand());
     // Packaging (decision 011): updates and start at login, desktop app only.
     list.push(...desktopCommands());
@@ -223,10 +261,10 @@ export function Toolbar({ sidebarOpen, sidebarWidth, previewOpen, onToggleSideba
 
   const noProject = !project || !sel;
   return (
-    <header className={`toolbar ${sidebarOpen ? "sidebar-open" : ""}`} style={{ "--sidebar-width": `${sidebarWidth}px` } as React.CSSProperties} data-tauri-drag-region>
+    <header className={`toolbar ${sidebarOpen ? "sidebar-open" : ""}`} data-tauri-drag-region>
       {mac && isTauri() && <span className="window-controls-space" data-tauri-drag-region aria-hidden="true" />}
-      <button className="tb-button tb-icon panel-toggle sidebar-toggle" aria-label={sidebarOpen ? "Hide sidebar" : "Show sidebar"} aria-pressed={sidebarOpen} title="Projects" onClick={onToggleSidebar}><PanelLeft size={17} /></button>
-      {ws.active && <button className="tb-button tb-new" onClick={onNewChat} aria-label="New chat" title="New chat"><Plus size={16} /></button>}
+      <button className="tb-button tb-icon panel-toggle sidebar-toggle" aria-label={sidebarOpen ? "Hide sidebar" : "Show sidebar"} aria-keyshortcuts={mac ? "Meta+B" : "Control+B"} aria-pressed={sidebarOpen} title={`Projects (${shortcutLabel("sidebar", mac)})`} onClick={onToggleSidebar}><PanelLeft size={17} /></button>
+      {ws.active && <button className="tb-button tb-new" onClick={onNewChat} aria-label="New chat" aria-keyshortcuts={mac ? "Meta+N" : "Control+N"} title={`New chat (${shortcutLabel("newChat", mac)})`}><Plus size={16} /></button>}
       <span className="toolbar-title" data-tauri-drag-region>{ws.active ? (project ? ws.projects.find(p => p.path === project)?.name : "OpenBitRig") : "New Project"}</span>
 
       {ws.active && <details className="tb-configuration">
@@ -338,7 +376,7 @@ export function Toolbar({ sidebarOpen, sidebarWidth, previewOpen, onToggleSideba
         <button
           className="tb-button"
           aria-label="Build"
-          title={canBuild ? `Build on the Mac (${keyLabel("b", mac)})` : "Android builds as part of Run"}
+          title={canBuild ? `Build on the Mac (${shortcutLabel("build", mac)})` : "Android builds as part of Run"}
           disabled={noProject || !canBuild || starting !== null}
           onClick={build}
         >
@@ -378,6 +416,7 @@ export function Toolbar({ sidebarOpen, sidebarWidth, previewOpen, onToggleSideba
       >
         {theme === "dark" ? <Sun size={ICON} /> : <Moon size={ICON} />}
       </button>}
+      <div id="preview-header-slot" className="preview-header-slot" role="region" aria-label="Preview controls" aria-controls="preview-pane" inert={!previewOpen} aria-hidden={!previewOpen} />
       <button className="tb-button tb-icon panel-toggle preview-toggle" aria-label={previewOpen ? "Hide preview" : "Show preview"} aria-pressed={previewOpen} title="Preview" onClick={onTogglePreview}><PanelRight size={17} /></button>
 
       {/* Loaded on first open; the shortcut above lives in this chunk. */}

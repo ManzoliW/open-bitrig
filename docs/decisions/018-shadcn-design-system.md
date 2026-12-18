@@ -47,6 +47,20 @@ the browser and other desktop platforms retain a readable opaque fallback.
 Reuse the shadcn primitives in `app/src/components/ui` for new interface work,
 and preserve explicit labels, focus indicators and existing keyboard shortcuts.
 
+## Shape and spacing
+
+Use the shared radius and spacing variables in `app/src/styles.css` instead of
+introducing a separate value for each feature. The radius scale moves from
+small controls (4–6px), 8px controls and rows, the 12px workspace surface and
+16px dialogs to the 20px composer; circular and pill controls are intentional
+exceptions. Use the 4px spacing steps for related controls and their containers.
+
+For nested shapes, account for the space between their edges: the parent radius
+should generally equal the child radius plus the inset. For example, the 8px
+toolbar control radius and 4px clearance fit the 12px workspace corner. The
+native window's shape belongs to the operating system; verify its actual
+appearance rather than assuming its radius matches a CSS token.
+
 ## Trade-off
 
 The shared primitives bring dependencies, configuration and ongoing update

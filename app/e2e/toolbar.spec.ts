@@ -89,8 +89,8 @@ test("the toolbar picks, remembers and starts", async ({ page }) => {
   await banner.getByRole("button", { name: "Dismiss" }).click();
   await expect(banner).toBeHidden();
 
-  // So does Ctrl+B.
-  await page.locator("body").press(`${mod}+b`);
+  // The build shortcut uses Shift+B because B toggles the sidebar.
+  await page.locator("body").press(`${mod}+Shift+b`);
   await expect(banner).toContainText("no node is paired");
   await banner.getByRole("button", { name: "Dismiss" }).click();
 });
@@ -171,7 +171,7 @@ const shell =
     ? { cmd: "cmd", args: "/Q /K prompt $G" }
     : { cmd: "sh", args: "" };
 
-test("terminals keep their keys, except the palette's", async ({ page }) => {
+test("terminal keys remain usable alongside workspace shortcuts", async ({ page }) => {
   await open(page);
   const section = page.locator(".project", { has: page.locator(".project-name", { hasText: "demo" }) });
   await section.locator(".sb-row").hover();
@@ -184,6 +184,12 @@ test("terminals keep their keys, except the palette's", async ({ page }) => {
 
   await page.keyboard.press(`${mod}+b`);
   await expect(page.getByRole("alert")).toHaveCount(0);
+  if (process.platform === "darwin") {
+    await expect(page.getByRole("button", { name: "Show sidebar" })).toBeVisible();
+    // Ctrl+B remains terminal input even when Cmd+B toggles the sidebar.
+    await page.keyboard.press("Control+b");
+    await expect(page.getByRole("button", { name: "Show sidebar" })).toBeVisible();
+  }
 
   await page.keyboard.press(`${mod}+k`);
   const dialog = page.getByRole("dialog", { name: "Command palette" });

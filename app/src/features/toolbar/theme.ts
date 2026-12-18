@@ -1,32 +1,36 @@
-// Light or dark: follows the OS until someone picks one, which is then kept
-// as `data-theme` on <html> and in localStorage.
-
+// An explicit preference, independent from the currently resolved appearance.
 export type Theme = "light" | "dark";
-
+export type ThemePreference = Theme | "system";
 const KEY = "rig.theme";
+let volatilePreference: ThemePreference | null = null;
 
-function saved(): Theme | null {
+export function themePreference(): ThemePreference {
+  if (volatilePreference !== null) return volatilePreference;
+  const applied = document.documentElement.dataset.theme;
+  if (applied === "light" || applied === "dark") return applied;
   try {
-    const v = localStorage.getItem(KEY);
-    return v === "light" || v === "dark" ? v : null;
+    const value = localStorage.getItem(KEY);
+    return value === "light" || value === "dark" ? value : "system";
   } catch {
-    return null;
+    const value = document.documentElement.dataset.theme;
+    return value === "light" || value === "dark" ? value : "system";
   }
 }
 
 export function currentTheme(): Theme {
-  const set = document.documentElement.dataset.theme;
-  if (set === "light" || set === "dark") return set;
+  const preference = themePreference();
+  if (preference !== "system") return preference;
   return window.matchMedia?.("(prefers-color-scheme: light)").matches ? "light" : "dark";
 }
 
-export function setTheme(theme: Theme) {
-  document.documentElement.dataset.theme = theme;
+export function setTheme(theme: ThemePreference) {
+  if (theme === "system") delete document.documentElement.dataset.theme;
+  else document.documentElement.dataset.theme = theme;
   try {
-    localStorage.setItem(KEY, theme);
-  } catch {
-    // Kept for this page only.
-  }
+    if (theme === "system") localStorage.removeItem(KEY);
+    else localStorage.setItem(KEY, theme);
+    volatilePreference = null;
+  } catch { volatilePreference = theme; }
 }
 
 export function toggleTheme(): Theme {
@@ -35,9 +39,9 @@ export function toggleTheme(): Theme {
   return next;
 }
 
-/** Applies a theme picked earlier; runs once when the app loads. */
 export function applySavedTheme() {
   if (typeof document === "undefined") return;
-  const theme = saved();
-  if (theme) document.documentElement.dataset.theme = theme;
+  const preference = themePreference();
+  if (preference === "system") delete document.documentElement.dataset.theme;
+  else document.documentElement.dataset.theme = preference;
 }

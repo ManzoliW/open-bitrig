@@ -93,7 +93,6 @@
 }
 
 .welcome .primary,
-.pair-dialog .primary,
 .node-pop .primary {
   color: var(--accent-text);
   background: var(--accent);
@@ -101,7 +100,6 @@
   font-weight: 600;
 }
 .welcome .primary:hover,
-.pair-dialog .primary:hover,
 .node-pop .primary:hover {
   filter: brightness(1.08);
 }
@@ -220,10 +218,9 @@
 }
 
 /* Keep onboarding controls consistent with the neutral desktop surfaces. */
-.welcome-card, .pair-dialog { border-radius: 16px; }
-.pair-form { padding: 22px; }
-.pair-node { min-height: 38px; border-radius: 8px; }
-.pair-field input { min-height: 34px; border-radius: 8px; }
-.welcome-actions button, .pair-actions button { min-height: 32px; border-radius: 8px; }
-.welcome button:focus-visible, .pair-dialog button:focus-visible, .pair-dialog input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.welcome .primary:hover:not(:disabled), .pair-dialog .primary:hover:not(:disabled) { filter: none; opacity: .86; }
+.welcome-card, .pair-dialog { border-radius: var(--radius-surface); }
+.pair-form { padding: var(--space-6); }
+.pair-node { min-height: 38px; border-radius: var(--radius-control); }
+.welcome-actions button { min-height: 32px; border-radius: var(--radius-control); }
+.welcome button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.welcome .primary:hover:not(:disabled) { filter: none; opacity: .86; }

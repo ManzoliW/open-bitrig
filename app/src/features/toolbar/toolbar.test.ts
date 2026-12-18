@@ -16,7 +16,7 @@ import {
   type SourcePick,
   type Store,
 } from "./selection";
-import { foldKeyLabel, keyLabel, shortcutFor, type KeyLike } from "./shortcuts";
+import { foldKeyLabel, keyLabel, shortcutFor, shortcutLabel, type KeyLike } from "./shortcuts";
 import { DUO_TARGET, runTarget, targetAvailable, targetName } from "../../lib/targets";
 
 function memory(): Store & { data: Map<string, string> } {
@@ -145,7 +145,11 @@ describe("shortcuts", () => {
   it("uses Ctrl off macOS and Cmd on it", () => {
     expect(shortcutFor(key("r", { ctrlKey: true }), false, false)).toBe("run");
     expect(shortcutFor(key("R", { ctrlKey: true }), false, false)).toBe("run");
-    expect(shortcutFor(key("b", { ctrlKey: true }), false, false)).toBe("build");
+    expect(shortcutFor(key("b", { ctrlKey: true }), false, false)).toBe("sidebar");
+    expect(shortcutFor(key("B", { ctrlKey: true, shiftKey: true }), false, false)).toBe("build");
+    expect(shortcutFor(key("n", { ctrlKey: true }), false, false)).toBe("newChat");
+    expect(shortcutFor(key("b", { metaKey: true }), true, false)).toBe("sidebar");
+    expect(shortcutFor(key("n", { metaKey: true }), true, false)).toBe("newChat");
     expect(shortcutFor(key(".", { ctrlKey: true }), false, false)).toBe("stop");
     expect(shortcutFor(key("k", { ctrlKey: true }), false, false)).toBe("palette");
     expect(shortcutFor(key("r", { metaKey: true }), true, false)).toBe("run");
@@ -162,12 +166,16 @@ describe("shortcuts", () => {
   it("leaves terminals their keys except the palette's", () => {
     expect(shortcutFor(key("r", { ctrlKey: true }), false, true)).toBeNull();
     expect(shortcutFor(key("b", { ctrlKey: true }), false, true)).toBeNull();
+    expect(shortcutFor(key("b", { ctrlKey: true }), true, true)).toBeNull();
+    expect(shortcutFor(key("b", { metaKey: true }), true, true)).toBe("sidebar");
     expect(shortcutFor(key("k", { ctrlKey: true }), false, true)).toBe("palette");
   });
 
   it("labels keys per platform", () => {
     expect(keyLabel("k", false)).toBe("Ctrl+K");
     expect(keyLabel("k", true)).toBe("⌘K");
+    expect(shortcutLabel("build", false)).toBe("Ctrl+Shift+B");
+    expect(shortcutLabel("build", true)).toBe("⇧⌘B");
     expect(foldKeyLabel(false)).toBe("Ctrl+Shift+F");
     expect(foldKeyLabel(true)).toBe("⇧⌘F");
   });

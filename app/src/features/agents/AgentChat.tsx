@@ -5,7 +5,8 @@ import { ArrowUp, ChevronDown, MessageSquare } from "lucide-react";
 import Markdown from "react-markdown";
 import { Message as MessageRoot, MessageContent, MessageHeader } from "../../components/ui/message";
 import { Bubble, BubbleContent } from "../../components/ui/bubble";
-import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from "../../components/ui/input-group";
+import { InputGroup, InputGroupAddon, InputGroupButton } from "../../components/ui/input-group";
+import { PromptInputTextarea } from "../../components/ai-elements/prompt-input";
 import { RigClient } from "../../lib/rpc";
 import { findConnection } from "../../lib/connection";
 import type { CodexEventParams } from "../../proto/CodexEventParams";
@@ -231,7 +232,7 @@ export function AgentChat({ repo, checkout, visible, initialDraft = "", initialM
         <form onSubmit={event => void send(event)}>
           <InputGroup className="chat-compose">
             <label className="sr-only" htmlFor={inputId}>Message</label>
-            <InputGroupTextarea id={inputId} placeholder="Ask about this project…" value={draft} onChange={event => setDraft(event.target.value)} disabled={connection !== "ready" || working} rows={3} />
+            <PromptInputTextarea id={inputId} placeholder="Ask about this project…" value={draft} onChange={event => setDraft(event.target.value)} disabled={connection !== "ready" || working} rows={3} />
             <InputGroupAddon align="block-end" className="chat-compose-actions">
               <label className="chat-model"><span className="sr-only">Model</span><select value={model} onChange={event => { const value = event.target.value; if (value.startsWith("claude:")) onClaude?.(value.slice(7), draft); else setModel(value); }} disabled={working || (!onClaude && (connection !== "ready" || models.length === 0 || thread.current !== null))}><optgroup label="Codex">{(!model || models.length === 0) && <option value="">{models.length === 0 ? "Connect Codex to load models" : "Choose a model"}</option>}{models.map(item => <option key={item.id} value={item.id} disabled={thread.current !== null}>{item.display_name}</option>)}</optgroup>{onClaude && <optgroup label="Claude Code · opens terminal"><option value="claude:default">Default</option><option value="claude:sonnet">Sonnet</option><option value="claude:opus">Opus</option><option value="claude:haiku">Haiku</option></optgroup>}</select><ChevronDown size={13} aria-hidden="true" /></label>
               {working ? <InputGroupButton type="button" onClick={() => void cancel()} disabled={cancelling || !turn}>{cancelling ? "Stopping…" : "Stop"}</InputGroupButton> : <InputGroupButton variant="default" size="icon-sm" className="chat-send" type="submit" aria-label="Send message" disabled={connection !== "ready" || !model || !draft.trim()}><ArrowUp size={16} /></InputGroupButton>}

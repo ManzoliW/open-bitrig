@@ -6,7 +6,8 @@
 .preview {
   position: relative;
   overflow: hidden;
-  background: var(--bg);
+  gap: 0;
+  background: var(--sidebar-bg);
   --pv-bezel: #0b0c0f;
   --pv-glass: #000;
   --pv-shine: rgba(255, 255, 255, 0.14);
@@ -15,17 +16,24 @@
   --pv-screen-off: color-mix(in srgb, var(--panel-2) 70%, var(--bg));
 }
 
+/* The right panel is ready for more views; the simulator remains mounted. */
+.preview .right-panel-content {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+}
+
 /* Header: device name, live status, tools. */
 .pv-header {
   flex: none;
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  min-height: 58px;
-  padding: 10px 12px 10px 16px;
-  border-bottom: 1px solid var(--line);
-  background: color-mix(in srgb, var(--bg) 90%, transparent);
-  backdrop-filter: blur(18px) saturate(130%);
+  min-height: 48px;
+  padding: var(--space-2) var(--space-3);
+  min-width: 0;
 }
 .pv-title {
   flex: 1;
@@ -102,9 +110,9 @@
   align-items: center;
   gap: 2px;
   padding: 3px;
-  border: 1px solid var(--line);
+  border: 1px solid transparent;
   border-radius: 12px;
-  background: color-mix(in srgb, var(--panel) 82%, transparent);
+  background: transparent;
 }
 .pv-tool {
   display: grid;
@@ -128,8 +136,9 @@
 }
 .pv-tool[aria-pressed="true"] {
   color: var(--text);
-  background: var(--hover);
+  background: transparent;
 }
+.pv-tool[aria-pressed="true"]:hover:not(:disabled) { background: var(--hover); }
 .pv-tool:disabled {
   opacity: 0.4;
 }

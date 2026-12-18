@@ -4,7 +4,8 @@
 // screenshot and view buttons. An emulated iPhone Duo run shows both of its
 // screens in a foldable frame instead (DuoPreview, loaded on demand).
 
-import { Suspense, useRef, useState } from "react";
+import { Suspense, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { Copy, Download, Maximize, Smartphone, ZoomIn } from "lucide-react";
 import { sortedJobs, type JobState } from "../../lib/jobs";
 import type { RigClient } from "../../lib/rpc";
@@ -16,7 +17,9 @@ import { RunPicker, ToolButton, useNote, useScreenshots, useStored } from "./par
 import { chosenRun, isBuilding, platformOf, previewRuns, runPhase, type Pick } from "./runs";
 import { useSimInput } from "./input";
 import { SimScreen } from "./SimScreen";
+import { PreviewHeader } from "./PreviewHeader";
 import { useSimStream } from "./useSimStream";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "../../components/ui/tabs";
 import "./preview.css";
 
 export function PreviewPane() {
@@ -26,8 +29,13 @@ export function PreviewPane() {
   const run = chosenRun(runs, pick);
   const onPick = (id: string) => setPick({ id, newest: runs[0].info.id });
 
+  // The region and its toggle keep the Preview label while it is the only
+  // available view. Rename them when Files or Changes becomes functional.
   return (
-    <section className="preview" aria-label="Preview">
+    <Tabs asChild defaultValue="preview">
+    <section id="preview-pane" className="preview" aria-label="Preview">
+      <RightPanelTabs />
+      <TabsContent value="preview" forceMount className="right-panel-content">
       {run?.info.duo ? (
         <Suspense fallback={<div className="pv-empty" />}>
           <DuoPreview key={run.info.id} client={client} run={run} runs={runs} onPick={onPick} />
@@ -37,19 +45,26 @@ export function PreviewPane() {
       ) : (
         <EmptyPreview />
       )}
+      </TabsContent>
     </section>
+    </Tabs>
   );
+}
+
+function RightPanelTabs() {
+  const [slot, setSlot] = useState<HTMLElement | null>(null);
+  useEffect(() => setSlot(document.getElementById("preview-header-slot")), []);
+  return slot ? createPortal(
+    <TabsList className="right-panel-tabs" aria-label="Right panel views">
+      <TabsTrigger value="preview">Preview</TabsTrigger>
+      <TabsTrigger value="files" disabled aria-label="Files (coming soon)" title="Coming soon">Files</TabsTrigger>
+      <TabsTrigger value="changes" disabled aria-label="Changes (coming soon)" title="Coming soon">Changes</TabsTrigger>
+    </TabsList>, slot) : null;
 }
 
 function EmptyPreview() {
   return (
     <>
-      <header className="pv-header pv-header-empty">
-        <div className="pv-title">
-          <div className="pv-device-name">Preview</div>
-          <div className="pv-subline">Simulator</div>
-        </div>
-      </header>
       <div className="pv-empty">
         <div className="pv-empty-illustration" aria-hidden="true">
           <Smartphone className="pv-empty-icon" size={25} strokeWidth={1.5} />
@@ -96,7 +111,7 @@ function RunPreview({
 
   return (
     <>
-      <header className="pv-header">
+      <PreviewHeader>
         <div className="pv-title">
           <div className="pv-device-name" title={`${sim.name} (${sim.runtime})`}>
             {sim.name}
@@ -134,7 +149,7 @@ function RunPreview({
             onClick={() => setFramed(framed === "on" ? "off" : "on")}
           />
         </div>
-      </header>
+      </PreviewHeader>
       <RunPicker run={run} runs={runs} onPick={onPick} />
       <SimScreen
         src={stream.src}

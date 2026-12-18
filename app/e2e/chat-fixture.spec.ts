@@ -55,6 +55,7 @@ test("selecting Claude Sonnet opens its terminal setup without starting an agent
   await page.goto(`${base}/#token=fixture-token`);
   const draft = "Improve the project";
   await page.getByLabel("Describe what you want to build").fill(draft);
+  await page.getByLabel("Choose a project").selectOption("/fixture/demo");
   await page.getByRole("button", { name: "Continue" }).click();
   const chat = page.locator(".agent-chat:visible");
   await expect(chat.getByLabel("Message", { exact: true })).toHaveValue(draft);
@@ -100,6 +101,7 @@ test("streamed Markdown renders safely while user text stays literal", async ({ 
     } else reply(results[request.method] ?? null);
   }));
   await page.goto(`${base}/#token=fixture-token`);
+  await page.getByLabel("Choose a project").selectOption("/fixture/demo");
   await page.getByRole("button", { name: "Continue" }).click();
   await page.getByRole("button", { name: "Connect", exact: true }).click();
   await page.getByLabel("Message", { exact: true }).fill("**literal user text**");
@@ -109,6 +111,8 @@ test("streamed Markdown renders safely while user text stays literal", async ({ 
   finishResponse!();
   const response = page.locator(".chat-assistant");
   await expect(response.locator("strong")).toHaveText("bold");
+  await response.locator("strong").dblclick();
+  expect(await page.evaluate(() => getSelection()?.toString())).toBe("bold");
   await expect(response.getByRole("link", { name: "docs" })).toHaveAttribute("href", "https://example.org/docs");
   await expect(response.getByText("unsafe")).toBeVisible();
   await expect(response.getByRole("link", { name: "unsafe" })).toHaveCount(0);
@@ -145,6 +149,7 @@ test("Codex deltas are grouped by item into separate assistant messages", async 
     } else reply(results[request.method] ?? null);
   }));
   await page.goto(`${base}/#token=fixture-token`);
+  await page.getByLabel("Choose a project").selectOption("/fixture/demo");
   await page.getByRole("button", { name: "Continue" }).click();
   await page.getByRole("button", { name: "Connect", exact: true }).click();
   await page.getByLabel("Message", { exact: true }).fill("Inspect this project");

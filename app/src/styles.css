@@ -15,11 +15,34 @@
    Preflight. Scope it to them so existing application styles stay intact. */
 @layer base {
   :where([data-slot]) { border: 0 solid; }
-  :where([data-slot="button"], [data-slot="input"], [data-slot="textarea"]) {
+  :where(button[data-slot], input[data-slot], select[data-slot], textarea[data-slot]) {
     font: inherit;
+    color: inherit;
+    background: transparent;
   }
-  :where(button[data-slot="button"]) { cursor: pointer; }
+  :where(button[data-slot]) { cursor: pointer; }
+  :where(button[data-slot]:disabled) { cursor: default; }
 }
+
+/* Desktop chrome is not document text. Keep real content and editable
+   fields selectable so users can still copy conversations, output and paths. */
+body { -webkit-user-select: none; user-select: none; cursor: default; }
+input, textarea, [contenteditable="true"],
+.chat-message, .chat-source, .chat-worktree,
+.log-content, .file-diff-head, .diff-lines, .issue-message,
+code, [role="alert"], .changes-error,
+.project-dialog-destination > span, .project-dialog-error, .pair-error {
+  -webkit-user-select: text;
+  user-select: text;
+}
+input:not([type="checkbox"]):not([type="radio"]):not([type="button"]):not([type="submit"]),
+textarea, [contenteditable="true"], .chat-message, .chat-source, .chat-worktree,
+.log-content, .file-diff-head, .diff-lines, .issue-message { cursor: text; }
+/* Interactive controls signal that they can be clicked. Keep disabled
+   controls, text fields, and resize handles distinct. */
+:where(a[href], button, select, summary, [role="button"], [role="tab"],
+  input[type="checkbox"], input[type="radio"], input[type="button"], input[type="submit"]) { cursor: pointer; }
+:is(button, select, input):disabled, [aria-disabled="true"] { cursor: default; }
 
 @theme inline {
   --color-background: var(--bg);
@@ -42,7 +65,7 @@
   --color-ring: var(--accent);
   --radius-xs: calc(var(--radius) - 4px);
   --radius-md: var(--radius);
-  --radius-xl: calc(var(--radius) + 4px);
+  --radius-xl: calc(var(--radius-lg) + 4px);
 }
 
 /* Design tokens. Every colour, radius and size comes from here; features
@@ -55,6 +78,7 @@
   --panel-2: #262626;
   --hover: #303030;
   --line: #333333;
+  --surface-border: var(--line);
   --text: #fafafa;
   --muted: #a3a3a3;
   --accent: #f5f5f5;
@@ -68,11 +92,15 @@
   --radius-sm: 4px;
   --radius: 6px;
   --radius-lg: 12px;
+  --radius-composer: 20px;
+  --radius-control: calc(var(--radius-lg) - var(--space-1));
+  --radius-surface: calc(var(--radius-lg) + var(--space-1));
   --space-1: 4px;
   --space-2: 8px;
   --space-3: 12px;
   --space-4: 16px;
-  --toolbar-h: 40px;
+  --space-6: 24px;
+  --toolbar-h: 56px;
   --statusbar-h: 24px;
   --font-mono: ui-monospace, "SF Mono", Menlo, "Cascadia Mono", Consolas, monospace;
   --shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
@@ -139,8 +167,8 @@ body,
 /* The native window material is visible only in the title bar. Keep working
    surfaces opaque for contrast in both themes. */
 :root.macos-window, .macos-window body, .macos-window #root, .macos-window .workspace { background: transparent; }
-.macos-window .toolbar { background: transparent; height: 52px; }
-.macos-window .workspace-body { background: var(--bg); }
+.macos-window .toolbar { background: transparent; }
+.macos-window .workspace-body { background: var(--sidebar-bg); }
 
 code {
   font-family: var(--font-mono);
@@ -184,7 +212,7 @@ button.link.quiet {
   padding: 5px 8px;
   width: 100%;
 }
-select {
+:where(select:not([data-slot])) {
   font: inherit;
   color: var(--text);
   background: var(--bg);
@@ -235,17 +263,65 @@ select {
 
 /* Layout: toolbar, body (sidebar | main | preview), status bar. */
 .workspace {
+  --sidebar-splitter: 0px;
+  --preview-splitter: 0px;
+  --workspace-toolbar-height: var(--toolbar-h);
+  --workspace-status-height: 0px;
+  --workspace-inset: 8px;
   display: flex;
   flex-direction: column;
   height: 100%;
   background: var(--bg);
   position: relative;
 }
+.workspace-sidebar-open { --sidebar-splitter: 1px; }
+.workspace-preview-open { --preview-splitter: 1px; }
+.workspace-has-status { --workspace-status-height: var(--statusbar-h); }
 .workspace-body {
   flex: 1;
   min-height: 0;
   display: flex;
+  position: relative;
+  background: var(--sidebar-bg);
 }
+/* One continuous outline around both toolbar and content. The mask confines
+   the pointer highlight to the same one-pixel rounded path as the border. */
+.workspace::after {
+  content: "";
+  position: absolute;
+  top: var(--workspace-inset);
+  bottom: calc(var(--workspace-inset) + var(--workspace-status-height));
+  left: calc(var(--sidebar-width) + var(--sidebar-splitter) + var(--workspace-inset));
+  right: calc(var(--preview-width) + var(--preview-splitter) + var(--workspace-inset));
+  padding: 1px;
+  border-radius: var(--radius-lg);
+  background: var(--surface-border);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  pointer-events: none;
+  z-index: 11;
+}
+.workspace[data-resize-active]::after {
+  background: radial-gradient(ellipse 90px 80px at var(--resize-x) var(--resize-y), var(--text), var(--surface-border) 100%);
+}
+.workspace:has(.workspace-body > .splitter-x:focus-visible)::after {
+  background: var(--text);
+}
+.workspace-body > .splitter-x {
+  background: transparent;
+  z-index: 12;
+  /* Extend into the toolbar up to the start of the upper curve. */
+  margin-top: calc(var(--workspace-inset) + var(--radius-lg) - var(--workspace-toolbar-height));
+  margin-bottom: calc(var(--workspace-inset) + var(--radius-lg));
+}
+/* The surface border itself is the resize target. The splitter occupies 1px
+   in the flex layout and the surface has an inset on either side. */
+.workspace-body > .splitter-x[data-side="-1"] { translate: calc(var(--workspace-inset) + 1px) 0; }
+.workspace-body > .splitter-x[data-side="1"] { translate: calc(-1 * (var(--workspace-inset) + 1px)) 0; }
+.workspace-body > .splitter-x:hover,
+.workspace-body > .splitter-x:focus-visible { background: transparent; }
 .pane {
   flex: none;
   min-width: 0;
@@ -270,7 +346,9 @@ select {
 .splitter-x::after {
   content: "";
   position: absolute;
-  inset: 0 -4px;
+  /* Keep a forgiving, continuous target around the one-pixel edge. */
+  inset: 0 -8px;
+  cursor: col-resize;
 }
 .splitter-y {
   height: 1px;
@@ -439,6 +517,11 @@ select {
   flex: 1;
   min-width: 0;
   min-height: 0;
+  margin: 0 var(--workspace-inset) var(--workspace-inset);
+  background: var(--bg);
+  border: 1px solid transparent;
+  border-top: 0;
+  border-radius: 0 0 var(--radius-lg) var(--radius-lg);
 }
 .banner {
   display: flex;
@@ -490,6 +573,7 @@ select {
 }
 .home-layer { position: absolute; inset: 0; min-width: 0; min-height: 0; }
 .home-layer > .home { flex: 1; }
+.home-layer > .home, .agent-chat { border-radius: 0 0 calc(var(--radius-lg) - 1px) calc(var(--radius-lg) - 1px); }
 .agent-terminal {
   position: absolute;
   inset: 0;

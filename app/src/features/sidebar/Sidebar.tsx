@@ -17,7 +17,7 @@ import "./sidebar.css";
 
 let nextChat = 0;
 
-export function Sidebar() {
+export function Sidebar({ onSearch }: { onSearch: () => void }) {
   const ws = useWorkspace();
   const sidebarRef = useRef<HTMLElement>(null);
   const [narrow, setNarrow] = useState(false);
@@ -32,9 +32,16 @@ export function Sidebar() {
   const listed = new Set(ws.projects.map((p) => p.path));
   const others = ws.agents.filter((a) => !listed.has(a.repo));
   const desktop = inDesktopApp();
-  const [searching, setSearching] = useState(false);
-  const [query, setQuery] = useState("");
-  const projects = ws.projects.filter((p) => p.name.toLowerCase().includes(query.toLowerCase()));
+  const projects = ws.projects;
+  useEffect(() => {
+    const show = (event: Event) => {
+      const path = (event as CustomEvent<string>).detail;
+      setCollapsed(old => { const next = new Set(old); next.delete(path); writeCollapsed(next); return next; });
+      requestAnimationFrame(() => sidebarRef.current?.querySelectorAll<HTMLElement>("[data-project-path]").forEach(el => { if (el.dataset.projectPath === path) el.scrollIntoView({ block: "nearest" }); }));
+    };
+    window.addEventListener("rig:show-project", show);
+    return () => window.removeEventListener("rig:show-project", show);
+  }, []);
 
   const toggle = (path: string) =>
     setCollapsed((old) => {
@@ -55,10 +62,9 @@ export function Sidebar() {
         <button className={`sb-nav-item ${ws.active === null ? "selected" : ""}`} onClick={() => ws.setActive(null)}>
           <Plus size={17} /> New
         </button>
-        <button className={`sb-nav-item ${searching ? "selected" : ""}`} aria-expanded={searching} onClick={() => { setSearching(!searching); setQuery(""); }}>
+        <button className="sb-nav-item" onClick={onSearch}>
           <Search size={17} /> Search
         </button>
-        {searching && <input className="sb-search" aria-label="Search projects" placeholder="Search projects" value={query} onChange={(e) => setQuery(e.target.value)} autoFocus />}
       </nav>
       <div className="sb-header">
         <span className="sb-title">Projects</span>
@@ -166,7 +172,7 @@ function ProjectSection({
   const open = !collapsed || building;
 
   return (
-    <section className="sb-project project">
+    <section className="sb-project project" data-project-path={project.path}>
       <div className={`sb-row ${building ? "has-panel" : ""}`} title={`Project: ${project.path}\nCheckout: ${project.selected_checkout ?? project.path}`}>
         <button
           type="button"

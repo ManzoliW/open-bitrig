@@ -38,6 +38,7 @@ for (const [method, message, sent] of [
       socket.send(JSON.stringify({ jsonrpc: "2.0", id: request.id, result: results[request.method] ?? null }));
     }));
     await page.goto(`${base}/#token=fixture-token`);
+    await page.getByLabel("Choose a project").selectOption("/fixture/demo");
     await page.getByRole("button", { name: "Continue" }).click();
     const chat = page.locator(".agent-chat:visible");
     await chat.getByRole("button", { name: "Connect", exact: true }).click();

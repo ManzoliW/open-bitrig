@@ -9,6 +9,7 @@
 // arranges them.
 
 import { Suspense, useEffect, useRef, useState } from "react";
+import { animate, motion, useMotionTemplate, useMotionValue, useReducedMotion } from "motion/react";
 import { isTauri } from "@tauri-apps/api/core";
 import type { RigClient } from "../lib/rpc";
 import { Splitter, usePaneSize } from "../ui/Splitter";
@@ -40,6 +41,12 @@ function Layout() {
   wsRef.current = ws;
   const [sidebarOpen, setSidebarOpen] = useStoredPanel("rig.panel.sidebar");
   const [previewOpen, setPreviewOpen] = useStoredPanel("rig.panel.preview");
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  useEffect(() => {
+    const showProject = () => setSidebarOpen(true);
+    window.addEventListener("rig:show-project", showProject);
+    return () => window.removeEventListener("rig:show-project", showProject);
+  }, []);
   const [dialog, setDialog] = useState<"create" | "clone" | null>(null);
   const [pendingDraft, setPendingDraft] = useState("");
   const [pendingModel, setPendingModel] = useState("");
@@ -79,14 +86,20 @@ function Layout() {
   };
   const [sidebar, setSidebar] = usePaneSize({ id: "sidebar", initial: 260, min: 180, max: 480 });
   const [preview, setPreview] = usePaneSize({ id: "preview", initial: 340, min: 220, max: 720 });
+  const [sidebarWidth, sidebarVisible] = usePanelWidth(sidebarOpen, sidebar);
+  const [previewWidth, previewVisible] = usePanelWidth(previewOpen, preview);
+  const sidebarWidthCss = useMotionTemplate`${sidebarWidth}px`;
+  const previewWidthCss = useMotionTemplate`${previewWidth}px`;
   return (
-    <div className={`workspace ${sidebarOpen ? "workspace-sidebar-open" : ""}`} style={{ "--sidebar-width": `${sidebar}px` } as React.CSSProperties}>
-      <Toolbar sidebarOpen={sidebarOpen} sidebarWidth={sidebar} previewOpen={previewOpen} onToggleSidebar={() => setSidebarOpen(!sidebarOpen)} onTogglePreview={() => setPreviewOpen(!previewOpen)} onNewChat={() => ws.setActive(null)} />
+    <motion.div className={`workspace ${sidebarOpen ? "workspace-sidebar-open" : ""} ${previewOpen ? "workspace-preview-open" : ""} ${ws.active ? "workspace-has-status" : ""}`} style={{ "--sidebar-width": sidebarWidthCss, "--preview-width": previewWidthCss } as React.CSSProperties}>
+      <Toolbar paletteOpen={paletteOpen} setPaletteOpen={setPaletteOpen} sidebarOpen={sidebarOpen} sidebarWidth={sidebar} previewOpen={previewOpen} onToggleSidebar={() => setSidebarOpen(!sidebarOpen)} onTogglePreview={() => setPreviewOpen(!previewOpen)} onNewChat={() => ws.setActive(null)} onNewProject={() => create("", "")} />
       <div className="workspace-body">
-        {sidebarOpen && <><div className="pane" style={{ width: sidebar }}>
-          <Sidebar />
-        </div>
-        <Splitter axis="x" side={-1} size={sidebar} onSize={setSidebar} label="Resize the sidebar" /></>}
+        <motion.div className="workspace-side-panel" style={{ width: sidebarWidth, flex: "none", overflow: "hidden", visibility: sidebarVisible ? "visible" : "hidden" }} aria-hidden={!sidebarOpen} inert={!sidebarOpen}>
+          <div className="pane" style={{ width: sidebar, height: "100%" }}>
+          <Sidebar onSearch={() => setPaletteOpen(true)} />
+          </div>
+        </motion.div>
+        {sidebarOpen && <Splitter axis="x" side={-1} size={sidebar} onSize={setSidebar} label="Resize the sidebar" />}
         <main className="main">
           {ws.error && (
             <div className="banner error" role="alert">
@@ -100,15 +113,36 @@ function Layout() {
           <div style={{ display: ws.active ? "contents" : "none" }}><BottomDrawer /></div>
         </main>
         {previewOpen && <Splitter axis="x" side={1} size={preview} onSize={setPreview} label="Resize the preview" />}
-        <div className="pane" style={{ width: preview, display: previewOpen ? "flex" : "none" }}>
+        <motion.div className="workspace-side-panel" style={{ width: previewWidth, flex: "none", overflow: "hidden", visibility: previewVisible ? "visible" : "hidden" }} aria-hidden={!previewOpen} inert={!previewOpen}>
+          <div className="pane" style={{ width: preview, height: "100%" }}>
           <PreviewPane />
-        </div>
+          </div>
+        </motion.div>
       </div>
       {ws.active && <StatusBar />}
       {dialog && <ProjectDialog mode={dialog} onClose={() => setDialog(null)} onCreated={async path => { const project = await ws.openProject(path); if (!project) throw new Error(`Project created at ${path}, but could not be opened. Use Project → Open Project to retry.`); openChat(project, pendingDraft, pendingModel); }} />}
       {claudeSource && <Suspense fallback={null}><NewAgentDialog repo={claudeSource.repo} initialCheckout={claudeSource.checkout} initialProvider="claude" initialClaudeModel={claudeSource.model} initialPrompt={claudeSource.draft} onClose={() => setClaudeSource(null)} /></Suspense>}
-    </div>
+    </motion.div>
   );
+}
+
+// Resizing is immediate; only opening and closing the panel is animated.
+function usePanelWidth(open: boolean, width: number) {
+  const value = useMotionValue(open ? width : 0);
+  const reduced = useReducedMotion();
+  const [visible, setVisible] = useState(open);
+  const previousOpen = useRef(open);
+  useEffect(() => {
+    const changed = previousOpen.current !== open;
+    previousOpen.current = open;
+    if (open) setVisible(true);
+    if (!changed || reduced) { value.set(open ? width : 0); setVisible(open); return; }
+    let cancelled = false;
+    const controls = animate(value, open ? width : 0, { duration: 0.22, ease: [0.22, 1, 0.36, 1] });
+    void controls.then(() => { if (!cancelled && !open) setVisible(false); });
+    return () => { cancelled = true; controls.stop(); };
+  }, [open, width, reduced, value]);
+  return [value, open || visible] as const;
 }
 
 function useStoredPanel(key: string): [boolean, (value: boolean) => void] {

@@ -253,11 +253,10 @@
 .sb-navigation { padding: 0 10px 8px; }
 .sb-nav-item {
   width: 100%; min-height: 34px; display: flex; align-items: center; gap: 10px;
-  padding: 0 10px; border: 0; border-radius: 7px; background: transparent;
+  padding: 0 10px; border: 0; border-radius: var(--radius-control); background: transparent;
   color: inherit; font-size: 13px; text-align: left;
 }
 .sb-nav-item:hover, .sb-nav-item.selected { background: rgba(125, 125, 132, .13); }
-.sb-search { margin: 4px 0; width: 100%; }
 .sb-header { height: 32px; padding: 0 14px 0 18px; }
 .sb-title { text-transform: none; letter-spacing: 0; font-size: 11px; color: #818185; }
 .sidebar .scroll { padding: 0 10px 12px; }
@@ -285,27 +284,27 @@
 .sb-header { height: 30px; padding: 0 13px 0 18px; }
 .sb-title { color: var(--muted); }
 .sidebar .scroll { min-height: 0; }
-.sidebar .sb-row { border-radius: 7px; }
+.sidebar .sb-row { border-radius: var(--radius-control); }
 .sidebar .sb-toggle { min-height: 32px; padding: 6px; border-color: transparent; color: var(--text); }
 .sb-chevron, .sb-folder { color: var(--muted); }
 .sb-count { background: transparent; padding: 0 3px; }
 .sb-children { padding-left: 19px; }
 .sidebar .sb-children .agent {
   min-width: 0; min-height: 30px; padding: 5px 7px;
-  border-color: transparent; border-radius: 7px; color: var(--text);
+  border-color: transparent; border-radius: var(--radius-control); color: var(--text);
 }
 .sidebar .sb-children .agent:hover, .sidebar .sb-children .agent.active { background: var(--hover); }
 .sidebar .sb-children .agent-meta { overflow: hidden; text-overflow: ellipsis; max-width: 40%; }
 
 /* Reserve room for project actions when revealed, instead of covering the name. */
-.sb-actions { right: 3px; gap: 0; padding: 0; background: var(--hover); border-radius: 6px; }
+.sb-actions { right: 3px; gap: 0; padding: 0; background: var(--hover); border-radius: var(--radius); }
 .sb-actions { pointer-events: none; }
 .sb-row:hover .sb-actions, .sb-row:focus-within .sb-actions, .sb-row.has-panel .sb-actions, .sb-row:has(dialog[open]) .sb-actions { pointer-events: auto; opacity: 1; }
 .sb-row:hover .sb-toggle, .sb-row:focus-within .sb-toggle, .sb-row.has-panel .sb-toggle { padding-right: 100px; }
 .sb-row:hover .sb-count, .sb-row:focus-within .sb-count, .sb-row.has-panel .sb-count { display: none; }
 .sidebar .icon-btn, .sidebar .sb-new-agent .link {
   display: inline-grid; place-items: center; width: 23px; height: 24px;
-  padding: 0; border: 1px solid transparent; border-radius: 5px;
+  padding: 0; border: 1px solid transparent; border-radius: var(--radius);
   background: transparent; color: var(--muted);
 }
 .sidebar .icon-btn:hover, .sidebar .sb-new-agent .link:hover { color: var(--text); background-color: var(--panel-2); }

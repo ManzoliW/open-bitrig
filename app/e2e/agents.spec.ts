@@ -52,6 +52,13 @@ test("agents are usable from a browser", async ({ page }) => {
   await page.keyboard.type(shell.line + "\n");
   await expect(screen(page)).toContainText(shell.out, { timeout: 15_000 });
 
+  // xterm owns its selection: users can select terminal output with the mouse
+  // even though the surrounding application chrome is not selectable.
+  const output = screen(page).getByText(shell.out, { exact: false }).last();
+  const outputBounds = (await output.boundingBox())!;
+  await page.mouse.dblclick(outputBounds.x + 8, outputBounds.y + outputBounds.height / 2);
+  await expect(page.locator(".agent-terminal:visible .xterm-selection div").first()).toBeVisible();
+
   // A reload keeps the token and the agent; the scrollback comes back.
   await page.reload();
   await page.locator(".agent", { hasText: `rig/${shell.cmd}-1` }).click();
