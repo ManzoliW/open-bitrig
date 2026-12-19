@@ -4,29 +4,45 @@
 // screenshot and view buttons. An emulated iPhone Duo run shows both of its
 // screens in a foldable frame instead (DuoPreview, loaded on demand).
 
-import { Suspense, useRef, useState } from "react";
-import { Copy, Download, Maximize, Smartphone, ZoomIn } from "lucide-react";
+import { Suspense, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { Copy, Download, GitCompareArrows, Maximize, Smartphone, ZoomIn } from "lucide-react";
 import { sortedJobs, type JobState } from "../../lib/jobs";
 import type { RigClient } from "../../lib/rpc";
-import { DuoPreview } from "../../shell/lazy";
+import { ChangesView, DuoPreview } from "../../shell/lazy";
 import { useWorkspace } from "../../shell/store";
+import { keyLabel } from "../toolbar/shortcuts";
 import { formatFps, type Zoom } from "./geometry";
 import { RunPicker, ToolButton, useNote, useScreenshots, useStored } from "./parts";
 import { chosenRun, isBuilding, platformOf, previewRuns, runPhase, type Pick } from "./runs";
 import { useSimInput } from "./input";
 import { SimScreen } from "./SimScreen";
+import { PreviewHeader } from "./PreviewHeader";
 import { useSimStream } from "./useSimStream";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "../../components/ui/tabs";
+import { PanelEmpty } from "../../components/ui/panel-empty";
+import { FilesPanel } from "../files/FilesPanel";
 import "./preview.css";
 
-export function PreviewPane() {
-  const { client, jobs } = useWorkspace();
+export function PreviewPane({ chatId, worktree }: { chatId: string | null; worktree: string | null }) {
+  const { client, jobs, active, agents } = useWorkspace();
+  const [tab, setTab] = useState("preview");
+  const [openFile, setOpenFile] = useState<{ path: string; line: number; requestId: number; context: string } | null>(null);
+  const agent = !chatId && active ? agents.find(item => item.id === active) : undefined;
+  let repo: string | null = agent?.repo ?? null;
+  if (chatId) { try { repo = decodeURIComponent(chatId.slice(5).split(":")[0]); } catch { repo = null; } }
+  const path = chatId ? worktree : agent?.worktree ?? null;
+  const contextKey = JSON.stringify([chatId ?? agent?.id ?? null, repo, path]);
   const runs = previewRuns(sortedJobs(jobs));
   const [pick, setPick] = useState<Pick | null>(null);
   const run = chosenRun(runs, pick);
   const onPick = (id: string) => setPick({ id, newest: runs[0].info.id });
 
   return (
-    <section className="preview" aria-label="Preview">
+    <Tabs asChild value={tab} onValueChange={setTab}>
+    <section id="preview-pane" className="preview" aria-label="Project panel">
+      <RightPanelTabs />
+      <TabsContent value="preview" forceMount className="right-panel-content" style={{ display: tab === "preview" ? "flex" : "none" }}>
       {run?.info.duo ? (
         <Suspense fallback={<div className="pv-empty" />}>
           <DuoPreview key={run.info.id} client={client} run={run} runs={runs} onPick={onPick} />
@@ -36,20 +52,35 @@ export function PreviewPane() {
       ) : (
         <EmptyPreview />
       )}
+      </TabsContent>
+      <TabsContent value="files" forceMount className="right-panel-content" style={{ display: tab === "files" ? "flex" : "none" }}>
+        <FilesPanel key={contextKey} client={client} repo={repo} worktree={path} agentId={agent?.id} openFile={openFile?.context === contextKey ? openFile : null} visible={tab === "files"} />
+      </TabsContent>
+      <TabsContent value="changes" className="right-panel-content">
+        {repo && path ? <Suspense fallback={<div className="pv-empty muted" role="status">Loading changes…</div>}><ChangesView key={contextKey} client={client} id={agent?.id ?? ""} agent={agent} visible={tab === "changes"} worktree={chatId ? { repo, path } : undefined} readOnly onOpenFile={(file, line) => { setOpenFile({ path: file, line, requestId: Date.now(), context: contextKey }); setTab("files"); }} /></Suspense> : <PanelEmpty icon={GitCompareArrows} title="No changes yet">Start a conversation to create its worktree and see changes.</PanelEmpty>}
+      </TabsContent>
     </section>
+    </Tabs>
   );
+}
+
+function RightPanelTabs() {
+  const [slot, setSlot] = useState<HTMLElement | null>(null);
+  useEffect(() => setSlot(document.getElementById("preview-header-slot")), []);
+  return slot ? createPortal(
+    <TabsList className="right-panel-tabs" aria-label="Right panel views">
+      <TabsTrigger value="preview">Preview</TabsTrigger>
+      <TabsTrigger value="files">Files</TabsTrigger>
+      <TabsTrigger value="changes">Changes</TabsTrigger>
+    </TabsList>, slot) : null;
 }
 
 function EmptyPreview() {
   return (
-    <div className="pv-empty">
-      <Smartphone className="pv-empty-icon" size={36} strokeWidth={1.5} aria-hidden />
-      <div className="pv-empty-title">No app running</div>
-      <div className="pv-empty-hint">
-        Click Run in the toolbar or press <kbd>Ctrl</kbd>+<kbd>R</kbd> to build your app and see it
-        here.
-      </div>
-    </div>
+      <PanelEmpty icon={Smartphone} title="No app running">
+          Click Run in the toolbar or press <kbd>{keyLabel("R")}</kbd> to build your app and see it
+          here.
+      </PanelEmpty>
   );
 }
 
@@ -85,7 +116,7 @@ function RunPreview({
 
   return (
     <>
-      <header className="pv-header">
+      <PreviewHeader>
         <div className="pv-title">
           <div className="pv-device-name" title={`${sim.name} (${sim.runtime})`}>
             {sim.name}
@@ -123,7 +154,7 @@ function RunPreview({
             onClick={() => setFramed(framed === "on" ? "off" : "on")}
           />
         </div>
-      </header>
+      </PreviewHeader>
       <RunPicker run={run} runs={runs} onPick={onPick} />
       <SimScreen
         src={stream.src}

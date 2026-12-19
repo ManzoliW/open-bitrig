@@ -13,6 +13,7 @@ import { Copy, Download, FoldHorizontal, UnfoldHorizontal } from "lucide-react";
 import type { JobState } from "../../lib/jobs";
 import type { RigClient } from "../../lib/rpc";
 import type { Simulator } from "../../proto/Simulator";
+import { PreviewHeader } from "./PreviewHeader";
 import {
   displaySpec,
   emulatedNote,
@@ -136,7 +137,7 @@ export function DuoPreview({
 
   return (
     <>
-      <header className="pv-header">
+      <PreviewHeader>
         <div className="pv-title">
           <div className="pv-device-name" title={`${duo.cover.name} and ${duo.inner.name}`}>
             iPhone Duo <span className="pv-duo-tag">emulated</span>
@@ -170,7 +171,7 @@ export function DuoPreview({
             disabled={!canShoot || shots.busy !== null}
           />
         </div>
-      </header>
+      </PreviewHeader>
       <RunPicker run={run} runs={runs} onPick={onPick} />
       <div className="pv-duo-bar">
         <select

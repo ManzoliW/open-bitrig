@@ -5,6 +5,7 @@ import type { AgentInfo } from "../../proto/AgentInfo";
 import {
   DEFAULT_SELECTION,
   chooseSource,
+  isProjectRelativeFolder,
   loadSelection,
   pickProject,
   projectAgents,
@@ -16,7 +17,7 @@ import {
   type SourcePick,
   type Store,
 } from "./selection";
-import { foldKeyLabel, keyLabel, shortcutFor, type KeyLike } from "./shortcuts";
+import { foldKeyLabel, keyLabel, shortcutFor, shortcutLabel, type KeyLike } from "./shortcuts";
 import { DUO_TARGET, runTarget, targetAvailable, targetName } from "../../lib/targets";
 
 function memory(): Store & { data: Map<string, string> } {
@@ -38,10 +39,14 @@ const broken: Store = {
 };
 
 describe("selection storage", () => {
+  it("accepts only a project-relative build folder", () => {
+    for (const path of ["", "app/ios", "app\\ios", "my.app/src"]) expect(isProjectRelativeFolder(path)).toBe(true);
+    for (const path of ["/tmp/app", "\\\\server\\share", "C:\\repo", "C:repo", ".", "./app", "../app", "app/../outside", "app\\..\\outside", "app/./ios", "app\0ios"]) expect(isProjectRelativeFolder(path), path).toBe(false);
+  });
   it("round-trips per project", () => {
     const store = memory();
     const sel = { folder: "ios", scheme: "App", target: "ios-sim", configuration: "Release" } as const;
-    saveSelection("/a", sel, store);
+    expect(saveSelection("/a", sel, store)).toBe(true);
     expect(loadSelection("/a", store)).toEqual(sel);
     expect(loadSelection("/b", store)).toEqual(DEFAULT_SELECTION);
   });
@@ -53,7 +58,8 @@ describe("selection storage", () => {
     store.data.set("rig.toolbar.selection:/a", JSON.stringify({ scheme: 3, configuration: "X" }));
     expect(loadSelection("/a", store)).toEqual(DEFAULT_SELECTION);
     expect(loadSelection("/a", broken)).toEqual(DEFAULT_SELECTION);
-    expect(() => saveSelection("/a", DEFAULT_SELECTION, broken)).not.toThrow();
+    expect(saveSelection("/a", DEFAULT_SELECTION, broken)).toBe(false);
+    expect(saveSelection("/a", DEFAULT_SELECTION, null)).toBe(false);
     expect(loadSelection("/a", null)).toEqual(DEFAULT_SELECTION);
   });
 });
@@ -145,7 +151,11 @@ describe("shortcuts", () => {
   it("uses Ctrl off macOS and Cmd on it", () => {
     expect(shortcutFor(key("r", { ctrlKey: true }), false, false)).toBe("run");
     expect(shortcutFor(key("R", { ctrlKey: true }), false, false)).toBe("run");
-    expect(shortcutFor(key("b", { ctrlKey: true }), false, false)).toBe("build");
+    expect(shortcutFor(key("b", { ctrlKey: true }), false, false)).toBe("sidebar");
+    expect(shortcutFor(key("B", { ctrlKey: true, shiftKey: true }), false, false)).toBe("build");
+    expect(shortcutFor(key("n", { ctrlKey: true }), false, false)).toBe("newChat");
+    expect(shortcutFor(key("b", { metaKey: true }), true, false)).toBe("sidebar");
+    expect(shortcutFor(key("n", { metaKey: true }), true, false)).toBe("newChat");
     expect(shortcutFor(key(".", { ctrlKey: true }), false, false)).toBe("stop");
     expect(shortcutFor(key("k", { ctrlKey: true }), false, false)).toBe("palette");
     expect(shortcutFor(key("r", { metaKey: true }), true, false)).toBe("run");
@@ -162,12 +172,16 @@ describe("shortcuts", () => {
   it("leaves terminals their keys except the palette's", () => {
     expect(shortcutFor(key("r", { ctrlKey: true }), false, true)).toBeNull();
     expect(shortcutFor(key("b", { ctrlKey: true }), false, true)).toBeNull();
+    expect(shortcutFor(key("b", { ctrlKey: true }), true, true)).toBeNull();
+    expect(shortcutFor(key("b", { metaKey: true }), true, true)).toBe("sidebar");
     expect(shortcutFor(key("k", { ctrlKey: true }), false, true)).toBe("palette");
   });
 
   it("labels keys per platform", () => {
     expect(keyLabel("k", false)).toBe("Ctrl+K");
     expect(keyLabel("k", true)).toBe("⌘K");
+    expect(shortcutLabel("build", false)).toBe("Ctrl+Shift+B");
+    expect(shortcutLabel("build", true)).toBe("⇧⌘B");
     expect(foldKeyLabel(false)).toBe("Ctrl+Shift+F");
     expect(foldKeyLabel(true)).toBe("⇧⌘F");
   });

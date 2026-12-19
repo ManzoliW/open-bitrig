@@ -8,6 +8,7 @@ import type { FormEvent } from "react";
 import { RigClient } from "./lib/rpc";
 import { findConnection, forgetToken, saveToken } from "./lib/connection";
 import { checkAtStartup } from "./features/desktop/updates";
+import { TooltipProvider } from "./components/ui/tooltip";
 
 // The workspace is its own chunk, fetched while the socket connects, so this
 // screen paints first (docs/decisions/010-ui-overhaul.md » Bundle size).
@@ -23,6 +24,10 @@ type Phase =
   | { kind: "ready"; client: RigClient };
 
 export function App() {
+  return <TooltipProvider delayDuration={450}><AppContent /></TooltipProvider>;
+}
+
+function AppContent() {
   const [phase, setPhase] = useState<Phase>({ kind: "connecting" });
 
   const connect = useCallback(async (tokenOverride?: string) => {

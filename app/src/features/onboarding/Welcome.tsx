@@ -4,6 +4,7 @@
 import { useState } from "react";
 import type { ReactNode } from "react";
 import { Check, CircleDashed, CircleMinus, X } from "lucide-react";
+import { IconTooltip } from "../../components/ui/icon-tooltip";
 import { useWorkspace } from "../../shell/store";
 import { addProject, inDesktopApp } from "../sidebar/folders";
 import { MAC_SKIPPED, WELCOME_DISMISSED, onboardingSteps, readFlag, writeFlag } from "./steps";
@@ -38,15 +39,14 @@ export function Welcome() {
               machine.
             </p>
           </div>
-          <button
+          <IconTooltip label="Dismiss"><button
             type="button"
             className="icon-btn"
             aria-label="Dismiss the welcome"
-            title="Dismiss"
             onClick={dismiss}
           >
             <X size={16} />
-          </button>
+          </button></IconTooltip>
         </header>
         <ol className="welcome-steps">
           <Step n={1} state={steps.rigd} title="rigd is running">

@@ -4,6 +4,7 @@
 
 import { useMemo, useState, type ReactNode } from "react";
 import { ChevronDown, ChevronRight, CircleX, Copy, FileCode, TriangleExclamationPoint } from "lucide-react";
+import { IconTooltip } from "../../components/ui/icon-tooltip";
 import type { Diagnostic } from "../../proto/Diagnostic";
 import { diagnosticLocation } from "../../lib/jobs";
 import { editorLink, groupIssues, lineCol, type IssueFilter } from "./issues";
@@ -96,14 +97,13 @@ function IssueRow({ d, action }: { d: Diagnostic; action?: (d: Diagnostic) => Re
       )}
       {action?.(d)}
       {location && (
-        <button
+        <IconTooltip label={copied ? "Copied" : `Copy ${location}`}><button
           className="out-btn issue-copy"
-          title={copied ? "Copied" : `Copy ${location}`}
           aria-label="Copy path"
           onClick={() => void copy()}
         >
           {copied ? <span className="small">Copied</span> : <Copy size={13} />}
-        </button>
+        </button></IconTooltip>
       )}
     </li>
   );

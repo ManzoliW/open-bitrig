@@ -7,6 +7,9 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { FormEvent } from "react";
 import { Laptop, LoaderCircle, X } from "lucide-react";
+import { Button } from "../../components/ui/button";
+import { IconTooltip } from "../../components/ui/icon-tooltip";
+import { Input } from "../../components/ui/input";
 import { useWorkspace } from "../../shell/store";
 import { formatCode, isCompleteCode, matchDiscovered, parsePairText } from "./pairing";
 import "./onboarding.css";
@@ -101,9 +104,9 @@ function PairForm({ initialHost }: { initialHost: string }) {
     <form className="pair-form" onSubmit={(e) => void submit(e)}>
       <header className="pair-head">
         <h2 id="pair-title">Pair a Mac</h2>
-        <button type="button" className="icon-btn" aria-label="Close" title="Close" onClick={ws.closePairing}>
-          <X size={16} />
-        </button>
+        <IconTooltip label="Close"><Button type="button" variant="ghost" size="icon-sm" aria-label="Close" onClick={ws.closePairing}>
+          <X aria-hidden="true" />
+        </Button></IconTooltip>
       </header>
       <p className="muted">
         The Mac builds and runs the iOS apps you code here. On the Mac, with Xcode installed, run{" "}
@@ -145,7 +148,7 @@ function PairForm({ initialHost }: { initialHost: string }) {
 
       <label className="pair-field">
         Mac address
-        <input
+        <Input
           value={host}
           placeholder="mac-rig.local or 192.168.1.20"
           onChange={(e) => {
@@ -159,7 +162,7 @@ function PairForm({ initialHost }: { initialHost: string }) {
       </label>
       <label className="pair-field">
         Pairing code
-        <input
+        <Input
           ref={codeInput}
           className="pair-code"
           value={code}
@@ -177,12 +180,12 @@ function PairForm({ initialHost }: { initialHost: string }) {
       )}
 
       <footer className="pair-actions">
-        <button type="button" className="link quiet" onClick={ws.closePairing}>
+        <Button type="button" variant="ghost" size="sm" onClick={ws.closePairing}>
           Cancel
-        </button>
-        <button type="submit" className="primary" disabled={!ready}>
+        </Button>
+        <Button type="submit" size="sm" disabled={!ready}>
           {busy ? "Pairing…" : "Pair"}
-        </button>
+        </Button>
       </footer>
     </form>
   );

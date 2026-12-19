@@ -3,6 +3,7 @@
 // browser is asked for permission only when the user clicks the offer.
 
 import { Bell, BellOff } from "lucide-react";
+import { IconTooltip } from "../../components/ui/icon-tooltip";
 import { useWorkspace } from "../../shell/store";
 import { needsAttention } from "../agents/attention";
 import {
@@ -46,15 +47,14 @@ export function NotificationOffer() {
       >
         <Bell size={12} aria-hidden="true" /> <span className="status-link">Turn on notifications</span>
       </button>
-      <button
+      <IconTooltip label="Not now (the command palette can turn notifications on or off)"><button
         type="button"
         className="status-btn muted"
-        title="Not now (the command palette can turn notifications on or off)"
         aria-label="Dismiss"
         onClick={dismissPrompt}
       >
         <BellOff size={12} aria-hidden="true" />
-      </button>
+      </button></IconTooltip>
     </span>
   );
 }

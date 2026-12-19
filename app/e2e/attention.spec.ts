@@ -65,7 +65,10 @@ test("a second window sees projects and agents change at once", async ({ context
   await expect(a.locator(".project-name", { hasText: "demo" })).toBeVisible();
   await expect(b.locator(".project-name", { hasText: "demo" })).toBeVisible(PUSHED);
 
-  await a.getByRole("button", { name: "+ Agent" }).click();
+  await a.locator(".sb-row", { has: a.locator(".project-name", { hasText: "demo" }) }).hover();
+  await a.getByRole("button", { name: "Settings for demo" }).click();
+  await a.getByRole("dialog", { name: "Project settings" }).getByText("Advanced", { exact: true }).click();
+  await a.getByRole("button", { name: "Open agent options" }).click();
   const dialog = a.getByRole("dialog", { name: "New agent" });
   await dialog.getByLabel("Command").fill(win ? "cmd" : "sh");
   await dialog.getByLabel("Arguments").fill(win ? "/Q /K prompt $G" : "");

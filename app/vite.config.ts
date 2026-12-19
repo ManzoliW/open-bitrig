@@ -1,13 +1,16 @@
 import { defineConfig } from "vitest/config";
 import type { Plugin } from "vite";
 import react from "@vitejs/plugin-react";
+import tailwindcss from "@tailwindcss/vite";
+import { fileURLToPath, URL } from "node:url";
 import { gzipSync } from "node:zlib";
 
 // `npm run dev` serves the UI on :5173 and forwards /rpc to the local rigd,
 // so the page and its socket share one origin, as they do when rigd serves
 // the built UI. See docs/decisions/003-desktop-app.md.
 export default defineConfig({
-  plugins: [react(), ...(process.env.RIG_BUNDLE_REPORT ? [bundleReport()] : [])],
+  plugins: [react(), tailwindcss(), ...(process.env.RIG_BUNDLE_REPORT ? [bundleReport()] : [])],
+  resolve: { alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) } },
   clearScreen: false,
   server: {
     port: 5173,

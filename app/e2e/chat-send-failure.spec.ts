@@ -6,7 +6,7 @@ if (process.env.RIG_TEST_CHROMIUM) test.use({ launchOptions: { executablePath: p
 let server: ViteDevServer;
 let base: string;
 test.beforeAll(async () => {
-  server = await createServer({ configFile: false, root: process.cwd(), server: { port: 0, host: "127.0.0.1" } });
+  server = await createServer({ root: process.cwd(), server: { port: 0, host: "127.0.0.1" } });
   await server.listen();
   const address = server.httpServer!.address();
   if (!address || typeof address === "string") throw new Error("No fixture server");
@@ -38,9 +38,10 @@ for (const [method, message, sent] of [
       socket.send(JSON.stringify({ jsonrpc: "2.0", id: request.id, result: results[request.method] ?? null }));
     }));
     await page.goto(`${base}/#token=fixture-token`);
+    await page.getByLabel("Choose a project").selectOption("/fixture/demo");
     await page.getByRole("button", { name: "Continue" }).click();
     const chat = page.locator(".agent-chat:visible");
-    await chat.getByRole("button", { name: "Connect", exact: true }).click();
+    await chat.getByRole("button", { name: "Connect Codex", exact: true }).click();
     const input = chat.getByLabel("Message", { exact: true });
     await input.fill("Keep this draft");
     await chat.getByRole("button", { name: "Send message" }).click();

@@ -465,6 +465,66 @@ pub struct AgentDiffResult {
 /// The most patch text `agent.diff` returns, in bytes.
 pub const AGENT_DIFF_MAX_PATCH: usize = 2 * 1024 * 1024;
 
+/// Read-only access to a worktree owned by an active chat or agent.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct WorktreeFilesParams {
+    pub repo: String,
+    pub worktree: String,
+    #[serde(default)]
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub agent_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct WorktreeFileEntry {
+    pub name: String,
+    pub path: String,
+    pub is_dir: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct WorktreeListResult {
+    pub entries: Vec<WorktreeFileEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct WorktreeReadResult {
+    pub path: String,
+    pub content: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct WorktreeDiffParams {
+    pub repo: String,
+    pub worktree: String,
+}
+
+codex_method!(
+    WorktreeList,
+    "worktree.list",
+    WorktreeFilesParams,
+    WorktreeListResult
+);
+codex_method!(
+    WorktreeRead,
+    "worktree.read",
+    WorktreeFilesParams,
+    WorktreeReadResult
+);
+codex_method!(
+    WorktreeDiff,
+    "worktree.diff",
+    WorktreeDiffParams,
+    AgentDiffResult
+);
+
 /// `agent.ship_info`: what the ship actions (commit, merge, PR) would work
 /// with, so the UI can label and enable them.
 pub struct AgentShipInfo;

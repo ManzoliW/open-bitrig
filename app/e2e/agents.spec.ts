@@ -39,7 +39,10 @@ test("agents are usable from a browser", async ({ page }) => {
   await page.getByPlaceholder("Add project").press("Enter");
   await expect(page.locator(".project-name", { hasText: "demo" })).toBeVisible();
 
-  await page.getByRole("button", { name: "+ Agent" }).click();
+  await page.locator(".sb-row", { has: page.locator(".project-name", { hasText: "demo" }) }).hover();
+  await page.getByRole("button", { name: "Settings for demo" }).click();
+  await page.getByRole("dialog", { name: "Project settings" }).getByText("Advanced", { exact: true }).click();
+  await page.getByRole("button", { name: "Open agent options" }).click();
   await page.getByLabel("Command").fill(shell.cmd);
   await page.getByLabel("Arguments").fill(shell.args);
   await page.getByRole("button", { name: "Start agent" }).click();
@@ -50,6 +53,13 @@ test("agents are usable from a browser", async ({ page }) => {
   await page.locator(".agent-terminal:visible").click();
   await page.keyboard.type(shell.line + "\n");
   await expect(screen(page)).toContainText(shell.out, { timeout: 15_000 });
+
+  // xterm owns its selection: users can select terminal output with the mouse
+  // even though the surrounding application chrome is not selectable.
+  const output = screen(page).getByText(shell.out, { exact: false }).last();
+  const outputBounds = (await output.boundingBox())!;
+  await page.mouse.dblclick(outputBounds.x + 8, outputBounds.y + outputBounds.height / 2);
+  await expect(page.locator(".agent-terminal:visible .xterm-selection div").first()).toBeVisible();
 
   // A reload keeps the token and the agent; the scrollback comes back.
   await page.reload();

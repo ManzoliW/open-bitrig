@@ -203,3 +203,153 @@ async fn chat_worktree_rpc_uses_selected_checkout_and_rejects_other_repositories
         .await;
     assert!(matches!(wrong_repo, Err(ClientError::Rpc(e)) if e.code == code::INVALID_PARAMS));
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn browsing_and_diff_use_only_the_registered_chat_worktree() {
+    use rig_proto::methods::{
+        WorktreeDiff, WorktreeDiffParams, WorktreeFilesParams, WorktreeList, WorktreeRead,
+    };
+    let repo = tempfile::tempdir().unwrap();
+    git(repo.path(), &["init", "-q"]);
+    git(repo.path(), &["config", "commit.gpgsign", "false"]);
+    git(repo.path(), &["config", "core.autocrlf", "false"]);
+    std::fs::write(repo.path().join("README.md"), "hello\n").unwrap();
+    git(repo.path(), &["add", "README.md"]);
+    git(repo.path(), &["commit", "-qm", "initial"]);
+    let server = start().await;
+    let creator = Client::connect(&server.url, &server.token).await.unwrap();
+    let project = creator
+        .call::<ProjectOpen>(ProjectPathParams {
+            path: string(repo.path()),
+        })
+        .await
+        .unwrap();
+    let a = creator
+        .call::<CodexWorktreeCreate>(CodexWorktreeParams {
+            repo: project.path.clone(),
+            checkout: None,
+        })
+        .await
+        .unwrap();
+    let b = creator
+        .call::<CodexWorktreeCreate>(CodexWorktreeParams {
+            repo: project.path.clone(),
+            checkout: None,
+        })
+        .await
+        .unwrap();
+    std::fs::write(Path::new(&a.path).join("README.md"), "only alpha\n").unwrap();
+    std::fs::write(Path::new(&b.path).join("README.md"), "only beta\n").unwrap();
+    std::fs::write(Path::new(&a.path).join("alpha.txt"), "alpha file").unwrap();
+    std::fs::write(Path::new(&b.path).join("beta.txt"), "beta file").unwrap();
+    // The workspace uses a different authenticated connection from Codex.
+    let client = Client::connect(&server.url, &server.token).await.unwrap();
+    for (tree, expected, absent) in [(&a.path, "alpha", "beta"), (&b.path, "beta", "alpha")] {
+        let params = WorktreeFilesParams {
+            repo: project.path.clone(),
+            worktree: tree.clone(),
+            path: String::new(),
+            agent_id: None,
+        };
+        let entries = client
+            .call::<WorktreeList>(params.clone())
+            .await
+            .unwrap()
+            .entries;
+        assert!(entries.iter().any(|e| e.name == format!("{expected}.txt")));
+        assert!(!entries.iter().any(|e| e.name == format!("{absent}.txt")));
+        assert!(!entries.iter().any(|e| e.name == ".git"));
+        let read = client
+            .call::<WorktreeRead>(WorktreeFilesParams {
+                path: "README.md".into(),
+                ..params.clone()
+            })
+            .await
+            .unwrap();
+        assert_eq!(read.content, format!("only {expected}\n"));
+        let diff = client
+            .call::<WorktreeDiff>(WorktreeDiffParams {
+                repo: project.path.clone(),
+                worktree: tree.clone(),
+            })
+            .await
+            .unwrap();
+        assert!(diff.patch.contains(&format!("only {expected}")));
+        assert!(!diff.patch.contains(&format!("only {absent}")));
+        assert!(
+            client
+                .call::<WorktreeRead>(WorktreeFilesParams {
+                    path: "../README.md".into(),
+                    ..params
+                })
+                .await
+                .is_err()
+        );
+    }
+    let unauthorized = WorktreeFilesParams {
+        repo: project.path,
+        worktree: string(repo.path()),
+        path: String::new(),
+        agent_id: None,
+    };
+    assert!(client.call::<WorktreeList>(unauthorized).await.is_err());
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_reports_files_unavailable_but_keeps_changes_available() {
+    use rig_proto::methods::{
+        WorktreeDiff, WorktreeDiffParams, WorktreeFilesParams, WorktreeList, WorktreeRead,
+    };
+    let repo = tempfile::tempdir().unwrap();
+    git(repo.path(), &["init", "-q"]);
+    git(repo.path(), &["config", "commit.gpgsign", "false"]);
+    git(repo.path(), &["config", "core.autocrlf", "false"]);
+    std::fs::write(repo.path().join("README.md"), "before\n").unwrap();
+    git(repo.path(), &["add", "README.md"]);
+    git(repo.path(), &["commit", "-qm", "initial"]);
+    let server = start().await;
+    let client = Client::connect(&server.url, &server.token).await.unwrap();
+    let project = client
+        .call::<ProjectOpen>(ProjectPathParams {
+            path: string(repo.path()),
+        })
+        .await
+        .unwrap();
+    let tree = client
+        .call::<CodexWorktreeCreate>(CodexWorktreeParams {
+            repo: project.path.clone(),
+            checkout: None,
+        })
+        .await
+        .unwrap();
+    std::fs::write(Path::new(&tree.path).join("README.md"), "after\n").unwrap();
+    let params = WorktreeFilesParams {
+        repo: project.path.clone(),
+        worktree: tree.path.clone(),
+        path: String::new(),
+        agent_id: None,
+    };
+    let list = client.call::<WorktreeList>(params.clone()).await;
+    assert!(
+        matches!(list, Err(ClientError::Rpc(e)) if e.message.contains("Files browsing is not supported on Windows"))
+    );
+    let read = client
+        .call::<WorktreeRead>(WorktreeFilesParams {
+            path: "README.md".into(),
+            ..params
+        })
+        .await;
+    assert!(
+        matches!(read, Err(ClientError::Rpc(e)) if e.message.contains("Files browsing is not supported on Windows"))
+    );
+    let diff = client
+        .call::<WorktreeDiff>(WorktreeDiffParams {
+            repo: project.path,
+            worktree: tree.path,
+        })
+        .await
+        .unwrap();
+    assert!(diff.patch.contains("after"));
+}

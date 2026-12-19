@@ -1,10 +1,12 @@
 // The per-project form to build or run (folder, scheme, destination,
 // configuration, target).
 
-import { useState } from "react";
+import { useId, useState } from "react";
 import type { FormEvent } from "react";
+import { NativeSelect, NativeSelectOption } from "../../components/ui/native-select";
 import type { BuildChoice } from "../../shell/store";
 import { targetName } from "../../lib/targets";
+import "./build.css";
 
 export function BuildForm({
   targets,
@@ -23,6 +25,9 @@ export function BuildForm({
   const [configuration, setConfiguration] = useState("Debug");
   const [target, setTarget] = useState("");
   const [busy, setBusy] = useState(false);
+  const destinationId = useId();
+  const configurationId = useId();
+  const targetId = useId();
   // Android picks a Gradle module, not a scheme, and has no Mac build.
   const android = target.startsWith("android-") && targets.includes(target);
   const start = async (action: typeof onBuild) => {
@@ -61,33 +66,33 @@ export function BuildForm({
         />
       </label>
       {!android && (
-        <label>
-          Destination
-          <select value={destination} onChange={(e) => setDestination(e.target.value)}>
-            <option value="">Automatic</option>
-            <option value="ios">iOS Simulator</option>
-            <option value="macos">macOS</option>
-          </select>
-        </label>
+        <div className="build-select-field">
+          <label htmlFor={destinationId}>Destination</label>
+          <NativeSelect id={destinationId} value={destination} onChange={(e) => setDestination(e.target.value)}>
+            <NativeSelectOption value="">Automatic</NativeSelectOption>
+            <NativeSelectOption value="ios">iOS Simulator</NativeSelectOption>
+            <NativeSelectOption value="macos">macOS</NativeSelectOption>
+          </NativeSelect>
+        </div>
       )}
-      <label>
-        Configuration
-        <select value={configuration} onChange={(e) => setConfiguration(e.target.value)}>
-          <option>Debug</option>
-          <option>Release</option>
-        </select>
-      </label>
-      <label>
-        Target
-        <select value={target} onChange={(e) => setTarget(e.target.value)}>
-          <option value="">Automatic</option>
+      <div className="build-select-field">
+        <label htmlFor={configurationId}>Configuration</label>
+        <NativeSelect id={configurationId} value={configuration} onChange={(e) => setConfiguration(e.target.value)}>
+          <NativeSelectOption>Debug</NativeSelectOption>
+          <NativeSelectOption>Release</NativeSelectOption>
+        </NativeSelect>
+      </div>
+      <div className="build-select-field">
+        <label htmlFor={targetId}>Target</label>
+        <NativeSelect id={targetId} value={target} onChange={(e) => setTarget(e.target.value)}>
+          <NativeSelectOption value="">Automatic</NativeSelectOption>
           {targets.map((t) => (
-            <option key={t} value={t}>
+            <NativeSelectOption key={t} value={t}>
               {targetName(t)}
-            </option>
+            </NativeSelectOption>
           ))}
-        </select>
-      </label>
+        </NativeSelect>
+      </div>
       <div className="form-actions">
         {!android && (
           <button type="submit" disabled={busy}>

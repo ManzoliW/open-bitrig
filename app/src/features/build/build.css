@@ -12,7 +12,7 @@
   padding: 0 5px;
   background: none;
   border: 1px solid transparent;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-control);
   color: var(--muted);
 }
 .out-btn:hover {
@@ -31,7 +31,7 @@
   flex: none;
   min-width: 18px;
   padding: 0 5px;
-  border-radius: 9px;
+  border-radius: 999px;
   font-size: 10px;
   font-weight: 600;
   line-height: 16px;
@@ -85,7 +85,7 @@
   align-items: center;
   gap: 5px;
   padding: 2px 8px 2px 6px;
-  border-radius: 10px;
+  border-radius: 999px;
   font-size: 11px;
   font-weight: 600;
   background: var(--panel-2);
@@ -436,3 +436,5 @@ a.issue-row:hover .issue-at {
   gap: 4px;
   font-size: 11px;
 }
+.build-select-field { display: grid; gap: 2px; min-width: 0; }
+.build-select-field [data-slot="native-select-wrapper"] { width: 100%; }

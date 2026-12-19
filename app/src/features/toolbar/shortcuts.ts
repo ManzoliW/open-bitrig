@@ -1,17 +1,17 @@
-// Global shortcuts: Ctrl+R run, Ctrl+B build, Ctrl+. stop, Ctrl+K palette
-// (Cmd on macOS). Inside a terminal only the palette key is taken, so
-// shells keep Ctrl+R (history search) and Ctrl+B. Ctrl+Shift+F folds or
-// unfolds an emulated iPhone Duo (Ctrl+F alone is the log's search).
+// Default bindings live here so dispatch and visible labels share one source.
+// A future settings UI can replace these bindings without changing actions.
+export const DEFAULT_SHORTCUTS = {
+  palette: { key: "k", shift: false, inTerminal: true },
+  newChat: { key: "n", shift: false, inTerminal: false },
+  sidebar: { key: "b", shift: false, inTerminal: false },
+  build: { key: "b", shift: true, inTerminal: false },
+  run: { key: "r", shift: false, inTerminal: false },
+  stop: { key: ".", shift: false, inTerminal: false },
+  fold: { key: "f", shift: true, inTerminal: false },
+} as const;
 
-export type Shortcut = "run" | "build" | "stop" | "palette" | "fold";
-
-export type KeyLike = {
-  key: string;
-  ctrlKey: boolean;
-  metaKey: boolean;
-  altKey: boolean;
-  shiftKey: boolean;
-};
+export type Shortcut = keyof typeof DEFAULT_SHORTCUTS;
+export type KeyLike = { key: string; ctrlKey: boolean; metaKey: boolean; altKey: boolean; shiftKey: boolean };
 
 export function isMac(platform: string = globalThis.navigator?.platform ?? ""): boolean {
   return /mac|iphone|ipad/i.test(platform);
@@ -19,23 +19,19 @@ export function isMac(platform: string = globalThis.navigator?.platform ?? ""): 
 
 export function shortcutFor(e: KeyLike, mac: boolean, inTerminal: boolean): Shortcut | null {
   const mod = mac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
-  if (mod && e.shiftKey && !e.altKey && !inTerminal && e.key.toLowerCase() === "f") return "fold";
-  if (!mod || e.altKey || e.shiftKey) return null;
-  const key = e.key.toLowerCase();
-  if (key === "k") return "palette";
-  if (inTerminal) return null;
-  if (key === "r") return "run";
-  if (key === "b") return "build";
-  if (key === ".") return "stop";
+  if (!mod || e.altKey) return null;
+  for (const [action, binding] of Object.entries(DEFAULT_SHORTCUTS)) {
+    // Cmd+B does not consume the shell's Ctrl+B (tmux/readline). On other
+    // platforms Ctrl+B belongs to the terminal when it has focus.
+    const allowedInTerminal = binding.inTerminal || (mac && action === "sidebar");
+    if (e.key.toLowerCase() === binding.key && e.shiftKey === binding.shift && (!inTerminal || allowedInTerminal)) return action as Shortcut;
+  }
   return null;
 }
 
-/** "Ctrl+Shift+F" or "⇧⌘F": fold or unfold the emulated iPhone Duo. */
-export function foldKeyLabel(mac: boolean = isMac()): string {
-  return mac ? "⇧⌘F" : "Ctrl+Shift+F";
+export function shortcutLabel(action: Shortcut, mac: boolean = isMac()): string {
+  const binding = DEFAULT_SHORTCUTS[action];
+  return mac ? `${binding.shift ? "⇧" : ""}⌘${binding.key.toUpperCase()}` : `Ctrl+${binding.shift ? "Shift+" : ""}${binding.key.toUpperCase()}`;
 }
-
-/** "Ctrl+R" or "⌘R", for menus and tooltips. */
-export function keyLabel(key: string, mac: boolean = isMac()): string {
-  return mac ? `⌘${key.toUpperCase()}` : `Ctrl+${key.toUpperCase()}`;
-}
+export function foldKeyLabel(mac: boolean = isMac()): string { return shortcutLabel("fold", mac); }
+export function keyLabel(key: string, mac: boolean = isMac()): string { return mac ? `⌘${key.toUpperCase()}` : `Ctrl+${key.toUpperCase()}`; }

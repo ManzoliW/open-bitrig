@@ -1,30 +1,106 @@
+/* Keep the existing application reset during the incremental migration. */
+@layer theme, base, components, utilities;
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/utilities.css" layer(utilities);
+@import "tw-animate-css";
+
+@custom-variant dark {
+  &:where([data-theme="dark"], [data-theme="dark"] *) { @slot; }
+  @media (prefers-color-scheme: dark) {
+    &:where(:root:not([data-theme]), :root:not([data-theme]) *) { @slot; }
+  }
+}
+
+/* Generated components expect the basic element normalization from Tailwind
+   Preflight. Scope it to them so existing application styles stay intact. */
+@layer base {
+  :where([data-slot]) { border: 0 solid; }
+  :where(button[data-slot], input[data-slot], select[data-slot], textarea[data-slot]) {
+    font: inherit;
+    color: inherit;
+    background: transparent;
+  }
+  :where(button[data-slot]) { cursor: pointer; }
+  :where(button[data-slot]:disabled) { cursor: default; }
+}
+
+/* Desktop chrome is not document text. Keep real content and editable
+   fields selectable so users can still copy conversations, output and paths. */
+body { -webkit-user-select: none; user-select: none; cursor: default; }
+input, textarea, [contenteditable="true"],
+.chat-message, .chat-source, .chat-worktree,
+.log-content, .file-diff-head, .diff-lines, .issue-message,
+code, [role="alert"], .changes-error,
+.project-dialog-destination > span, .project-dialog-error, .pair-error {
+  -webkit-user-select: text;
+  user-select: text;
+}
+input:not([type="checkbox"]):not([type="radio"]):not([type="button"]):not([type="submit"]),
+textarea, [contenteditable="true"], .chat-message, .chat-source, .chat-worktree,
+.log-content, .file-diff-head, .diff-lines, .issue-message { cursor: text; }
+/* Interactive controls signal that they can be clicked. Keep disabled
+   controls, text fields, and resize handles distinct. */
+:where(a[href], button, select, summary, [role="button"], [role="tab"],
+  input[type="checkbox"], input[type="radio"], input[type="button"], input[type="submit"]) { cursor: pointer; }
+:is(button, select, input):disabled, [aria-disabled="true"] { cursor: default; }
+
+@theme inline {
+  --color-background: var(--bg);
+  --color-foreground: var(--text);
+  --color-card: var(--panel);
+  --color-card-foreground: var(--text);
+  --color-popover: var(--panel);
+  --color-popover-foreground: var(--text);
+  --color-primary: var(--accent);
+  --color-primary-foreground: var(--accent-text);
+  --color-secondary: var(--panel-2);
+  --color-secondary-foreground: var(--text);
+  --color-muted: var(--panel-2);
+  --color-muted-foreground: var(--muted);
+  --color-accent: var(--hover);
+  --color-accent-foreground: var(--text);
+  --color-destructive: var(--red);
+  --color-border: var(--line);
+  --color-input: var(--line);
+  --color-ring: var(--accent);
+  --radius-xs: calc(var(--radius) - 4px);
+  --radius-md: var(--radius);
+  --radius-xl: calc(var(--radius-lg) + 4px);
+}
+
 /* Design tokens. Every colour, radius and size comes from here; features
    use the variables, never raw values. Dark is the default; light follows
    the OS. */
 :root {
-  --bg: #15171c;
-  --panel: #1c1f26;
-  --sidebar-bg: #252528;
-  --panel-2: #232731;
-  --hover: #2a2f3a;
-  --line: #2d323d;
-  --text: #d8dce4;
-  --muted: #8a92a3;
-  --accent: #a99aff;
-  --accent-text: #0d1117;
+  --bg: #0a0a0a;
+  --panel: #171717;
+  --sidebar-bg: #171717;
+  --panel-2: #262626;
+  --hover: #303030;
+  --line: #333333;
+  --surface-border: var(--line);
+  --text: #fafafa;
+  --muted: #a3a3a3;
+  --accent: #f5f5f5;
+  --accent-text: #171717;
   --green: #4fc27a;
   --red: #f0716b;
   --yellow: #e0af68;
+  --terminal-blue: #7aa2f7;
   --danger-bg: #3a1f22;
 
   --radius-sm: 4px;
   --radius: 6px;
   --radius-lg: 12px;
+  --radius-composer: 20px;
+  --radius-control: calc(var(--radius-lg) - var(--space-1));
+  --radius-surface: calc(var(--radius-lg) + var(--space-1));
   --space-1: 4px;
   --space-2: 8px;
   --space-3: 12px;
   --space-4: 16px;
-  --toolbar-h: 40px;
+  --space-6: 24px;
+  --toolbar-h: 56px;
   --statusbar-h: 24px;
   --font-mono: ui-monospace, "SF Mono", Menlo, "Cascadia Mono", Consolas, monospace;
   --shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
@@ -39,18 +115,19 @@
 @media (prefers-color-scheme: light) {
   :root:not([data-theme="dark"]) {
     --bg: #ffffff;
-    --panel: #f6f7f9;
-    --sidebar-bg: #ececef;
-    --panel-2: #eceef2;
-    --hover: #e4e7ec;
-    --line: #dde1e7;
-    --text: #1d2129;
-    --muted: #646c7a;
-    --accent: #6754d8;
+    --panel: #fafafa;
+    --sidebar-bg: #f5f5f5;
+    --panel-2: #f5f5f5;
+    --hover: #e5e5e5;
+    --line: #e5e5e5;
+    --text: #171717;
+    --muted: #737373;
+    --accent: #171717;
     --accent-text: #ffffff;
-    --green: #1f9d55;
-    --red: #d64545;
-    --yellow: #b7791f;
+    --green: #15803d;
+    --red: #b91c1c;
+    --yellow: #92400e;
+    --terminal-blue: #1d4ed8;
     --danger-bg: #fdecec;
     --shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
     color-scheme: light;
@@ -58,18 +135,19 @@
 }
 :root[data-theme="light"] {
   --bg: #ffffff;
-  --panel: #f6f7f9;
-  --sidebar-bg: #ececef;
-  --panel-2: #eceef2;
-  --hover: #e4e7ec;
-  --line: #dde1e7;
-  --text: #1d2129;
-  --muted: #646c7a;
-  --accent: #6754d8;
+  --panel: #fafafa;
+  --sidebar-bg: #f5f5f5;
+  --panel-2: #f5f5f5;
+  --hover: #e5e5e5;
+  --line: #e5e5e5;
+  --text: #171717;
+  --muted: #737373;
+  --accent: #171717;
   --accent-text: #ffffff;
-  --green: #1f9d55;
-  --red: #d64545;
-  --yellow: #b7791f;
+  --green: #15803d;
+  --red: #b91c1c;
+  --yellow: #92400e;
+  --terminal-blue: #1d4ed8;
   --danger-bg: #fdecec;
   --shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
   color-scheme: light;
@@ -89,8 +167,8 @@ body,
 /* The native window material is visible only in the title bar. Keep working
    surfaces opaque for contrast in both themes. */
 :root.macos-window, .macos-window body, .macos-window #root, .macos-window .workspace { background: transparent; }
-.macos-window .toolbar { background: transparent; height: 52px; }
-.macos-window .workspace-body { background: var(--bg); }
+.macos-window .toolbar { background: transparent; }
+.macos-window .workspace-body { background: var(--sidebar-bg); }
 
 code {
   font-family: var(--font-mono);
@@ -99,7 +177,7 @@ code {
   border-radius: 3px;
 }
 
-button {
+:where(button:not([data-slot])) {
   font: inherit;
   color: var(--text);
   background: var(--panel-2);
@@ -108,10 +186,10 @@ button {
   padding: 5px 10px;
   cursor: pointer;
 }
-button:hover {
+:where(button:not([data-slot])):hover {
   border-color: var(--accent);
 }
-button:disabled {
+:where(button:not([data-slot])):disabled {
   opacity: 0.6;
   cursor: default;
 }
@@ -125,7 +203,7 @@ button.link.quiet {
   color: var(--muted);
 }
 
-input {
+:where(input:not([data-slot])) {
   font: inherit;
   color: var(--text);
   background: var(--bg);
@@ -134,7 +212,7 @@ input {
   padding: 5px 8px;
   width: 100%;
 }
-select {
+:where(select:not([data-slot])) {
   font: inherit;
   color: var(--text);
   background: var(--bg);
@@ -143,7 +221,7 @@ select {
   padding: 4px 6px;
 }
 
-input:focus {
+:where(input:not([data-slot])):focus {
   outline: none;
   border-color: var(--accent);
 }
@@ -185,16 +263,65 @@ input:focus {
 
 /* Layout: toolbar, body (sidebar | main | preview), status bar. */
 .workspace {
+  --sidebar-splitter: 0px;
+  --preview-splitter: 0px;
+  --workspace-toolbar-height: var(--toolbar-h);
+  --workspace-status-height: 0px;
+  --workspace-inset: 8px;
   display: flex;
   flex-direction: column;
   height: 100%;
   background: var(--bg);
+  position: relative;
 }
+.workspace-sidebar-open { --sidebar-splitter: 1px; }
+.workspace-preview-open { --preview-splitter: 1px; }
+.workspace-has-status { --workspace-status-height: var(--statusbar-h); }
 .workspace-body {
   flex: 1;
   min-height: 0;
   display: flex;
+  position: relative;
+  background: var(--sidebar-bg);
 }
+/* One continuous outline around both toolbar and content. The mask confines
+   the pointer highlight to the same one-pixel rounded path as the border. */
+.workspace::after {
+  content: "";
+  position: absolute;
+  top: var(--workspace-inset);
+  bottom: calc(var(--workspace-inset) + var(--workspace-status-height));
+  left: calc(var(--sidebar-width) + var(--sidebar-splitter) + var(--workspace-inset));
+  right: calc(var(--preview-width) + var(--preview-splitter) + var(--workspace-inset));
+  padding: 1px;
+  border-radius: var(--radius-lg);
+  background: var(--surface-border);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  pointer-events: none;
+  z-index: 11;
+}
+.workspace[data-resize-active]::after {
+  background: radial-gradient(ellipse 90px 80px at var(--resize-x) var(--resize-y), var(--text), var(--surface-border) 100%);
+}
+.workspace:has(.workspace-body > .splitter-x:focus-visible)::after {
+  background: var(--text);
+}
+.workspace-body > .splitter-x {
+  background: transparent;
+  z-index: 12;
+  /* Extend into the toolbar up to the start of the upper curve. */
+  margin-top: calc(var(--workspace-inset) + var(--radius-lg) - var(--workspace-toolbar-height));
+  margin-bottom: calc(var(--workspace-inset) + var(--radius-lg));
+}
+/* The surface border itself is the resize target. The splitter occupies 1px
+   in the flex layout and the surface has an inset on either side. */
+.workspace-body > .splitter-x[data-side="-1"] { translate: calc(var(--workspace-inset) + 1px) 0; }
+.workspace-body > .splitter-x[data-side="1"] { translate: calc(-1 * (var(--workspace-inset) + 1px)) 0; }
+.workspace-body > .splitter-x:hover,
+.workspace-body > .splitter-x:focus-visible { background: transparent; }
 .pane {
   flex: none;
   min-width: 0;
@@ -219,7 +346,9 @@ input:focus {
 .splitter-x::after {
   content: "";
   position: absolute;
-  inset: 0 -4px;
+  /* Keep a forgiving, continuous target around the one-pixel edge. */
+  inset: 0 -8px;
+  cursor: col-resize;
 }
 .splitter-y {
   height: 1px;
@@ -264,6 +393,17 @@ input:focus {
   font-size: 11px;
   white-space: nowrap;
   overflow: hidden;
+  position: relative;
+}
+.workspace-sidebar-open .statusbar::before {
+  content: "";
+  position: absolute;
+  left: var(--sidebar-width);
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--line);
+  pointer-events: none;
 }
 .status-item {
   display: inline-flex;
@@ -377,6 +517,11 @@ input:focus {
   flex: 1;
   min-width: 0;
   min-height: 0;
+  margin: 0 var(--workspace-inset) var(--workspace-inset);
+  background: var(--bg);
+  border: 1px solid transparent;
+  border-top: 0;
+  border-radius: 0 0 var(--radius-lg) var(--radius-lg);
 }
 .banner {
   display: flex;
@@ -387,22 +532,35 @@ input:focus {
   border-bottom: 1px solid var(--line);
 }
 .tabs {
+  position: relative;
+  z-index: 2;
+  flex: none;
+  background: var(--bg);
+}
+.tabs-scroll {
   display: flex;
   gap: 2px;
-  padding: 6px 8px 0;
+  padding: 5px 12px;
   border-bottom: 1px solid var(--line);
   overflow-x: auto;
+}
+.tabs::after {
+  content: "";
+  position: absolute;
+  inset: 100% 0 auto;
+  height: 24px;
+  background: linear-gradient(to bottom, var(--bg), color-mix(in srgb, var(--bg) 70%, transparent) 45%, transparent);
+  pointer-events: none;
 }
 .tab {
   display: flex;
   align-items: center;
-  border: 1px solid var(--line);
-  border-bottom: none;
-  border-radius: 6px 6px 0 0;
-  background: var(--panel);
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
 }
 .tab.active {
-  background: var(--bg);
+  background: var(--panel-2);
 }
 .tab button {
   background: none;
@@ -418,6 +576,10 @@ input:focus {
   color: var(--muted);
   padding: 5px 6px;
 }
+.tab button { color: var(--muted); }
+.tab.active .tab-label { color: var(--text); }
+.tab:hover { background: var(--hover); }
+.tab button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: 6px; }
 .terminals {
   flex: 1;
   min-height: 0;
@@ -425,6 +587,7 @@ input:focus {
 }
 .home-layer { position: absolute; inset: 0; min-width: 0; min-height: 0; }
 .home-layer > .home { flex: 1; }
+.home-layer > .home, .agent-chat { border-radius: 0 0 calc(var(--radius-lg) - 1px) calc(var(--radius-lg) - 1px); }
 .agent-terminal {
   position: absolute;
   inset: 0;
