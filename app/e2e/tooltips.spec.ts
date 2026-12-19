@@ -39,10 +39,13 @@ test("a disabled send control explains what is needed without becoming interacti
   await send.locator("..").hover();
   await expect(page.getByRole("tooltip")).toContainText("Connect Codex to send");
   await expect(send).toBeDisabled();
+  const unavailable = page.getByRole("group", { name: "Connect Codex to send" });
+  // Make any exit animation long enough to exercise reopening while it is still running.
+  await page.addStyleTag({ content: '[data-slot="tooltip-content"][data-state="closed"] { animation-duration: 2s !important; }' });
   await page.keyboard.press("Escape");
+  await expect(unavailable).toHaveAttribute("data-state", "closed");
   await page.locator(".agent-chat:visible").getByLabel("Model").focus();
   await page.keyboard.press("Tab");
-  const unavailable = page.getByRole("group", { name: "Connect Codex to send" });
   await expect(unavailable).toBeFocused();
   await expect(unavailable).toHaveAttribute("aria-disabled", "true");
   await expect(page.getByRole("tooltip")).toContainText("Connect Codex to send");

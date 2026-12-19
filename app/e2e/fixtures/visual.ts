@@ -1,4 +1,5 @@
 const fixtureCalls: { method: string; params?: unknown }[] = [];
+const fixtureOs = new URLSearchParams(location.search).get("fixtureOs") ?? "macos";
 Object.assign(window, { fixtureCalls });
 // Visual-only in-browser RPC fixture. It does not contact rigd or any provider.
 class FixtureSocket extends EventTarget {
@@ -11,7 +12,7 @@ class FixtureSocket extends EventTarget {
       auth: { protocol_version: 1 },
       "project.list": [{ name: "OpenBitRig (fixture)", path: "/fixture/open-bitrig", selected_checkout: "/fixture/open-bitrig-feature" }],
       "agent.list": [], "job.list": [],
-      "node.info": { name: "fixture", version: "test", protocol_version: 1, os: "macos", arch: "aarch64", uptime_ms: 0, targets: [] },
+      "node.info": { name: "fixture", version: "test", protocol_version: 1, os: fixtureOs, arch: "aarch64", uptime_ms: 0, targets: [] },
       "node.list": { paired: [], discovered: [] },
       "codex.start": null, "codex.account": { authenticated: true, auth_mode: "chatgpt" },
       "codex.models": { models: [{ id: "fixture-model", display_name: "Fixture model" }, { id: "fixture-model-b", display_name: "Fixture model B" }], default_model: "fixture-model" },
