@@ -672,3 +672,79 @@ button.link.quiet {
 }
 
 /* A run: the simulator's screen beside the log. */
+
+/* Compact windows keep all views mounted. The active side view covers the
+   workspace body, so returning to the chat keeps its scroll position. */
+.workspace[data-workspace-mode="compact"] {
+  --sidebar-width: 0px !important;
+  --preview-width: 0px !important;
+  --sidebar-splitter: 0px;
+  --preview-splitter: 0px;
+  min-width: 0;
+  overflow: hidden;
+}
+.workspace[data-workspace-mode="compact"] .workspace-body { overflow: hidden; }
+.workspace[data-workspace-mode="compact"] .workspace-side-panel {
+  position: absolute;
+  inset: 0;
+  z-index: 12;
+  width: 100% !important;
+  height: 100%;
+  box-sizing: border-box;
+  padding-top: 44px;
+  background: var(--sidebar-bg);
+}
+.workspace[data-workspace-mode="compact"] .workspace-side-panel > .pane {
+  width: 100% !important;
+}
+.workspace[data-workspace-mode="compact"][data-compact-view="chat"] .workspace-side-panel,
+.workspace[data-workspace-mode="compact"][data-compact-view="sidebar"] .workspace-side-panel--preview,
+.workspace[data-workspace-mode="compact"][data-compact-view="preview"] .workspace-side-panel--sidebar {
+  visibility: hidden !important;
+  pointer-events: none;
+}
+.workspace[data-workspace-mode="compact"]:not([data-compact-view="chat"]) .main {
+  visibility: hidden;
+  pointer-events: none;
+}
+.workspace[data-workspace-mode="compact"]:not([data-compact-view="chat"])::after {
+  display: none;
+}
+.workspace-back-to-chat {
+  position: absolute;
+  z-index: 13;
+  top: 6px;
+  left: 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.workspace-back-to-chat:hover { background: var(--hover); }
+.workspace-back-to-chat:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+
+/* Keep the inspector tabs and Run/Build controls reachable throughout the
+   compact range; their secondary actions remain available by shortcuts. */
+.workspace[data-workspace-mode="compact"][data-compact-view="preview"] .toolbar-title,
+.workspace[data-workspace-mode="compact"][data-compact-view="preview"] .tb-new,
+.workspace[data-workspace-mode="compact"][data-compact-view="preview"] .tb-palette,
+.workspace[data-workspace-mode="compact"][data-compact-view="preview"] .tb-icon:not(.panel-toggle) { display: none; }
+
+@media (max-width: 560px) {
+  .workspace[data-workspace-mode="compact"] .toolbar { gap: 4px; padding-inline: 8px; }
+  .workspace[data-workspace-mode="compact"] .toolbar-title,
+  .workspace[data-workspace-mode="compact"] .tb-configuration,
+  .workspace[data-workspace-mode="compact"] .tb-group,
+  .workspace[data-workspace-mode="compact"] .tb-new,
+  .workspace[data-workspace-mode="compact"] .tb-palette,
+  .workspace[data-workspace-mode="compact"] .tb-icon:not(.panel-toggle) { display: none; }
+  .workspace[data-workspace-mode="compact"] .preview-header-slot { flex: 1 1 auto; min-width: 0; }
+}

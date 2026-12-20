@@ -16,7 +16,7 @@ test.beforeAll(async () => {
 test.afterAll(async () => { await server?.close(); });
 
 test("resize highlight continues across the header and surface seam", async ({ page }) => {
-  await page.setViewportSize({ width: 1100, height: 700 });
+  await page.setViewportSize({ width: 1400, height: 700 });
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto(`${base}/e2e/fixtures/visual.html`);
   await expect(page.getByRole("heading", { name: "What app do you want to build?" })).toBeVisible({ timeout: 30_000 });
@@ -112,7 +112,7 @@ async function expectSurface(page: Page) {
 }
 
 test("rounded central surface remains usable with both panels open and closed", async ({ page }) => {
-  await page.setViewportSize({ width: 1100, height: 700 });
+  await page.setViewportSize({ width: 1400, height: 700 });
   await page.goto(`${base}/e2e/fixtures/visual.html`);
   await expect(page.getByRole("heading", { name: "What app do you want to build?" })).toBeVisible({ timeout: 30_000 });
   await expectSurface(page);
@@ -240,19 +240,19 @@ test("rapid toggles settle correctly and reduced motion opens panels immediately
   await expect(preview).toBeHidden();
 });
 
-test("panel controls remain reachable at a narrow desktop width", async ({ page }) => {
-  await page.setViewportSize({ width: 720, height: 700 });
+test("panel controls remain reachable at a medium desktop width", async ({ page }) => {
+  await page.setViewportSize({ width: 900, height: 700 });
   await page.goto(`${base}/e2e/fixtures/visual.html`);
   await expect(page.getByRole("heading", { name: "What app do you want to build?" })).toBeVisible({ timeout: 30_000 });
   await page.getByRole("button", { name: "Show sidebar" }).click();
   await page.getByRole("button", { name: "Show preview" }).click();
   await expectSurface(page);
-  await expect(page.getByRole("separator", { name: "Resize the sidebar" })).toBeVisible();
+  // At this width the last opened preview replaces the sidebar.
+  await expect(page.getByRole("separator", { name: "Resize the sidebar" })).toHaveCount(0);
   await expect(page.getByRole("separator", { name: "Resize the preview" })).toBeVisible();
   await chooseProject(page, "/fixture/open-bitrig");
   await page.getByRole("button", { name: "Continue" }).click();
   await expectSurface(page);
   await page.getByRole("button", { name: "Hide preview" }).click();
-  await page.getByRole("button", { name: "Hide sidebar" }).click();
   await expect(page.getByLabel("Agent chat")).toBeVisible();
 });

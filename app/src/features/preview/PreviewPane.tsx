@@ -56,7 +56,7 @@ export function PreviewPane({ chatId, worktree }: { chatId: string | null; workt
       <TabsContent value="files" forceMount className="right-panel-content" style={{ display: tab === "files" ? "flex" : "none" }}>
         <FilesPanel key={contextKey} client={client} repo={repo} worktree={path} agentId={agent?.id} openFile={openFile?.context === contextKey ? openFile : null} visible={tab === "files"} />
       </TabsContent>
-      <TabsContent value="changes" className="right-panel-content">
+      <TabsContent value="changes" forceMount className="right-panel-content" style={{ display: tab === "changes" ? "flex" : "none" }}>
         {repo && path ? <Suspense fallback={<div className="pv-empty muted" role="status">Loading changes…</div>}><ChangesView key={contextKey} client={client} id={agent?.id ?? ""} agent={agent} visible={tab === "changes"} worktree={chatId ? { repo, path } : undefined} readOnly onOpenFile={(file, line) => { setOpenFile({ path: file, line, requestId: Date.now(), context: contextKey }); setTab("files"); }} /></Suspense> : <PanelEmpty icon={GitCompareArrows} title="No changes yet">Start a conversation to create its worktree and see changes.</PanelEmpty>}
       </TabsContent>
     </section>

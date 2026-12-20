@@ -67,7 +67,7 @@ impl Codex {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     async fn spawn(cmd: Command, out: mpsc::Sender<String>) -> Result<Self, RpcError> {
         Self::spawn_mode(cmd, out, true).await
     }

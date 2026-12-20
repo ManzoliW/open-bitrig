@@ -105,15 +105,16 @@ test("chat toolbar remains usable with preview at desktop widths", async ({ page
   }
   await expect(page.locator(".toolbar-title")).toBeVisible();
   await page.getByRole("button", { name: "Show sidebar" }).click();
-  await expect(page.locator(".toolbar-title")).toBeHidden();
+  await expect(page.locator(".toolbar-title")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Show preview" })).toBeVisible();
   for (const selector of [".sidebar-toggle", ".tb-new", ".tb-palette", ".preview-toggle"]) {
     const control = page.locator(selector);
     const box = (await control.boundingBox())!;
     const target = await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.closest("button")?.getAttribute("aria-label"), { x: box.x + box.width / 2, y: box.y + box.height / 2 });
     expect(target, selector).toBe(await control.getAttribute("aria-label"));
   }
-  await page.getByRole("button", { name: "Hide preview" }).click();
-  await expect(page.getByRole("button", { name: "Show preview" })).toBeVisible();
+  await page.getByRole("button", { name: "Show preview" }).click();
+  await expect(page.getByRole("button", { name: "Hide preview" })).toBeVisible();
 });
 test.afterAll(async () => { await server?.close(); });
 
@@ -126,7 +127,9 @@ test("workspace corners and panel toggles retain their inset across panel states
   // not simulate the native window frame or traffic lights.
   for (const mac of [false, true]) {
     await page.evaluate(value => document.documentElement.classList.toggle("macos-window", value), mac);
-    for (const viewportWidth of [1200, 720]) {
+    // This geometry contract exercises both panels together, which is the
+    // wide layout. Narrow layouts have their own responsive coverage.
+    for (const viewportWidth of [1200]) {
       await page.setViewportSize({ width: viewportWidth, height: 780 });
       for (const openSidebar of [false, true]) {
         for (const openPreview of [false, true]) {
