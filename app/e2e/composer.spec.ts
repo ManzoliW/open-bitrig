@@ -1,3 +1,4 @@
+import { chooseProject } from "./project-picker";
 // Exercises both prompt fields against the in-memory RPC fixture.
 import { expect, test, type Locator } from "@playwright/test";
 import { createServer, type ViteDevServer } from "vite";
@@ -38,7 +39,7 @@ test("chat prompt sizes restored draft and resets after sending", async ({ page 
   await page.goto(`${base}/e2e/fixtures/visual.html`);
   const draft = Array.from({ length: 8 }, (_, i) => `Draft ${i}`).join("\n");
   await page.getByLabel("Describe what you want to build").fill(draft);
-  await page.getByLabel("Choose a project").selectOption("/fixture/open-bitrig");
+  await chooseProject(page, "/fixture/open-bitrig");
   await page.getByRole("button", { name: "Continue" }).click();
   const chat = page.locator(".agent-chat:visible");
   const input = chat.getByLabel("Message", { exact: true });
@@ -78,7 +79,7 @@ test("prompt reflows when the workspace narrows without changing the draft", asy
 
 test("reopening a mounted chat restores the edited prompt and its height", async ({ page }) => {
   await page.goto(`${base}/e2e/fixtures/visual.html`);
-  await page.getByLabel("Choose a project").selectOption("/fixture/open-bitrig");
+  await chooseProject(page, "/fixture/open-bitrig");
   await page.getByRole("button", { name: "Continue" }).click();
   const chat = page.locator(".agent-chat:visible");
   await chat.getByRole("button", { name: "Connect Codex", exact: true }).click();

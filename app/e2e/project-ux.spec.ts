@@ -1,7 +1,9 @@
+import { chooseProject } from "./project-picker";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createServer, type ViteDevServer } from "vite";
 import { expect, test } from "@playwright/test";
+import { chooseModel } from "./model-controls";
 import { startRigd, testRepo } from "./rigd";
 
 let server: ViteDevServer;
@@ -18,15 +20,15 @@ test.afterAll(async () => { await server?.close(); });
 test("project plus prepares a chat with its selected checkout and keeps the draft and model", async ({ page }) => {
   await page.goto(`${base}/e2e/fixtures/visual.html`);
   await page.getByRole("button", { name: "Show sidebar" }).click();
-  await expect(page.getByLabel("Model")).toHaveValue("fixture-model");
-  await page.getByLabel("Model").selectOption("fixture-model-b");
+  await expect(page.getByLabel("Model")).toContainText("Fixture model");
+  await chooseModel(page, page, "Fixture model B");
   await page.getByLabel("Describe what you want to build").fill("A friendly project idea");
   const row = page.locator(".sb-row", { has: page.locator(".project-name", { hasText: "OpenBitRig (fixture)" }) });
   await row.hover();
   await page.getByRole("button", { name: "New chat for OpenBitRig (fixture)" }).click();
-  await expect(page.getByLabel("Choose a project")).toHaveValue("/fixture/open-bitrig");
+  await expect(page.getByLabel("Choose a project")).toHaveAttribute("data-project-path", "/fixture/open-bitrig");
   await expect(page.getByLabel("Describe what you want to build")).toHaveValue("A friendly project idea");
-  await expect(page.getByLabel("Model")).toHaveValue("fixture-model-b");
+  await expect(page.getByLabel("Model")).toContainText("Fixture model B");
   await expect(page.locator(".agent-chat:visible")).toHaveCount(0);
   const before = await page.evaluate(() => (window as unknown as { fixtureCalls: {method: string}[] }).fixtureCalls.map(call => call.method));
   expect(before).not.toContain("agent.spawn");
@@ -35,7 +37,7 @@ test("project plus prepares a chat with its selected checkout and keeps the draf
   const chat = page.locator(".agent-chat:visible");
   await expect(chat.getByLabel("Message", { exact: true })).toHaveValue("A friendly project idea");
   await chat.getByRole("button", { name: "Connect Codex", exact: true }).click();
-  await expect(chat.getByLabel("Model")).toHaveValue("fixture-model-b");
+  await expect(chat.getByLabel("Model")).toContainText("Fixture model B");
   await chat.getByRole("button", { name: "Send message" }).click();
   await expect.poll(async () => page.evaluate(() => (window as unknown as { fixtureCalls: {method: string}[] }).fixtureCalls.some(call => call.method === "codex.thread.start"))).toBe(true);
   const calls = await page.evaluate(() => (window as unknown as { fixtureCalls: {method: string; params: unknown}[] }).fixtureCalls);
@@ -47,7 +49,7 @@ test("project build defaults persist and update the toolbar immediately", async 
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.goto(`${base}/e2e/fixtures/visual.html`);
   await page.getByRole("button", { name: "Show sidebar" }).click();
-  await page.getByLabel("Choose a project").selectOption("/fixture/open-bitrig");
+  await chooseProject(page, "/fixture/open-bitrig");
   await page.getByRole("button", { name: "Continue" }).click();
   const row = page.locator(".sb-row", { has: page.locator(".project-name", { hasText: "OpenBitRig (fixture)" }) });
   await row.hover();

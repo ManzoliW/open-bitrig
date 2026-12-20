@@ -1,3 +1,4 @@
+import { chooseProject } from "./project-picker";
 // The floating header fades scrolling content rather than drawing a hard divider.
 import { expect, test } from "@playwright/test";
 import { createServer, type ViteDevServer } from "vite";
@@ -27,7 +28,7 @@ test("scrolling content fades beneath the header and preview title aligns with i
   const buttonBox = (await toggle.boundingBox())!;
   expect(titleBox.y).toBeLessThan(buttonBox.y + buttonBox.height);
   expect(titleBox.y + titleBox.height).toBeGreaterThan(buttonBox.y);
-  await page.getByLabel("Choose a project").selectOption("/fixture/open-bitrig");
+  await chooseProject(page, "/fixture/open-bitrig");
   await page.getByRole("button", { name: "Continue" }).click();
   const history = page.locator(".agent-chat:visible .chat-history");
   await history.evaluate(el => {

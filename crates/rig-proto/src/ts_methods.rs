@@ -61,11 +61,14 @@ pub(crate) fn render(cfg: &Config) -> String {
     let mut imports = BTreeSet::new();
     let methods = [
         method::<Auth>(cfg, &mut imports),
+        method::<ProviderDetect>(cfg, &mut imports),
         method::<CodexStart>(cfg, &mut imports),
         method::<CodexStop>(cfg, &mut imports),
         method::<CodexAccount>(cfg, &mut imports),
         method::<CodexLoginStart>(cfg, &mut imports),
         method::<CodexModels>(cfg, &mut imports),
+        method::<CodexCapabilities>(cfg, &mut imports),
+        method::<CodexUserInputRespond>(cfg, &mut imports),
         method::<CodexThreadStart>(cfg, &mut imports),
         method::<CodexTurnStart>(cfg, &mut imports),
         method::<CodexTurnCancel>(cfg, &mut imports),

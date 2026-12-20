@@ -47,7 +47,7 @@ test("a first run starts on Home and reaches a project, a chat and pairing", asy
   // A chat opens the workspace: its tab, and the status bar.
   await page.locator(".sb-row", { has: page.locator(".project-name", { hasText: "demo" }) }).hover();
   await sidebar.getByRole("button", { name: "New chat for demo", exact: true }).click();
-  await expect(page.getByLabel("Choose a project")).toHaveValue(repo);
+  await expect(page.getByLabel("Choose a project")).toHaveAttribute("data-project-path", repo);
   await page.getByRole("button", { name: "Continue", exact: true }).click();
   await expect(page.locator(".tab.active")).toContainText("Chat · demo");
   await expect(page.locator(".statusbar")).toBeVisible();

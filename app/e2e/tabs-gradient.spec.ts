@@ -1,3 +1,4 @@
+import { chooseProject } from "./project-picker";
 import { expect, test } from "@playwright/test";
 import { createServer, type ViteDevServer } from "vite";
 
@@ -17,7 +18,7 @@ test("tabs stay above the fade while the conversation scrolls", async ({ page })
   await page.goto(`${base}/e2e/fixtures/visual.html`);
   await expect(page.getByLabel("Choose a project")).toBeVisible();
   expect(await page.locator(".toolbar").evaluate(el => getComputedStyle(el, "::after").display)).not.toBe("none");
-  await page.getByLabel("Choose a project").selectOption("/fixture/open-bitrig");
+  await chooseProject(page, "/fixture/open-bitrig");
   await page.getByRole("button", { name: "Continue", exact: true }).click();
   await page.getByRole("button", { name: "Connect Codex", exact: true }).click();
   await page.getByLabel("Message", { exact: true }).fill(Array(80).fill("A long message for the scroll fixture.").join("\n"));

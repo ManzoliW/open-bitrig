@@ -1,3 +1,4 @@
+import { chooseProject } from "./project-picker";
 import { expect, test } from "@playwright/test";
 import { createServer, type ViteDevServer } from "vite";
 
@@ -83,7 +84,7 @@ test("chat toolbar remains usable with preview at desktop widths", async ({ page
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto(`${base}/e2e/fixtures/visual.html`);
   await expect(page.getByLabel("Choose a project")).toBeVisible({ timeout: 30_000 });
-  await page.getByLabel("Choose a project").selectOption("/fixture/open-bitrig");
+  await chooseProject(page, "/fixture/open-bitrig");
   await page.getByRole("button", { name: "Continue" }).click();
   await page.getByRole("button", { name: "Show preview" }).click();
   for (const width of [1200, 720]) {

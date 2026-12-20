@@ -55,6 +55,10 @@ function Layout() {
   const [dialog, setDialog] = useState<"create" | "clone" | null>(null);
   const [pendingDraft, setPendingDraft] = useState("");
   const [pendingModel, setPendingModel] = useState("");
+  const [pendingEffort, setPendingEffort] = useState("");
+  const [pendingPlan, setPendingPlan] = useState(false);
+  const [plans, setPlans] = useState<Record<string, boolean>>({});
+  const [efforts, setEfforts] = useState<Record<string, string>>({});
   const [models, setModels] = useState<Record<string, string>>({});
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [chatWorktrees, setChatWorktrees] = useState<Record<string, { path: string; base_commit: string }>>({});
@@ -78,23 +82,27 @@ function Layout() {
     void import("@tauri-apps/api/event").then(({ listen }) => listen<string>("rig://menu", ({ payload }) => {
       if (hasOpenModal()) return;
       if (payload === "new-chat") { setProjectSelection(old => ({ path: "", request: old.request + 1 })); wsRef.current.setActive(null); }
-      else if (payload === "new-project") { setPendingDraft(""); setPendingModel(""); setDialog("create"); }
-      else if (payload === "clone-github") { setPendingDraft(""); setPendingModel(""); setDialog("clone"); }
+      else if (payload === "new-project") { setPendingDraft(""); setPendingModel(""); setPendingEffort(""); setPendingPlan(false); setDialog("create"); }
+      else if (payload === "clone-github") { setPendingDraft(""); setPendingModel(""); setPendingEffort(""); setPendingPlan(false); setDialog("clone"); }
       else if (payload === "open-project") void addProject(wsRef.current.openProject).catch(wsRef.current.report);
     })).then((off) => { if (disposed) off(); else unlisten = off; }).catch(wsRef.current.report);
     return () => { disposed = true; unlisten?.(); };
   }, []);
-  const openChat = (project: Project, draft = "", model = "") => {
+  const openChat = (project: Project, draft = "", model = "", effort = "", plan = false) => {
     if (model.startsWith("claude:")) { setClaudeSource({ repo: project.path, checkout: project.selected_checkout ?? project.path, model: model.slice(7), draft }); return; }
     const id = `chat:${encodeURIComponent(project.path)}:${encodeURIComponent(project.selected_checkout ?? project.path)}:${crypto.randomUUID()}`;
     setDrafts(old => ({ ...old, [id]: draft }));
     setModels(old => ({ ...old, [id]: model }));
+    setEfforts(old => ({ ...old, [id]: effort }));
+    setPlans(old => ({ ...old, [id]: plan }));
     ws.openTab(id);
   };
-  const create = (draft: string, model: string) => {
+  const create = (draft: string, model: string, effort = "", plan = false) => {
     if (!isTauri()) { ws.report(new Error("Creating a project is available in the desktop app.")); return; }
     setPendingDraft(draft);
     setPendingModel(model);
+    setPendingEffort(effort);
+    setPendingPlan(plan);
     setDialog("create");
   };
   const [sidebar, setSidebar] = usePaneSize({ id: "sidebar", initial: 260, min: 180, max: 480 });
@@ -114,7 +122,7 @@ function Layout() {
         </motion.div>
         {sidebarOpen && <Splitter axis="x" side={-1} size={sidebar} onSize={setSidebar} label="Resize the sidebar" />}
         <main className="main">
-          <Tabs initialDrafts={drafts} initialModels={models} onWorktree={(id, info) => { if (info) setChatWorktrees(old => ({ ...old, [id]: info })); }} onClaude={(repo, checkout, model, draft) => setClaudeSource({ repo, checkout, model, draft })} home={<Home projects={ws.projects} projectSelection={projectSelection} busy={ws.openingProject} onStart={(path, draft, model) => { const project = ws.projects.find(p => p.path === path); if (project) openChat(project, draft, model); }} onCreate={create} />} />
+          <Tabs initialDrafts={drafts} initialModels={models} initialEfforts={efforts} initialPlans={plans} onWorktree={(id, info) => { if (info) setChatWorktrees(old => ({ ...old, [id]: info })); }} onClaude={(repo, checkout, model, draft) => setClaudeSource({ repo, checkout, model, draft })} home={<Home projects={ws.projects} projectSelection={projectSelection} busy={ws.openingProject} onStart={(path, draft, model, effort, plan) => { const project = ws.projects.find(p => p.path === path); if (project) openChat(project, draft, model, effort, plan); }} onCreate={create} />} />
           <div style={{ display: ws.active ? "contents" : "none" }}><BottomDrawer /></div>
         </main>
         {previewOpen && <Splitter axis="x" side={1} size={preview} onSize={setPreview} label="Resize the preview" />}
@@ -126,7 +134,7 @@ function Layout() {
       </div>
       {ws.active && <StatusBar />}
       <Toaster />
-      {dialog && <ProjectDialog mode={dialog} onClose={() => setDialog(null)} onCreated={async path => { const project = await ws.openProject(path); if (!project) throw new Error(`Project created at ${path}, but could not be opened. Use Project → Open Project to retry.`); openChat(project, pendingDraft, pendingModel); }} />}
+      {dialog && <ProjectDialog mode={dialog} onClose={() => setDialog(null)} onCreated={async path => { const project = await ws.openProject(path); if (!project) throw new Error(`Project created at ${path}, but could not be opened. Use Project → Open Project to retry.`); openChat(project, pendingDraft, pendingModel, pendingEffort, pendingPlan); }} />}
       {claudeSource && <Suspense fallback={null}><NewAgentDialog repo={claudeSource.repo} initialCheckout={claudeSource.checkout} initialProvider="claude" initialClaudeModel={claudeSource.model} initialPrompt={claudeSource.draft} onClose={() => setClaudeSource(null)} /></Suspense>}
     </motion.div>
   );

@@ -6,7 +6,7 @@ mod common;
 use common::start;
 use futures_util::{SinkExt, StreamExt};
 use rig_core::client::{Client, ClientError};
-use rig_proto::methods::{Method, NodeInfoMethod};
+use rig_proto::methods::{Method, NodeInfoMethod, ProviderDetect};
 use rig_proto::rpc::code;
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
@@ -67,6 +67,30 @@ async fn first_message_must_be_auth() {
     assert_eq!(replies.len(), 1);
     assert_eq!(replies[0]["id"], 1);
     assert_eq!(replies[0]["error"]["code"], code::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn provider_detection_requires_auth_and_a_loopback_listener() {
+    let server = start().await;
+    let request = json!({"jsonrpc": "2.0", "id": 1, "method": ProviderDetect::NAME});
+    let replies = raw_exchange(&server.url, &[&request.to_string()]).await;
+    assert_eq!(replies[0]["error"]["code"], code::UNAUTHORIZED);
+    let client = Client::connect(&server.url, &server.token).await.unwrap();
+    let result = client.call::<ProviderDetect>(()).await.unwrap();
+    // The result intentionally contains only booleans, not local paths.
+    let value = serde_json::to_value(result).unwrap();
+    assert!(value["codex"].is_boolean());
+    assert!(value["claude"].is_boolean());
+    assert_eq!(value.as_object().unwrap().len(), 2);
+    client.close().await;
+
+    let public = common::start_with(|state| state.with_loopback_only(false)).await;
+    let client = Client::connect(&public.url, &public.token).await.unwrap();
+    match client.call::<ProviderDetect>(()).await {
+        Err(ClientError::Rpc(error)) => assert_eq!(error.code, code::METHOD_NOT_FOUND),
+        result => panic!("expected method not found, got {result:?}"),
+    }
+    client.close().await;
 }
 
 #[tokio::test]

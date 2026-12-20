@@ -1,3 +1,4 @@
+import { chooseProject } from "./project-picker";
 // The preview pane against a real rigd, with runs faked at the socket: the
 // page's WebSocket goes through Playwright, which answers `job.list`,
 // `sim.stream.*`, `sim.screenshot` and `sim.act` itself, sends screen frames, and
@@ -253,7 +254,7 @@ test("preview tools remain reachable at minimum panel width", async ({ page }) =
   await page.setViewportSize({ width: 720, height: 780 });
   await page.emulateMedia({ reducedMotion: "reduce" });
   await open(page, [run("1", "running")], undefined, true);
-  await page.getByLabel("Choose a project").selectOption("/fixture/project");
+  await chooseProject(page, "/fixture/project");
   await page.getByRole("button", { name: "Continue" }).click();
   const showSidebar = page.getByRole("button", { name: "Show sidebar" });
   if (await showSidebar.isVisible()) await showSidebar.click();

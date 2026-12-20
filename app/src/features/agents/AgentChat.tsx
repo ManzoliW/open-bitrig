@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { ArrowUp, ChevronDown, MessageSquare } from "lucide-react";
+import { ArrowUp, MessageSquare, Square } from "lucide-react";
 import Markdown from "react-markdown";
 import { Message as MessageRoot, MessageContent, MessageHeader } from "../../components/ui/message";
 import { Bubble, BubbleContent } from "../../components/ui/bubble";
@@ -10,23 +10,31 @@ import { IconTooltip } from "../../components/ui/icon-tooltip";
 import { PromptInputTextarea } from "../../components/ai-elements/prompt-input";
 import { RigClient } from "../../lib/rpc";
 import { findConnection } from "../../lib/connection";
+import { playFeedback } from "@/lib/feedback";
 import type { CodexEventParams } from "../../proto/CodexEventParams";
+import { ModelControls, type AvailableModel } from "./ModelControls";
+import { ProviderSetup } from "../providers/ProviderSetup";
+import { AgentQuestionnaire, type AgentQuestionRequest } from "./AgentQuestionnaire";
 import "./chat.css";
 
-type Model = { id: string; display_name: string };
 type Message = { role: "user" | "assistant" | "notice"; text: string; itemId?: string };
 type Connection = "disconnected" | "connecting" | "login" | "ready" | "unavailable";
 
 /** Structured Codex events only; PTY output belongs in the Terminal view. */
-export function AgentChat({ repo, checkout, visible, initialDraft = "", initialModel = "", onClaude, onWorktree }: { repo: string; checkout: string; visible: boolean; initialDraft?: string; initialModel?: string; onClaude?: (model: string, draft: string) => void; onWorktree?: (info: { path: string; base_commit: string } | null) => void }) {
+export function AgentChat({ repo, checkout, visible, initialDraft = "", initialModel = "", initialEffort = "", initialPlan = false, onClaude, onWorktree }: { repo: string; checkout: string; visible: boolean; initialDraft?: string; initialModel?: string; initialEffort?: string; initialPlan?: boolean; onClaude?: (model: string, draft: string) => void; onWorktree?: (info: { path: string; base_commit: string } | null) => void }) {
   const socket = useRef<RigClient | null>(null);
   const alive = useRef(true);
   const inputId = useId();
   const [connection, setConnection] = useState<Connection>("disconnected");
   const [authMode, setAuthMode] = useState<"ChatGPT" | "API key" | "Unknown">("Unknown");
-  const [models, setModels] = useState<Model[]>([]);
+  const [models, setModels] = useState<AvailableModel[]>([]);
   const [model, setModel] = useState(initialModel);
+  const [effort, setEffort] = useState(initialEffort);
+  const [plan, setPlan] = useState(initialPlan);
+  const [planAvailable, setPlanAvailable] = useState(false);
   const [messages, setMessages] = useState<Message[]>([]);
+  const [questions, setQuestions] = useState<{ request: AgentQuestionRequest; threadId: string; turnId: string }[]>([]);
+  const question = questions[0] ?? null;
   const [draft, setDraft] = useState(initialDraft);
   const [working, setWorking] = useState(false);
   const thread = useRef<string | null>(null);
@@ -47,6 +55,7 @@ export function AgentChat({ repo, checkout, visible, initialDraft = "", initialM
     if (event.kind === "login_failed") { setConnection("login"); return; }
     if (event.kind === "disconnected") {
       thread.current = null;
+      setQuestions([]);
       activeTurn.current = null;
       setTurn(null);
       setWorking(false);
@@ -57,7 +66,17 @@ export function AgentChat({ repo, checkout, visible, initialDraft = "", initialM
     }
     if (!thread.current || event.thread_id !== thread.current) return;
     if (event.turn_id && (endedTurns.current.has(event.turn_id) || (activeTurn.current && activeTurn.current !== event.turn_id))) return;
+    if (event.kind === "user_input" && event.user_input && event.turn_id) {
+      const item = { request: event.user_input, threadId: thread.current, turnId: event.turn_id };
+      setQuestions(current => current.some(entry => entry.request.request_id === item.request.request_id) ? current : [...current, item]);
+      return;
+    }
+    if (event.kind === "user_input_closed" && event.user_input) {
+      setQuestions(current => current.filter(entry => entry.request.request_id !== event.user_input?.request_id));
+      return;
+    }
     if (["completed", "failed", "interrupted"].includes(event.kind)) {
+      setQuestions([]);
       if (event.turn_id) endedTurns.current.add(event.turn_id);
       activeTurn.current = null;
       setTurn(null);
@@ -115,6 +134,8 @@ export function AgentChat({ repo, checkout, visible, initialDraft = "", initialM
       const mode = account.auth_mode?.toLowerCase() ?? "";
       setAuthMode(mode.includes("key") ? "API key" : mode.includes("chatgpt") ? "ChatGPT" : "Unknown");
       const available = await transport.call("codex.models", null);
+      const capabilities = await transport.call("codex.capabilities", null).catch(() => null);
+      setPlanAvailable(capabilities?.plan === true);
       setModels(available.models);
       if (initialModel && !available.models.some(item => item.id === initialModel)) setMessages(previous => [...previous, { role: "notice", text: "The selected model is no longer available. Choose another model." }]);
       setModel(current => {
@@ -162,7 +183,11 @@ export function AgentChat({ repo, checkout, visible, initialDraft = "", initialM
       }
       stage = "turn";
       const threadID = thread.current;
-      const started = await transport.call("codex.turn.start", { thread_id: threadID, text });
+      const selectedModel = models.find(item => item.id === model);
+      const supportedEfforts = selectedModel?.supported_reasoning_efforts ?? [];
+      const defaultEffort = selectedModel?.default_reasoning_effort;
+      const requestedEffort = supportedEfforts.includes(effort) ? effort : defaultEffort && supportedEfforts.includes(defaultEffort) ? defaultEffort : undefined;
+      const started = await transport.call("codex.turn.start", { thread_id: threadID, text, ...(requestedEffort ? { effort: requestedEffort } : {}), ...(planAvailable ? { plan } : {}) });
       if (thread.current === threadID && !endedTurns.current.has(started.turn_id)) { activeTurn.current = started.turn_id; setTurn(started.turn_id); }
     } catch {
       // Only fixed, stage-specific text is shown: provider and transport errors
@@ -183,11 +208,11 @@ export function AgentChat({ repo, checkout, visible, initialDraft = "", initialM
     }
   };
 
-  const cancel = async () => {
+  const cancel = async (turnId = turn) => {
     const transport = socket.current;
-    if (!thread.current || !turn || cancelling || !transport) return;
+    if (!thread.current || !turnId || cancelling || !transport) return;
     setCancelling(true);
-    try { await transport.call("codex.turn.cancel", { thread_id: thread.current, turn_id: turn }); }
+    try { await transport.call("codex.turn.cancel", { thread_id: thread.current, turn_id: turnId }); }
     catch {
       setCancelling(false);
       setMessages(previous => [...previous, { role: "notice", text: "Could not stop the turn. It may still be running." }]);
@@ -231,8 +256,14 @@ export function AgentChat({ repo, checkout, visible, initialDraft = "", initialM
           <p>Source: <span>{worktreeInfo?.source_checkout ?? checkout}</span></p>
           {worktreeInfo && <p>Base commit: <span>{worktreeInfo.base_commit}</span><br />Branch: <strong>{worktreeInfo.branch}</strong><br />Location: <span>{worktreeInfo.path}</span><br />Closing or reloading this tab removes the conversation from view. The project copy and its changes remain at this location.</p>}
         </details>
+        {question && <div className="chat-question"><AgentQuestionnaire key={question.request.request_id} request={question.request} busy={cancelling} onCancel={() => void cancel(question.turnId)} onAnswer={async answers => {
+          const transport = socket.current;
+          if (!transport || thread.current !== question.threadId || endedTurns.current.has(question.turnId) || (activeTurn.current && activeTurn.current !== question.turnId)) throw new Error("The request is no longer active");
+          await transport.call("codex.user_input.respond", { request_id: question.request.request_id, thread_id: question.threadId, turn_id: question.turnId, answers });
+          setQuestions(current => current.filter(entry => entry.request.request_id !== question.request.request_id));
+        }} /></div>}
         {connection !== "ready" && <div className="chat-connection" role="status">
-          <div><strong>{connection === "login" ? "Sign in to Codex" : connection === "unavailable" ? "Couldn't connect to Codex" : connection === "connecting" ? "Connecting to Codex…" : "Connect Codex to start"}</strong><p>{connection === "login" ? "Sign in, then retry the connection." : connection === "unavailable" ? "Make sure Codex is installed and try again." : connection === "connecting" ? "Checking your local installation." : "Uses your existing Codex account and its usage settings."}</p></div>
+          <div><strong>{connection === "login" ? "Sign in to Codex" : connection === "unavailable" ? "Couldn't connect to Codex" : connection === "connecting" ? "Connecting to Codex…" : "Connect Codex to start"}</strong><p>{connection === "login" ? "Sign in, then retry the connection." : connection === "unavailable" ? "Check setup and try again." : connection === "connecting" ? "Checking your local installation." : "Uses your existing Codex account and its usage settings."}</p></div>
           {connection === "login" && isTauri() && <button type="button" onClick={() => void login()}>Sign in with ChatGPT</button>}
           <button type="button" disabled={connection === "connecting"} onClick={() => void connect()}>{connection === "disconnected" ? "Connect Codex" : "Retry"}</button>
         </div>}
@@ -240,14 +271,14 @@ export function AgentChat({ repo, checkout, visible, initialDraft = "", initialM
         <form onSubmit={event => void send(event)}>
           <InputGroup className="chat-compose">
             <label className="sr-only" htmlFor={inputId}>Message</label>
-            <PromptInputTextarea id={inputId} placeholder="Describe what you want to build or change…" value={draft} onChange={event => setDraft(event.target.value)} disabled={working} rows={3} />
-            <InputGroupAddon align="block-end" className="chat-compose-actions">
-              <label className="chat-model"><span className="sr-only">Model</span><select value={model} onChange={event => { const value = event.target.value; if (value.startsWith("claude:")) onClaude?.(value.slice(7), draft); else setModel(value); }} disabled={working || (!onClaude && (connection !== "ready" || models.length === 0 || thread.current !== null))}><optgroup label="Codex">{(!model || models.length === 0) && <option value="">{models.length === 0 ? "Connect Codex to load models" : "Choose a model"}</option>}{models.map(item => <option key={item.id} value={item.id} disabled={thread.current !== null}>{item.display_name}</option>)}</optgroup>{onClaude && <optgroup label="Claude Code · opens terminal"><option value="claude:default">Default</option><option value="claude:sonnet">Sonnet</option><option value="claude:opus">Opus</option><option value="claude:haiku">Haiku</option></optgroup>}</select><ChevronDown size={13} aria-hidden="true" /></label>
-              {working ? <InputGroupButton type="button" onClick={() => void cancel()} disabled={cancelling || !turn}>{cancelling ? "Stopping…" : "Stop"}</InputGroupButton> : <IconTooltip label={connection !== "ready" ? "Connect Codex to send" : !model ? "Choose a model to send" : !draft.trim() ? "Write a message to send" : "Send message"} disabled={connection !== "ready" || !model || !draft.trim()}><InputGroupButton variant="default" size="icon-sm" className="chat-send" type="submit" aria-label="Send message" disabled={connection !== "ready" || !model || !draft.trim()}><ArrowUp size={16} /></InputGroupButton></IconTooltip>}
+            <PromptInputTextarea id={inputId} placeholder="Describe what you want to build or change…" value={draft} onChange={event => setDraft(event.target.value)} disabled={working} rows={1} />
+            <InputGroupAddon align="inline-end" className="chat-compose-action">
+              {working ? <IconTooltip label={cancelling ? "Stopping…" : "Stop"} disabled={cancelling || !turn}><InputGroupButton variant="default" size="icon-sm" className="chat-send" type="button" aria-label={cancelling ? "Stopping…" : "Stop"} onClick={event => { if (!cancelling && turn) { if (event.isTrusted) playFeedback("confirm"); void cancel(); } }} disabled={cancelling || !turn}><Square aria-hidden="true" /></InputGroupButton></IconTooltip> : <IconTooltip label={connection !== "ready" ? "Connect Codex to send" : !model ? "Choose a model to send" : !draft.trim() ? "Write a message to send" : "Send message"} disabled={connection !== "ready" || !model || !draft.trim()}><InputGroupButton variant="default" size="icon-sm" className="chat-send" type="submit" aria-label="Send message" disabled={connection !== "ready" || !model || !draft.trim()} onClick={event => { if (event.isTrusted && connection === "ready" && model && draft.trim()) playFeedback("confirm"); }}><ArrowUp size={16} /></InputGroupButton></IconTooltip>}
             </InputGroupAddon>
           </InputGroup>
+          <div className="chat-compose-actions"><ModelControls models={models} model={model} effort={effort} plan={plan} planAvailable={planAvailable} onPlanChange={setPlan} disabled={working} locked={thread.current !== null} allowClaude={!!onClaude} onEffortChange={setEffort} onModelChange={value => { if (value.startsWith("claude:")) onClaude?.(value.slice(7), draft); else { setModel(value); setEffort(""); } }} /><ProviderSetup onRefresh={socket.current && connection !== "ready" && !working ? () => void connect() : undefined} /></div>
         </form>
-        <p className="chat-footnote">{onClaude && <>Claude Code opens in a separate terminal. </>}Codex requests for approval are declined in this version.</p>
+        <p className="chat-footnote">{onClaude && <>Claude Code opens in a separate terminal. </>}Codex command and file approval requests are declined in this version.</p>
       </div>
     </section>
   );

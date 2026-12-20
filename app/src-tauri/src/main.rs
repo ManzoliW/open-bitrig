@@ -8,6 +8,7 @@
 
 #[cfg(not(target_os = "macos"))]
 mod daemon;
+mod feedback;
 #[cfg(target_os = "macos")]
 mod mac_daemon;
 mod project_menu;
@@ -87,6 +88,43 @@ fn open_codex_login(url: String) -> Result<(), String> {
     #[cfg(not(target_os = "macos"))]
     {
         Err("Opening the login page is unavailable on this platform.".into())
+    }
+}
+
+/// Opens only a fixed vendor guide; this does not download or run an installer.
+#[tauri::command]
+fn open_provider_guide(provider: &str) -> Result<(), String> {
+    let url = provider_guide_url(provider).ok_or("Unknown provider.")?;
+    #[cfg(target_os = "macos")]
+    let mut command = std::process::Command::new("/usr/bin/open");
+    #[cfg(target_os = "linux")]
+    let mut command = std::process::Command::new("xdg-open");
+    #[cfg(target_os = "windows")]
+    let mut command = {
+        let mut cmd = std::process::Command::new("rundll32.exe");
+        cmd.arg("url.dll,FileProtocolHandler");
+        cmd
+    };
+    #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+    {
+        command
+            .arg(url)
+            .spawn()
+            .map_err(|_| "Could not open the installation guide.".to_string())?;
+        Ok(())
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+    {
+        let _ = url;
+        Err("Opening installation guides is unavailable on this platform.".into())
+    }
+}
+
+fn provider_guide_url(provider: &str) -> Option<&'static str> {
+    match provider {
+        "codex" => Some("https://developers.openai.com/codex/cli/"),
+        "claude" => Some("https://code.claude.com/docs/en/setup"),
+        _ => None,
     }
 }
 
@@ -198,6 +236,8 @@ fn main() {
             start_rigd,
             autostart,
             open_codex_login,
+            feedback::haptic_feedback,
+            open_provider_guide,
             project_menu::clone_github,
             project_menu::create_project,
             update::update_check,
@@ -220,6 +260,18 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn installation_guides_are_fixed_to_known_providers() {
+        assert_eq!(
+            super::provider_guide_url("codex"),
+            Some("https://developers.openai.com/codex/cli/")
+        );
+        assert_eq!(
+            super::provider_guide_url("claude"),
+            Some("https://code.claude.com/docs/en/setup")
+        );
+        assert_eq!(super::provider_guide_url("https://example.com"), None);
+    }
     #[test]
     fn login_urls_are_limited_to_official_https_hosts() {
         use super::valid_login_url;

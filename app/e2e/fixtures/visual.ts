@@ -1,5 +1,7 @@
 const fixtureCalls: { method: string; params?: unknown }[] = [];
+const fixtureExtraModels = Math.min(40, Math.max(0, Number(new URLSearchParams(location.search).get("fixtureExtraModels")) || 0));
 const fixtureOs = new URLSearchParams(location.search).get("fixtureOs") ?? "macos";
+const fixtureNoDefault = new URLSearchParams(location.search).has("fixtureNoDefault");
 Object.assign(window, { fixtureCalls });
 // Visual-only in-browser RPC fixture. It does not contact rigd or any provider.
 class FixtureSocket extends EventTarget {
@@ -14,8 +16,10 @@ class FixtureSocket extends EventTarget {
       "agent.list": [], "job.list": [],
       "node.info": { name: "fixture", version: "test", protocol_version: 1, os: fixtureOs, arch: "aarch64", uptime_ms: 0, targets: [] },
       "node.list": { paired: [], discovered: [] },
+      "provider.detect": { codex: true, claude: false },
+      "codex.capabilities": { plan: true },
       "codex.start": null, "codex.account": { authenticated: true, auth_mode: "chatgpt" },
-      "codex.models": { models: [{ id: "fixture-model", display_name: "Fixture model" }, { id: "fixture-model-b", display_name: "Fixture model B" }], default_model: "fixture-model" },
+      "codex.models": { models: [{ id: "fixture-model", display_name: "Fixture model" }, { id: "fixture-model-b", display_name: "Fixture model B", supported_reasoning_efforts: ["low", "high"], default_reasoning_effort: "low" }, ...Array.from({ length: fixtureExtraModels }, (_, index) => ({ id: `extra-model-${index + 1}`, display_name: `Extra model ${String(index + 1).padStart(2, "0")}` }))], default_model: fixtureNoDefault ? null : "fixture-model" },
       "codex.worktree.create": { path: "/fixture/worktree", branch: "fixture", source_checkout: "/fixture/open-bitrig-feature", base_commit: "f01a02b03c" },
       "codex.thread.start": { thread_id: "visual-thread" },
       "codex.turn.start": { turn_id: "visual-turn" }, "codex.turn.cancel": null,
@@ -26,9 +30,20 @@ class FixtureSocket extends EventTarget {
       if (request.method === "codex.turn.start") {
         const params = { thread_id: "visual-thread", turn_id: "visual-turn" };
         setTimeout(() => {
+          if (request.params?.text === "Ask fixture") {
+            for (const [request_id, header, is_secret] of [["q1", "First answer", false], ["q2", "Private answer", true]] as const) {
+              respond({ jsonrpc: "2.0", method: "codex.event", params: { ...params, kind: "user_input", text: null, user_input: { request_id, questions: [{ id: request_id, header, question: `Please provide ${header}`, options: [], is_other: true, is_secret }] } } });
+            }
+            return;
+          }
           respond({ jsonrpc: "2.0", method: "codex.event", params: { ...params, kind: "delta", text: "Fixture response: this is a preview of the conversation layout. No agent was started." } });
           respond({ jsonrpc: "2.0", method: "codex.event", params: { ...params, kind: "completed", text: null } });
         }, 200);
+      }
+      if (request.method === "codex.user_input.respond") {
+        const params = { thread_id: "visual-thread", turn_id: "visual-turn" };
+        respond({ jsonrpc: "2.0", method: "codex.event", params: { ...params, kind: "user_input_closed", text: null, user_input: { request_id: request.params.request_id, questions: [] } } });
+        if (request.params.request_id === "q2") respond({ jsonrpc: "2.0", method: "codex.event", params: { ...params, kind: "completed", text: null } });
       }
     });
   }

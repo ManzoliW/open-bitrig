@@ -55,7 +55,7 @@ test("Files and Changes follow the active chat's real worktree", async ({ page }
   for (let i = 0; i < 2; i++) {
     await project.hover();
     await page.getByRole("button", { name: "New chat for demo" }).click();
-    await expect(page.getByLabel("Choose a project")).toHaveValue(repo);
+    await expect(page.getByLabel("Choose a project")).toHaveAttribute("data-project-path", repo);
     await page.getByRole("button", { name: "Continue" }).click();
     await page.getByRole("tab", { name: "Files", exact: true }).click();
     await expect(page.getByText("Files will appear when this chat has a worktree.")).toBeVisible();

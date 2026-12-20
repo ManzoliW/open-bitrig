@@ -1,3 +1,4 @@
+import { chooseProject } from "./project-picker";
 import { expect, test } from "@playwright/test";
 import { createServer, type ViteDevServer } from "vite";
 
@@ -21,7 +22,7 @@ test("new chat and sidebar shortcuts work without discarding drafts", async ({ p
   await expect(page.getByRole("button", { name: "Hide sidebar" })).toHaveAttribute("aria-pressed", "true");
   await page.keyboard.press("ControlOrMeta+b");
   await expect(page.getByRole("button", { name: "Show sidebar" })).toBeVisible();
-  await page.getByLabel("Choose a project").selectOption("/fixture/open-bitrig");
+  await chooseProject(page, "/fixture/open-bitrig");
   await page.getByRole("button", { name: "Continue" }).click();
   await expect(page.locator(".agent-chat:visible")).toHaveCount(1);
   await expect(page.getByLabel("Agent chat")).toBeVisible();
@@ -32,7 +33,7 @@ test("new chat and sidebar shortcuts work without discarding drafts", async ({ p
 test("project settings block workspace shortcuts without blocking editing or Escape", async ({ page }) => {
   await page.goto(`${base}/e2e/fixtures/visual.html`);
   await page.getByRole("button", { name: "Show sidebar" }).click();
-  await page.getByLabel("Choose a project").selectOption("/fixture/open-bitrig");
+  await chooseProject(page, "/fixture/open-bitrig");
   await page.getByRole("button", { name: "Continue" }).click();
   await expect(page.locator(".agent-chat:visible")).toHaveCount(1);
   const row = page.locator(".sb-row", { has: page.locator(".project-name", { hasText: "OpenBitRig (fixture)" }) });

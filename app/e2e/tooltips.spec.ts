@@ -1,4 +1,6 @@
+import { chooseProject } from "./project-picker";
 import { expect, test } from "@playwright/test";
+import { chooseModel } from "./model-controls";
 import { createServer, type ViteDevServer } from "vite";
 
 let server: ViteDevServer;
@@ -32,7 +34,7 @@ test("icon tooltips appear on hover and keyboard focus without changing button n
 
 test("a disabled send control explains what is needed without becoming interactive", async ({ page }) => {
   await page.goto(`${base}/e2e/fixtures/visual.html`);
-  await page.getByLabel("Choose a project").selectOption("/fixture/open-bitrig");
+  await chooseProject(page, "/fixture/open-bitrig");
   await page.getByRole("button", { name: "Continue" }).click();
   const send = page.locator(".agent-chat:visible").getByRole("button", { name: "Send message" });
   await expect(send).toBeDisabled();
@@ -44,7 +46,7 @@ test("a disabled send control explains what is needed without becoming interacti
   await page.addStyleTag({ content: '[data-slot="tooltip-content"][data-state="closed"] { animation-duration: 2s !important; }' });
   await page.keyboard.press("Escape");
   await expect(unavailable).toHaveAttribute("data-state", "closed");
-  await page.locator(".agent-chat:visible").getByLabel("Model").focus();
+  await page.locator(".agent-chat:visible").getByLabel("Message", { exact: true }).focus();
   await page.keyboard.press("Tab");
   await expect(unavailable).toBeFocused();
   await expect(unavailable).toHaveAttribute("aria-disabled", "true");
@@ -58,8 +60,8 @@ test("a disabled send control explains what is needed without becoming interacti
 
 test("tooltips inside native dialogs stay above the dialog and Escape dismisses the tooltip first", async ({ page }) => {
   await page.goto(`${base}/e2e/fixtures/visual.html`);
-  await page.getByLabel("Choose a project").selectOption("/fixture/open-bitrig");
-  await page.getByLabel("Model").selectOption("claude:sonnet");
+  await chooseProject(page, "/fixture/open-bitrig");
+  await chooseModel(page, page, "Claude Sonnet");
   await page.getByRole("button", { name: "Continue" }).click();
   const dialog = page.getByRole("dialog", { name: "Continue with Claude Code" });
   await expect(dialog).toBeVisible();

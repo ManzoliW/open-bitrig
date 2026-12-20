@@ -33,21 +33,22 @@ use rig_proto::methods::{
     AgentIdParams, AgentInput, AgentInputParams, AgentKill, AgentList, AgentMerge, AgentOutput,
     AgentOutputParams, AgentPr, AgentPrParams, AgentResize, AgentResizeParams, AgentSeen,
     AgentShipInfo, AgentSpawn, AgentSpawnParams, Auth, AuthParams, AuthResult, BuildCancel,
-    BuildStart, BuildStartParams, CodexAccount, CodexCancelParams, CodexLoginStart, CodexModels,
-    CodexStart, CodexStop, CodexThreadParams, CodexThreadStart, CodexTurnCancel, CodexTurnParams,
-    CodexTurnStart, CodexWorktreeCreate, CodexWorktreeParams, JobGet, JobIdParams, JobList, Method,
-    NodeAdd, NodeAddParams, NodeChanged, NodeInfo, NodeInfoMethod, NodeList, NodeListResult,
-    NodeNameParams, NodeParams, NodeRemove, NotificationMethod, PairClaim, PairClaimParams,
-    PairStart, Project, ProjectChanged, ProjectChangedParams, ProjectClose, ProjectList,
-    ProjectOpen, ProjectPathParams, ProjectSchemes, ProjectSchemesParams, RunStart, RunStartParams,
-    RunStop, SimAct, SimActParams, SimBoot, SimList, SimParams, SimScreenshot, SimSnapshot,
-    SimStreamStart, SimStreamStop, SimWait, SimWaitParams, SimctlAct, SimctlActParams, SimctlBoot,
-    SimctlDuo, SimctlList, SimctlRun, SimctlRunParams, SimctlScreenshot, SimctlSnapshot,
-    SimctlStreamParams, SimctlStreamStart, SimctlStreamStop, StreamParams, SyncBegin,
-    SyncBeginResult, SyncCommit, SyncCommitParams, SyncCommitResult, SyncFilesParams, SyncManifest,
-    SyncManifestResult, SyncRun, SyncRunParams, UdidParams, WorktreeDiff, WorktreeDiffParams,
-    WorktreeFilesParams, WorktreeList, WorktreeRead, XcodeBuild, XcodeBuildParams, XcodeCancel,
-    XcodeListMethod, XcodeListParams,
+    BuildStart, BuildStartParams, CodexAccount, CodexCancelParams, CodexCapabilities,
+    CodexLoginStart, CodexModels, CodexStart, CodexStop, CodexThreadParams, CodexThreadStart,
+    CodexTurnCancel, CodexTurnParams, CodexTurnStart, CodexUserInputRespond,
+    CodexUserInputResponse, CodexWorktreeCreate, CodexWorktreeParams, JobGet, JobIdParams, JobList,
+    Method, NodeAdd, NodeAddParams, NodeChanged, NodeInfo, NodeInfoMethod, NodeList,
+    NodeListResult, NodeNameParams, NodeParams, NodeRemove, NotificationMethod, PairClaim,
+    PairClaimParams, PairStart, Project, ProjectChanged, ProjectChangedParams, ProjectClose,
+    ProjectList, ProjectOpen, ProjectPathParams, ProjectSchemes, ProjectSchemesParams,
+    ProviderDetect, RunStart, RunStartParams, RunStop, SimAct, SimActParams, SimBoot, SimList,
+    SimParams, SimScreenshot, SimSnapshot, SimStreamStart, SimStreamStop, SimWait, SimWaitParams,
+    SimctlAct, SimctlActParams, SimctlBoot, SimctlDuo, SimctlList, SimctlRun, SimctlRunParams,
+    SimctlScreenshot, SimctlSnapshot, SimctlStreamParams, SimctlStreamStart, SimctlStreamStop,
+    StreamParams, SyncBegin, SyncBeginResult, SyncCommit, SyncCommitParams, SyncCommitResult,
+    SyncFilesParams, SyncManifest, SyncManifestResult, SyncRun, SyncRunParams, UdidParams,
+    WorktreeDiff, WorktreeDiffParams, WorktreeFilesParams, WorktreeList, WorktreeRead, XcodeBuild,
+    XcodeBuildParams, XcodeCancel, XcodeListMethod, XcodeListParams,
 };
 use rig_proto::rpc::{Message, Notification, Request, Response, RpcError};
 use serde::Serialize;
@@ -67,6 +68,7 @@ pub mod events;
 pub mod jobs;
 pub mod node_server;
 pub mod nodes;
+mod providers;
 pub mod sim;
 pub mod sync;
 pub mod ui;
@@ -571,13 +573,16 @@ async fn dispatch(state: &Arc<ServerState>, conn: &mut Connection, request: Requ
     }
     // Origin::Local identifies the normal listener, which may be configured
     // on a non-loopback interface. Never expose the bridge on that listener.
-    if (request.method.starts_with("codex.") || request.method.starts_with("worktree."))
+    if (request.method.starts_with("codex.")
+        || request.method.starts_with("worktree.")
+        || request.method == ProviderDetect::NAME)
         && (!state.loopback_only || conn.origin != Origin::Local || conn.peer != "local")
     {
         return Response::err(Some(id), RpcError::method_not_found(&request.method));
     }
     let result = match request.method.as_str() {
         NodeInfoMethod::NAME => to_value(state.node_info()),
+        ProviderDetect::NAME => to_value(providers::detect()),
         Auth::NAME => Err(RpcError::invalid_request("already authenticated")),
         CodexStart::NAME => {
             if conn.codex.as_mut().is_some_and(|codex| !codex.running()) {
@@ -618,6 +623,22 @@ async fn dispatch(state: &Arc<ServerState>, conn: &mut Connection, request: Requ
         CodexModels::NAME => match &conn.codex {
             Some(codex) => codex.models().await.and_then(to_value),
             None => Err(RpcError::failed("Codex is not started")),
+        },
+        CodexCapabilities::NAME => match &conn.codex {
+            Some(codex) => to_value(rig_proto::methods::CodexCapabilitiesResult {
+                plan: codex.supports_plan(),
+            }),
+            None => Err(RpcError::failed("Codex is not started")),
+        },
+        CodexUserInputRespond::NAME => match parse_params::<CodexUserInputResponse>(&request) {
+            Ok(p) if conn.codex_turns.get(&p.turn_id) != Some(&p.thread_id) => {
+                Err(RpcError::invalid_params("Unknown Codex turn"))
+            }
+            Ok(p) => match &conn.codex {
+                Some(codex) => codex.respond(p).await.and_then(to_value),
+                None => Err(RpcError::failed("Codex is not started")),
+            },
+            Err(e) => Err(e),
         },
         CodexWorktreeCreate::NAME => match parse_params::<CodexWorktreeParams>(&request) {
             Ok(p) => {
@@ -694,7 +715,10 @@ async fn dispatch(state: &Arc<ServerState>, conn: &mut Connection, request: Requ
                 Err(RpcError::invalid_params("Unknown Codex thread"))
             }
             Ok(p) => match &conn.codex {
-                Some(codex) => match codex.turn(&p.thread_id, &p.text).await {
+                Some(codex) => match codex
+                    .turn(&p.thread_id, &p.text, p.effort.as_deref(), p.plan)
+                    .await
+                {
                     Ok(turn_id) => {
                         conn.codex_turns.insert(turn_id.clone(), p.thread_id);
                         to_value(rig_proto::methods::CodexTurnResult { turn_id })

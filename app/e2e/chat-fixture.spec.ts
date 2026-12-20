@@ -1,5 +1,7 @@
+import { chooseProject } from "./project-picker";
 // The entire RPC peer is in memory: no rigd, agent, account, or network provider.
 import { expect, test } from "@playwright/test";
+import { chooseModel } from "./model-controls";
 import { createServer, type ViteDevServer } from "vite";
 
 if (process.env.RIG_TEST_CHROMIUM) test.use({ launchOptions: { executablePath: process.env.RIG_TEST_CHROMIUM } });
@@ -62,11 +64,11 @@ test("selecting Claude Sonnet opens its terminal setup without starting an agent
   await page.goto(`${base}/#token=fixture-token`);
   const draft = "Improve the project";
   await page.getByLabel("Describe what you want to build").fill(draft);
-  await page.getByLabel("Choose a project").selectOption("/fixture/demo");
+  await chooseProject(page, "/fixture/demo");
   await page.getByRole("button", { name: "Continue" }).click();
   const chat = page.locator(".agent-chat:visible");
   await expect(chat.getByLabel("Message", { exact: true })).toHaveValue(draft);
-  await chat.getByLabel("Model").selectOption("claude:sonnet");
+  await chooseModel(page, chat, "Claude Sonnet");
   const dialog = page.getByRole("dialog", { name: "Continue with Claude Code" });
   await expect(dialog).toBeVisible();
   await expect(dialog.getByLabel("Model")).toHaveValue("sonnet");
@@ -115,7 +117,7 @@ test("streamed Markdown renders safely while user text stays literal", async ({ 
     } else reply(results[request.method] ?? null);
   }));
   await page.goto(`${base}/#token=fixture-token`);
-  await page.getByLabel("Choose a project").selectOption("/fixture/demo");
+  await chooseProject(page, "/fixture/demo");
   await page.getByRole("button", { name: "Continue" }).click();
   await page.getByRole("button", { name: "Connect Codex", exact: true }).click();
   await page.getByLabel("Message", { exact: true }).fill("**literal user text**");
@@ -163,7 +165,7 @@ test("Codex deltas are grouped by item into separate assistant messages", async 
     } else reply(results[request.method] ?? null);
   }));
   await page.goto(`${base}/#token=fixture-token`);
-  await page.getByLabel("Choose a project").selectOption("/fixture/demo");
+  await chooseProject(page, "/fixture/demo");
   await page.getByRole("button", { name: "Continue" }).click();
   await page.getByRole("button", { name: "Connect Codex", exact: true }).click();
   await page.getByLabel("Message", { exact: true }).fill("Inspect this project");
@@ -276,7 +278,7 @@ test("project chat uses explicit connection and structured fixture events", asyn
   await expect(page.getByRole("button", { name: "Send message" })).toBeDisabled();
   await page.getByRole("button", { name: "Connect Codex", exact: true }).click();
   await expect(input).toHaveValue("Hello");
-  await page.locator(".agent-chat:visible").getByLabel("Model").selectOption("fixture-b");
+  await chooseModel(page, page.locator(".agent-chat:visible"), "Fixture B");
   await page.getByRole("button", { name: "Send message" }).click();
   await expect(page.getByText("Fixture response")).toBeVisible();
   expect(calls.find(call => call.method === "codex.worktree.create")?.params).toEqual({ repo: "/fixture/demo", checkout: "/fixture/demo-feature" });

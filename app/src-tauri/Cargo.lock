@@ -3105,6 +3105,7 @@ dependencies = [
 name = "rig-app"
 version = "0.1.0-rc.5"
 dependencies = [
+ "objc2-app-kit",
  "rig-core",
  "serde",
  "serde_json",

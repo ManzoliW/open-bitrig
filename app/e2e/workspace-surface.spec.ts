@@ -1,3 +1,4 @@
+import { chooseProject } from "./project-picker";
 // Exercise the inset workspace with each side panel and after opening a chat.
 import { expect, test, type Page } from "@playwright/test";
 import { createServer, type ViteDevServer } from "vite";
@@ -205,7 +206,7 @@ test("rounded central surface remains usable with both panels open and closed", 
   await expect(previewSplitter).not.toHaveAttribute("data-dragging", "true");
   await expect(previewSplitter).toHaveAttribute("aria-valuenow", String(previewBefore + 47));
   await expectSurface(page);
-  await page.getByLabel("Choose a project").selectOption("/fixture/open-bitrig");
+  await chooseProject(page, "/fixture/open-bitrig");
   await page.getByRole("button", { name: "Continue" }).click();
   await expectSurface(page);
   await page.getByRole("button", { name: "Hide sidebar" }).click();
@@ -248,7 +249,7 @@ test("panel controls remain reachable at a narrow desktop width", async ({ page 
   await expectSurface(page);
   await expect(page.getByRole("separator", { name: "Resize the sidebar" })).toBeVisible();
   await expect(page.getByRole("separator", { name: "Resize the preview" })).toBeVisible();
-  await page.getByLabel("Choose a project").selectOption("/fixture/open-bitrig");
+  await chooseProject(page, "/fixture/open-bitrig");
   await page.getByRole("button", { name: "Continue" }).click();
   await expectSurface(page);
   await page.getByRole("button", { name: "Hide preview" }).click();

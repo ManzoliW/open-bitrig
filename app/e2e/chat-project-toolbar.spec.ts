@@ -1,3 +1,4 @@
+import { chooseProject } from "./project-picker";
 // Project selection follows an activated chat without starting a provider.
 import { expect, test } from "@playwright/test";
 import { createServer, type ViteDevServer } from "vite";
@@ -34,8 +35,10 @@ test("activating a project chat selects its build context, while manual choices 
   }));
   await page.goto(`${base}/#token=fixture-token`);
   const projects = page.getByLabel("Choose a project");
-  await expect(projects.locator("option")).toContainText(["alpha", "beta"]);
-  await projects.selectOption("/fixture/beta:repo");
+  await projects.click();
+  await expect(page.getByRole("dialog", { name: "Choose a project" }).getByRole("button")).toContainText(["New project", "alpha", "beta"]);
+  await page.keyboard.press("Escape");
+  await chooseProject(page, "/fixture/beta:repo");
   await page.getByRole("button", { name: "Continue" }).click();
   await expect(page.locator(".toolbar-title")).toHaveText("beta");
   await page.locator("details.tb-configuration summary").click();
@@ -45,7 +48,7 @@ test("activating a project chat selects its build context, while manual choices 
   await expect(buildProject).toHaveValue("/fixture/alpha");
 
   await page.getByRole("button", { name: "New chat", exact: true }).click();
-  await projects.selectOption("/fixture/alpha");
+  await chooseProject(page, "/fixture/alpha");
   await page.getByRole("button", { name: "Continue" }).click();
   await expect(page.locator(".toolbar-title")).toHaveText("alpha");
   await page.getByRole("button", { name: "Chat · beta" }).click();

@@ -13,7 +13,7 @@ import { IconTooltip } from "../components/ui/icon-tooltip";
 const chatParts = (id: string) => id.slice(5).split(":").map(decodeURIComponent);
 const chatRepo = (id: string) => chatParts(id)[0];
 
-export function Tabs({ home, initialDrafts = {}, initialModels = {}, onClaude, onWorktree }: { home?: ReactNode; initialDrafts?: Record<string, string>; initialModels?: Record<string, string>; onClaude?: (repo: string, checkout: string, model: string, draft: string) => void; onWorktree?: (id: string, info: { path: string; base_commit: string } | null) => void }) {
+export function Tabs({ home, initialDrafts = {}, initialModels = {}, initialEfforts = {}, initialPlans = {}, onClaude, onWorktree }: { home?: ReactNode; initialDrafts?: Record<string, string>; initialModels?: Record<string, string>; initialEfforts?: Record<string, string>; initialPlans?: Record<string, boolean>; onClaude?: (repo: string, checkout: string, model: string, draft: string) => void; onWorktree?: (id: string, info: { path: string; base_commit: string } | null) => void }) {
   const ws = useWorkspace();
   const { tabs, active, jobs } = ws;
   const byId = useMemo(() => new Map(ws.agents.map((a) => [a.id, a])), [ws.agents]);
@@ -77,7 +77,7 @@ export function Tabs({ home, initialDrafts = {}, initialModels = {}, onClaude, o
         </nav>
       )}
       <div className="terminals">
-        {tabs.filter(id => id.startsWith("chat:")).map(id => <AgentChat key={id} repo={chatRepo(id)} checkout={chatParts(id)[1]} visible={id === active} initialDraft={initialDrafts[id]} initialModel={initialModels[id]} onWorktree={info => onWorktree?.(id, info)} onClaude={onClaude ? (model, draft) => onClaude(chatRepo(id), chatParts(id)[1], model, draft) : undefined} />)}
+        {tabs.filter(id => id.startsWith("chat:")).map(id => <AgentChat key={id} repo={chatRepo(id)} checkout={chatParts(id)[1]} visible={id === active} initialDraft={initialDrafts[id]} initialModel={initialModels[id]} initialEffort={initialEfforts[id]} initialPlan={initialPlans[id]} onWorktree={info => onWorktree?.(id, info)} onClaude={onClaude ? (model, draft) => onClaude(chatRepo(id), chatParts(id)[1], model, draft) : undefined} />)}
         {tabs.map((id) => {
           if (!id.startsWith(BUILD_TAB)) return null;
           const job = jobs[id.slice(BUILD_TAB.length)];

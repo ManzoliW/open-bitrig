@@ -1,3 +1,4 @@
+import { chooseProject } from "./project-picker";
 import { expect, test, type Page } from "@playwright/test";
 import { createServer, type ViteDevServer } from "vite";
 
@@ -26,7 +27,7 @@ test("interface chrome is not selected, while editing and copying remain availab
   expect(await input.evaluate((e: HTMLTextAreaElement) => [e.selectionStart, e.selectionEnd])).toEqual([0, 18]);
   expect(await cursor(page, ".home-composer textarea")).toBe("text");
   expect(await cursor(page, ".home-submit")).toBe("pointer");
-  expect(await cursor(page, ".home-project-picker select")).toBe("pointer");
+  expect(await cursor(page, ".project-picker-trigger")).toBe("pointer");
   await page.getByRole("button", { name: "Show sidebar" }).click();
   expect(await cursor(page, '[aria-label="Resize the sidebar"]')).toBe("col-resize");
   await page.getByRole("button", { name: "Search", exact: true }).click();
@@ -37,7 +38,7 @@ test("interface chrome is not selected, while editing and copying remain availab
   await page.getByRole("button", { name: "Show preview" }).click();
   expect(await cursor(page, '[role="tab"][data-state="active"]')).toBe("pointer");
   expect(await cursor(page, '[role="tab"][data-state="inactive"]')).toBe("pointer");
-  await page.getByLabel("Choose a project").selectOption("/fixture/open-bitrig");
+  await chooseProject(page, "/fixture/open-bitrig");
   await page.getByRole("button", { name: "Continue" }).click();
   await page.getByText("Project copy details", { exact: true }).click();
   const source = page.locator(".chat-details p span").first();
