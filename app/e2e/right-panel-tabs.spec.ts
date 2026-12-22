@@ -39,6 +39,8 @@ test("the right panel switches between its views", async ({ page }) => {
     await page.evaluate((value) => { document.documentElement.dataset.theme = value; }, theme);
     for (const width of [1200, 720]) {
       await page.setViewportSize({ width, height: 780 });
+      // A compact window goes back to the chat; its panel opens on request.
+      if (width === 720) await page.getByRole("button", { name: "Show preview" }).click();
       for (const tab of [preview, files, diffs]) {
         await expect(tab).toBeVisible();
         const box = (await tab.boundingBox())!;
@@ -47,6 +49,7 @@ test("the right panel switches between its views", async ({ page }) => {
       }
     }
   }
+  await page.setViewportSize({ width: 1200, height: 780 });
   await page.getByRole("button", { name: "Hide preview" }).click();
   await expect(preview).toBeHidden();
   await page.getByRole("button", { name: "Show preview" }).click();

@@ -48,10 +48,11 @@ test("the three panel empty states are centered in their content area", async ({
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.setViewportSize({ width: 1200, height: 780 });
   await page.goto(`${base}/e2e/fixtures/visual.html`);
-  await page.getByRole("button", { name: "Show preview" }).click();
 
   for (const viewport of [{ width: 1200, height: 780 }, { width: 720, height: 480 }]) {
     await page.setViewportSize(viewport);
+    // A compact window goes back to the chat; its panel opens on request.
+    await page.getByRole("button", { name: "Show preview" }).click();
     const panel = await rect(page.locator("#preview-pane"));
     const centers: number[] = [];
     for (const [tab, title] of [["Changes", "No changes yet"], ["Preview", "No app running"], ["Files", "No files yet"], ["Changes", "No changes yet"], ["Preview", "No app running"]]) {

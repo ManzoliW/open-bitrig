@@ -196,14 +196,17 @@ test("the floating model selector follows the composer with panels open and on a
   for (const viewport of [{ width: 1500, height: 850 }, { width: 900, height: 600 }]) {
     await page.setViewportSize(viewport);
     await expect(model).toBeVisible();
-    const composerBox = await composer.boundingBox();
-    if (!composerBox) throw new Error("Missing composer geometry");
     await model.click();
     await expect(picker).toBeFocused();
     await expect(picker.getByRole("combobox", { name: "Choose a model" })).not.toBeFocused();
+    // The panels, the composer and the selector settle after the resize.
+    await expect.poll(async () => {
+      const [composerBox, currentPicker] = await Promise.all([composer.boundingBox(), picker.boundingBox()]);
+      if (!composerBox || !currentPicker) return Infinity;
+      return Math.abs(currentPicker.x - composerBox.x);
+    }).toBeLessThan(20);
     const pickerBox = await picker.boundingBox();
     if (!pickerBox) throw new Error("Missing selector geometry");
-    expect(Math.abs(pickerBox.x - composerBox.x)).toBeLessThan(20);
     expect(pickerBox.x).toBeGreaterThanOrEqual(0);
     expect(pickerBox.x + pickerBox.width).toBeLessThanOrEqual(viewport.width);
     expect(pickerBox.y).toBeGreaterThanOrEqual(0);

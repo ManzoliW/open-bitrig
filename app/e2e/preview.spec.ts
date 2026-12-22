@@ -251,13 +251,12 @@ test("a building run shows a skeleton device, then its live screen, until it sto
 });
 
 test("preview tools remain reachable at minimum panel width", async ({ page }) => {
-  await page.setViewportSize({ width: 720, height: 780 });
   await page.emulateMedia({ reducedMotion: "reduce" });
   await open(page, [run("1", "running")], undefined, true);
+  // The preview, used last, stays beside the chat; the sidebar makes room.
+  await page.setViewportSize({ width: 900, height: 780 });
   await chooseProject(page, "/fixture/project");
   await page.getByRole("button", { name: "Continue" }).click();
-  const showSidebar = page.getByRole("button", { name: "Show sidebar" });
-  if (await showSidebar.isVisible()) await showSidebar.click();
   const divider = page.getByRole("separator", { name: "Resize the preview" });
   await divider.focus();
   for (let i = 0; i < 12; i++) await page.keyboard.press("ArrowRight");

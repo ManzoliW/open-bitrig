@@ -70,9 +70,10 @@ test("prompt reflows when the workspace narrows without changing the draft", asy
   await page.setViewportSize({ width: 900, height: 900 });
   await expect(input).toHaveValue(draft);
   await expect.poll(() => height(input)).toBeGreaterThan(wide);
+  // At 900 px only one panel fits beside the chat; both come back at 1200 px.
+  await page.setViewportSize({ width: 1200, height: 900 });
   await page.getByRole("button", { name: "Hide sidebar" }).click();
   await page.getByRole("button", { name: "Hide preview" }).click();
-  await page.setViewportSize({ width: 1200, height: 900 });
   await expect.poll(() => height(input)).toBe(wide);
   expect(errors).toEqual([]);
 });

@@ -267,7 +267,7 @@ test("project chat uses explicit connection and structured fixture events", asyn
   await page.locator(".sb-row", { has: page.locator(".project-name", { hasText: "demo" }) }).hover();
   await page.getByRole("button", { name: "New chat for demo" }).click();
   await page.getByRole("button", { name: "Continue" }).click();
-  await expect(page.getByText("Start a conversation")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Start a conversation" })).toBeVisible();
   await page.locator(".agent-chat:visible summary").click();
   await expect(page.locator(".agent-chat:visible .chat-details")).toContainText("/fixture/demo-feature");
   await expect(page.getByText("Uncommitted and new untracked files are not included.", { exact: false })).toBeVisible();
