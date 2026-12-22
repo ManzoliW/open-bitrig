@@ -5,6 +5,9 @@ import { defineConfig } from "@playwright/test";
 export default defineConfig({
   testDir: "e2e",
   timeout: 60_000,
+  // The fixture specs load the app from Vite, one source file at a time. That
+  // took 13 s on a stalled macOS CI runner; the default is 5 s.
+  expect: { timeout: 20_000 },
   retries: 0,
   workers: 1,
   reporter: [["list"]],
