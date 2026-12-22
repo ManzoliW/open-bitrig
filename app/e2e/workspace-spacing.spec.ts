@@ -188,12 +188,15 @@ test("chat actions stay inside the chat surface beside the preview", async ({ pa
     const show = page.getByRole("button", { name: "Show preview" });
     if (await show.isVisible()) await show.click();
     await expect(page.getByRole("tab", { name: "Preview", exact: true })).toBeVisible();
-    const chat = (await page.locator("main.main").boundingBox())!;
-    const stop = (await page.getByRole("button", { name: "Stop", exact: true }).boundingBox())!;
-    const search = (await page.getByRole("button", { name: "Open palette" }).boundingBox())!;
-    const theme = (await page.getByRole("button", { name: /^Switch to the/ }).boundingBox())!;
-    expect(theme.x + theme.width, `theme button at ${width}, wide font ${wideFont}`).toBeLessThanOrEqual(chat.x + chat.width);
-    expect(search.x + search.width, `search button at ${width}, wide font ${wideFont}`).toBeLessThanOrEqual(theme.x);
-    expect(stop.x + stop.width, `run controls at ${width}, wide font ${wideFont}`).toBeLessThanOrEqual(search.x);
+    // Measured together, and again until the resized layout has settled.
+    await expect.poll(() => page.evaluate(() => {
+      const box = (selector: string) => document.querySelector(selector)!.getBoundingClientRect();
+      const [chat, stop, search, theme] = ["main.main", ".tb-stop", ".tb-palette", ".toolbar > .tb-icon:not(.panel-toggle)"].map(box);
+      const problems: string[] = [];
+      if (theme.right > chat.right) problems.push(`theme button ends at ${theme.right}, the chat at ${chat.right}`);
+      if (search.right > theme.left) problems.push(`search button ends at ${search.right}, the theme button starts at ${theme.left}`);
+      if (stop.right > search.left) problems.push(`run controls end at ${stop.right}, the search button starts at ${search.left}`);
+      return problems;
+    }), `window ${width}, wide font ${wideFont}`).toEqual([]);
   }
 });
