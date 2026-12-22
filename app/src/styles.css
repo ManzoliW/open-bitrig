@@ -395,16 +395,6 @@ button.link.quiet {
   overflow: hidden;
   position: relative;
 }
-.workspace-sidebar-open .statusbar::before {
-  content: "";
-  position: absolute;
-  left: var(--sidebar-width);
-  top: 0;
-  bottom: 0;
-  width: 1px;
-  background: var(--line);
-  pointer-events: none;
-}
 .status-item {
   display: inline-flex;
   align-items: center;

@@ -14,6 +14,12 @@ export class RpcCallError extends Error {
   }
 }
 
+/** An error for people to read, without the `worktree.list: ` method prefix. */
+export function errorText(e: unknown): string {
+  const text = e instanceof Error ? e.message : String(e);
+  return e instanceof RpcCallError ? text.replace(/^[a-z_]+(\.[a-z_]+)+: /, "") : text;
+}
+
 type Pending = {
   method: string;
   resolve: (value: unknown) => void;

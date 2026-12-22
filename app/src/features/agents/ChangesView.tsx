@@ -5,7 +5,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { GitCompareArrows, RefreshCw } from "lucide-react";
 import { PanelEmpty } from "../../components/ui/panel-empty";
-import type { RigClient } from "../../lib/rpc";
+import { errorText, type RigClient } from "../../lib/rpc";
 import type { AgentDiffResult } from "../../proto/AgentDiffResult";
 import type { AgentInfo } from "../../proto/AgentInfo";
 import type { AgentShipInfoResult } from "../../proto/AgentShipInfoResult";
@@ -59,7 +59,7 @@ export function ChangesView({
       setInfo(i);
       setError(null);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(errorText(e));
     } finally {
       setLoading(false);
     }

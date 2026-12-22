@@ -170,3 +170,28 @@ test("workspace corners and panel toggles retain their inset across panel states
     }
   }
 });
+
+test("chat actions stay inside the chat surface beside the preview", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.setViewportSize({ width: 1440, height: 800 });
+  await page.addInitScript(() => {
+    localStorage.setItem("rig.panel.sidebar", "open");
+    localStorage.setItem("rig.panel.preview", "open");
+  });
+  await page.goto(`${base}/e2e/fixtures/visual.html`);
+  await chooseProject(page, "/fixture/open-bitrig");
+  await page.getByRole("button", { name: "Continue" }).click();
+  for (const width of [1440, 1200, 900, 800]) {
+    await page.setViewportSize({ width, height: 800 });
+    const show = page.getByRole("button", { name: "Show preview" });
+    if (await show.isVisible()) await show.click();
+    await expect(page.getByRole("tab", { name: "Preview", exact: true })).toBeVisible();
+    const chat = (await page.locator("main.main").boundingBox())!;
+    const stop = (await page.getByRole("button", { name: "Stop", exact: true }).boundingBox())!;
+    const search = (await page.getByRole("button", { name: "Open palette" }).boundingBox())!;
+    const theme = (await page.getByRole("button", { name: /^Switch to the/ }).boundingBox())!;
+    expect(theme.x + theme.width, `theme button at ${width}`).toBeLessThanOrEqual(chat.x + chat.width);
+    expect(search.x + search.width, `search button at ${width}`).toBeLessThanOrEqual(theme.x);
+    expect(stop.x + stop.width, `run controls at ${width}`).toBeLessThanOrEqual(search.x);
+  }
+});

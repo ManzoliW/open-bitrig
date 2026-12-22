@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { ChevronDown, ChevronRight, FileText, Folder, RefreshCw } from "lucide-react";
-import type { RigClient } from "../../lib/rpc";
+import { errorText, type RigClient } from "../../lib/rpc";
 import { PanelEmpty } from "../../components/ui/panel-empty";
 import { IconTooltip } from "../../components/ui/icon-tooltip";
 import "./files.css";
@@ -45,7 +45,7 @@ function WorktreeFiles({ client, repo, worktree, agentId, openFile, visible }: {
     void client.call("worktree.read", { repo, worktree, path: selected.path, ...(agentId ? { agent_id: agentId } : {}) }).then(result => {
       if (!cancelled) { setFile(result); setLoading(false); }
     }).catch((e: unknown) => {
-      if (!cancelled) { setError(e instanceof Error ? e.message : String(e)); setLoading(false); }
+      if (!cancelled) { setError(errorText(e)); setLoading(false); }
     });
     return () => { cancelled = true; };
   }, [client, repo, worktree, agentId, selected, revision]);
@@ -93,7 +93,7 @@ function Directory({ client, repo, worktree, agentId, path, depth, selected, onO
     let cancelled = false;
     void client.call("worktree.list", { repo, worktree, path, ...(agentId ? { agent_id: agentId } : {}) }).then(result => {
       if (!cancelled) setEntries(result.entries);
-    }).catch((e: unknown) => { if (!cancelled) setError(e instanceof Error ? e.message : String(e)); });
+    }).catch((e: unknown) => { if (!cancelled) setError(errorText(e)); });
     return () => { cancelled = true; };
   }, [client, repo, worktree, agentId, path]);
   if (error) return <div className="files-tree-message" role="alert">{error}</div>;
