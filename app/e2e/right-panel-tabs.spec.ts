@@ -39,6 +39,9 @@ test("the right panel switches between its views", async ({ page }) => {
     await page.evaluate((value) => { document.documentElement.dataset.theme = value; }, theme);
     for (const width of [1200, 720]) {
       await page.setViewportSize({ width, height: 780 });
+      // The tabs show in both layouts, so wait for the resize to land: a slow
+      // machine can otherwise skip the wide step and keep the panel open.
+      await expect(page.locator(".workspace")).toHaveAttribute("data-workspace-mode", width === 720 ? "compact" : "wide");
       // A compact window goes back to the chat; its panel opens on request.
       if (width === 720) await page.getByRole("button", { name: "Show preview" }).click();
       for (const tab of [preview, files, diffs]) {
