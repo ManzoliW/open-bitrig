@@ -15,6 +15,9 @@ test.beforeAll(async () => {
 test.afterAll(async () => { await server?.close(); });
 
 test("icon tooltips appear on hover and keyboard focus without changing button names", async ({ page }) => {
+  // The sidebar opens at once. While it slides open its buttons move under a
+  // still mouse, and a tooltip opens only when the mouse moves.
+  await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto(`${base}/e2e/fixtures/visual.html`);
   const sidebar = page.getByRole("button", { name: "Show sidebar" });
   await sidebar.hover();
