@@ -164,7 +164,7 @@ async function open(page: Page, jobs: JobInfo[]): Promise<Fake> {
   return fake;
 }
 
-const preview = (page: Page) => page.getByRole("region", { name: "Preview" });
+const preview = (page: Page) => page.getByRole("region", { name: "Project panel" });
 
 async function shoot(page: Page, name: string) {
   if (!SHOTS) return;
@@ -207,24 +207,24 @@ test("a Duo run streams both simulators and folds between them", async ({ page }
   await shoot(page, "open-tall");
 
   // Fold: the cover display, from the iPhone.
-  await pane.getByRole("button", { name: /^Fold iPhone Duo/ }).click();
+  await page.getByRole("region", { name: "Project panel", exact: true }).getByRole("button", { name: /^Fold iPhone Duo/ }).click();
   await expect(stage).toHaveAttribute("data-display", "cover");
   await expect(pane.getByRole("img", { name: /iPhone SE \(3rd generation\) \(cover display\) screen/ })).toHaveAttribute(
     "src",
     /^blob:/,
   );
-  await expect(pane.getByText("Cover display · iPhone SE (3rd generation)")).toBeVisible();
+  await expect(page.getByRole("region", { name: "Project panel", exact: true }).getByText("Cover display · iPhone SE (3rd generation)")).toBeVisible();
   await shoot(page, "closed");
 
   // Screenshots act on the display shown.
-  await pane.getByRole("button", { name: "Save screenshot" }).click();
+  await page.getByRole("region", { name: "Project panel", exact: true }).getByRole("button", { name: "Save screenshot" }).click();
   await expect.poll(() => fake.shots).toEqual([cover.udid]);
 
   // The shortcut unfolds again.
   await page.locator("body").click({ position: { x: 5, y: 400 } });
   await page.keyboard.press("ControlOrMeta+Shift+F");
   await expect(stage).toHaveAttribute("data-display", "inner");
-  await pane.getByRole("button", { name: "Save screenshot" }).click();
+  await page.getByRole("region", { name: "Project panel", exact: true }).getByRole("button", { name: "Save screenshot" }).click();
   await expect.poll(() => fake.shots).toEqual([cover.udid, inner.udid]);
 
   // Partially folded: the inner display as a book, each half turned.
@@ -248,7 +248,7 @@ test("a Duo run streams both simulators and folds between them", async ({ page }
       params: { job_id: "7", status: "cancelled", duration_ms: 1000, errors: 0, warnings: 0 },
     }),
   );
-  await expect(pane.getByText("Stopped")).toBeVisible();
+  await expect(page.getByRole("region", { name: "Project panel", exact: true }).getByText("Stopped")).toBeVisible();
   await expect.poll(() => [...fake.stopped].sort()).toEqual([81, 82]);
 });
 
@@ -297,7 +297,7 @@ test("clicks on the Duo tap the display shown, through the letterbox", async ({ 
   await expect.poll(() => fake.acts.at(-1)).toEqual({ simulator: inner.udid, action: "type", text: "hi" });
 
   // Folded: the cover's iPhone.
-  await pane.getByRole("button", { name: /^Fold iPhone Duo/ }).click();
+  await page.getByRole("region", { name: "Project panel", exact: true }).getByRole("button", { name: /^Fold iPhone Duo/ }).click();
   await expect(stage).toHaveAttribute("data-display", "cover");
   const phoneImg = pane.getByRole("img", { name: /cover display\) screen/ });
   const p = (await phoneImg.boundingBox())!;

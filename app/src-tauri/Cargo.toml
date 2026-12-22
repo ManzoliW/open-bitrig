@@ -30,6 +30,9 @@ tauri-plugin-notification = "=2.8.1"
 tauri-plugin-updater = "=2.14.1"
 tauri-plugin-autostart = "=2.7.0"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSHapticFeedback"] }
+
 [dev-dependencies]
 tempfile = "3"
 

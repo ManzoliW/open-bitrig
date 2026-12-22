@@ -47,6 +47,19 @@ Date: 2026-12-15
 
 ## Validation and limits
 
+### Update: model controls and agent questions
+
+The chat now offers reasoning levels reported by each Codex model and Plan
+mode only when the installed app-server advertises it. Interactive questions
+require an explicit user response; the protocol may use the same question
+channel to request permission for an external app action, so the UI identifies
+that possibility. Command and file approval requests are still declined.
+Claude Code continues in its separate terminal. These capabilities depend on
+the installed app-server version and have fixture coverage; they do not imply
+that a real conversation or provider action was tested. Stop requires the
+turn identifier returned by the app-server; if starting a turn times out
+before its identifier is confirmed, interruption cannot be guaranteed.
+
 The daemon bridge has a fake app-server fixture. The Playwright chat fixture
 uses an in-memory RPC peer to exercise project chat, model selection, streamed
 output, cancellation, multiple conversations, and failure handling without a

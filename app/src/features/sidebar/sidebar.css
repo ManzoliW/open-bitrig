@@ -224,20 +224,6 @@
   padding: 8px 8px 4px;
 }
 
-/* Stream E's "+ Agent" button, sized like the icon buttons beside it. */
-.sb-new-agent .link {
-  height: 22px;
-  padding: 0 6px;
-  border-radius: var(--radius-sm);
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--muted);
-}
-.sb-new-agent .link:hover {
-  color: var(--accent);
-  background: var(--hover);
-}
-
 /* Workspace navigation follows the hierarchy of the desktop sidebar. */
 .sidebar { background: var(--sidebar-bg); color: #dedee0; }
 @media (prefers-color-scheme: light) {
@@ -253,11 +239,10 @@
 .sb-navigation { padding: 0 10px 8px; }
 .sb-nav-item {
   width: 100%; min-height: 34px; display: flex; align-items: center; gap: 10px;
-  padding: 0 10px; border: 0; border-radius: 7px; background: transparent;
+  padding: 0 10px; border: 0; border-radius: var(--radius-control); background: transparent;
   color: inherit; font-size: 13px; text-align: left;
 }
 .sb-nav-item:hover, .sb-nav-item.selected { background: rgba(125, 125, 132, .13); }
-.sb-search { margin: 4px 0; width: 100%; }
 .sb-header { height: 32px; padding: 0 14px 0 18px; }
 .sb-title { text-transform: none; letter-spacing: 0; font-size: 11px; color: #818185; }
 .sidebar .scroll { padding: 0 10px 12px; }
@@ -267,3 +252,61 @@
 .sb-children { padding-left: 24px; }
 .sb-row { position: relative; min-width: 0; }
 .sb-actions { position: absolute; right: 0; padding-left: 3px; background: var(--sidebar-bg); }
+
+/* Navigation stays quiet until hover or selection, like the desktop shell. */
+.sidebar { min-width: 0; color: var(--text); background: var(--sidebar-bg); }
+.sb-machine { padding: 15px 18px 12px; color: var(--text); font-size: 12px; }
+.sb-machine svg { color: var(--muted); }
+.sb-navigation { display: flex; flex-direction: column; gap: 2px; padding: 0 10px 13px; }
+.sidebar .sb-nav-item {
+  min-height: 32px; padding: 0 9px; border: 1px solid transparent;
+  background: transparent; color: var(--text);
+}
+.sb-nav-item svg { flex: none; color: var(--muted); }
+.sidebar .sb-nav-item:hover, .sidebar .sb-nav-item.selected { background: var(--hover); }
+.sidebar .sb-nav-item:focus-visible, .sidebar .sb-toggle:focus-visible, .sidebar .icon-btn:focus-visible {
+  outline: 2px solid var(--accent); outline-offset: -2px;
+}
+.sb-header { height: 30px; padding: 0 13px 0 18px; }
+.sb-title { color: var(--muted); }
+.sidebar .scroll { min-height: 0; }
+.sidebar .sb-row { border-radius: var(--radius-control); }
+.sidebar .sb-toggle { min-height: 32px; padding: 6px; border-color: transparent; color: var(--text); }
+.sb-chevron, .sb-folder { color: var(--muted); }
+.sb-count { background: transparent; padding: 0 3px; }
+.sb-children { padding-left: 19px; }
+.sidebar .sb-children .agent {
+  min-width: 0; min-height: 30px; padding: 5px 7px;
+  border-color: transparent; border-radius: var(--radius-control); color: var(--text);
+}
+.sidebar .sb-children .agent:hover, .sidebar .sb-children .agent.active { background: var(--hover); }
+.sidebar .sb-children .agent-meta { overflow: hidden; text-overflow: ellipsis; max-width: 40%; }
+
+/* Reserve room for project actions when revealed, instead of covering the name. */
+.sb-actions { right: 3px; gap: 0; padding: 0; background: var(--hover); border-radius: var(--radius); }
+.sb-actions { pointer-events: none; }
+.sb-row:hover .sb-actions, .sb-row:focus-within .sb-actions, .sb-row.has-panel .sb-actions, .sb-row:has(dialog[open]) .sb-actions { pointer-events: auto; opacity: 1; }
+.sb-row:hover .sb-toggle, .sb-row:focus-within .sb-toggle, .sb-row.has-panel .sb-toggle { padding-right: 54px; }
+.sb-row:hover .sb-count, .sb-row:focus-within .sb-count, .sb-row.has-panel .sb-count { display: none; }
+.sidebar .icon-btn {
+  display: inline-grid; place-items: center; width: 23px; height: 24px;
+  padding: 0; border: 1px solid transparent; border-radius: var(--radius);
+  background: transparent; color: var(--muted);
+}
+.sidebar .icon-btn:hover { color: var(--text); background-color: var(--panel-2); }
+@media (hover: none) {
+  .sidebar .sb-toggle { padding-right: 54px; }
+  .sb-count { display: none; }
+  .sb-actions { background: var(--sidebar-bg); pointer-events: auto; }
+}
+
+/* At narrow pane widths, put actions below the project instead of squeezing
+   its name. Focus keeps the row expanded while moving between its buttons. */
+.sidebar-narrow .sb-row { align-items: flex-start; }
+.sidebar-narrow .sb-row:hover, .sidebar-narrow .sb-row:focus-within, .sidebar-narrow .sb-row.has-panel { padding-bottom: 28px; }
+.sidebar-narrow .sb-row:hover .sb-toggle, .sidebar-narrow .sb-row:focus-within .sb-toggle, .sidebar-narrow .sb-row.has-panel .sb-toggle { padding-right: 6px; }
+.sidebar-narrow .sb-actions { top: 32px; left: 23px; right: auto; }
+@media (hover: none) {
+  .sidebar-narrow .sb-row { padding-bottom: 28px; }
+  .sidebar-narrow .sb-toggle { padding-right: 6px; }
+}

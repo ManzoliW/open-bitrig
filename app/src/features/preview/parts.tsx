@@ -6,6 +6,7 @@ import type { LucideIcon } from "lucide-react";
 import type { JobState } from "../../lib/jobs";
 import type { RigClient } from "../../lib/rpc";
 import { runLabel } from "./runs";
+import { IconTooltip } from "../../components/ui/icon-tooltip";
 
 // View settings are a per-viewer convenience: kept in localStorage when it
 // works, defaults otherwise.
@@ -56,17 +57,16 @@ export function ToolButton({
   pressed?: boolean;
 }) {
   return (
-    <button
+    <IconTooltip label={label} disabled={disabled}><button
       type="button"
       className="pv-tool"
-      title={label}
       aria-label={label}
       aria-pressed={pressed}
       onClick={onClick}
       disabled={disabled}
     >
       <Icon size={15} aria-hidden />
-    </button>
+    </button></IconTooltip>
   );
 }
 

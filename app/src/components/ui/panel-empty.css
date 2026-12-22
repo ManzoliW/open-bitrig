@@ -1,0 +1,6 @@
+.panel-empty { display: flex; flex: 1; min-width: 0; min-height: 0; align-items: center; justify-content: center; padding: 24px; text-align: center; }
+.panel-empty-header { display: flex; max-width: 240px; flex-direction: column; align-items: center; gap: 8px; }
+.panel-empty-icon { display: grid; place-items: center; flex: none; width: 52px; height: 52px; margin-bottom: 8px; color: var(--muted); background: var(--panel); border: 1px solid var(--line); border-radius: 16px; }
+.panel-empty-title { color: var(--text); font-size: 13px; font-weight: 600; letter-spacing: normal; }
+.panel-empty-description { color: var(--muted); font-size: 12px; line-height: 1.5; }
+.panel-empty-description kbd { font-family: var(--font-mono); font-size: 11px; padding: 0 4px; border: 1px solid var(--line); border-radius: 5px; background: var(--panel-2); color: var(--text); }

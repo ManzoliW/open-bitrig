@@ -6,6 +6,7 @@
 import { memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 import { ArrowDownToLine, ChevronDown, ChevronUp, Search, X } from "lucide-react";
+import { IconTooltip } from "../../components/ui/icon-tooltip";
 import { chunkLog, findMatches, highlightParts, lineKind } from "./logText";
 
 export type LogControls = {
@@ -33,23 +34,21 @@ export function useLogControls(): LogControls {
 export function LogActions({ controls }: { controls: LogControls }) {
   return (
     <>
-      <button
+      <IconTooltip label="Find in the log (Ctrl+F)"><button
         className={`out-btn ${controls.finding ? "on" : ""}`}
-        title="Find in the log (Ctrl+F)"
         aria-label="Find in the log"
         onClick={() => (controls.finding ? controls.setFinding(false) : controls.openFind())}
       >
         <Search size={14} />
-      </button>
-      <button
+      </button></IconTooltip>
+      <IconTooltip label={controls.follow ? "Following the end of the log" : "Follow the end of the log"}><button
         className={`out-btn ${controls.follow ? "on" : ""}`}
-        title={controls.follow ? "Following the end of the log" : "Follow the end of the log"}
         aria-label="Follow the end of the log"
         aria-pressed={controls.follow}
         onClick={() => controls.setFollow(!controls.follow)}
       >
         <ArrowDownToLine size={14} />
-      </button>
+      </button></IconTooltip>
     </>
   );
 }
@@ -195,15 +194,15 @@ export function LogView({ text, controls, visible, empty, globalFind = false }: 
                 : "No results"
               : ""}
           </span>
-          <button className="out-btn" title="Previous (Shift+Enter)" aria-label="Previous match" onClick={() => go(-1)}>
+          <IconTooltip label="Previous (Shift+Enter)"><button className="out-btn" aria-label="Previous match" onClick={() => go(-1)}>
             <ChevronUp size={14} />
-          </button>
-          <button className="out-btn" title="Next (Enter)" aria-label="Next match" onClick={() => go(1)}>
+          </button></IconTooltip>
+          <IconTooltip label="Next (Enter)"><button className="out-btn" aria-label="Next match" onClick={() => go(1)}>
             <ChevronDown size={14} />
-          </button>
-          <button className="out-btn" title="Close (Esc)" aria-label="Close find" onClick={() => setFinding(false)}>
+          </button></IconTooltip>
+          <IconTooltip label="Close (Esc)"><button className="out-btn" aria-label="Close find" onClick={() => setFinding(false)}>
             <X size={14} />
-          </button>
+          </button></IconTooltip>
         </div>
       )}
       <div

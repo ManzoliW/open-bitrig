@@ -37,6 +37,21 @@ pub struct AuthResult {
     pub protocol_version: u32,
 }
 
+/// Executable presence in the daemon's environment, independent of sign-in.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ProviderDetectResult {
+    pub codex: bool,
+    pub claude: bool,
+}
+
+pub struct ProviderDetect;
+impl Method for ProviderDetect {
+    const NAME: &'static str = "provider.detect";
+    type Params = ();
+    type Result = ProviderDetectResult;
+}
+
 /// `node.info`: who this `rigd` is and what it runs on.
 pub struct NodeInfoMethod;
 
@@ -69,6 +84,12 @@ pub struct CodexLoginResult {
 pub struct CodexModel {
     pub id: String,
     pub display_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub supported_reasoning_efforts: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub default_reasoning_effort: Option<String>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export)]
@@ -92,6 +113,49 @@ pub struct CodexThreadResult {
 pub struct CodexTurnParams {
     pub thread_id: String,
     pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub plan: Option<bool>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct CodexCapabilitiesResult {
+    pub plan: bool,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct CodexInputOption {
+    pub label: String,
+    pub description: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct CodexInputQuestion {
+    pub id: String,
+    pub header: String,
+    pub question: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub options: Option<Vec<CodexInputOption>>,
+    pub is_other: bool,
+    pub is_secret: bool,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct CodexUserInput {
+    pub request_id: String,
+    pub questions: Vec<CodexInputQuestion>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct CodexUserInputResponse {
+    pub request_id: String,
+    pub thread_id: String,
+    pub turn_id: String,
+    pub answers: std::collections::HashMap<String, Vec<String>>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export)]
@@ -130,6 +194,9 @@ pub struct CodexEventParams {
     #[ts(optional)]
     pub item_id: Option<String>,
     pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub user_input: Option<CodexUserInput>,
 }
 
 codex_method!(CodexStart, "codex.start", (), ());
@@ -137,6 +204,18 @@ codex_method!(CodexStop, "codex.stop", (), ());
 codex_method!(CodexAccount, "codex.account", (), CodexAccountResult);
 codex_method!(CodexLoginStart, "codex.login.start", (), CodexLoginResult);
 codex_method!(CodexModels, "codex.models", (), CodexModelsResult);
+codex_method!(
+    CodexCapabilities,
+    "codex.capabilities",
+    (),
+    CodexCapabilitiesResult
+);
+codex_method!(
+    CodexUserInputRespond,
+    "codex.user_input.respond",
+    CodexUserInputResponse,
+    ()
+);
 codex_method!(
     CodexThreadStart,
     "codex.thread.start",
@@ -464,6 +543,66 @@ pub struct AgentDiffResult {
 
 /// The most patch text `agent.diff` returns, in bytes.
 pub const AGENT_DIFF_MAX_PATCH: usize = 2 * 1024 * 1024;
+
+/// Read-only access to a worktree owned by an active chat or agent.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct WorktreeFilesParams {
+    pub repo: String,
+    pub worktree: String,
+    #[serde(default)]
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub agent_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct WorktreeFileEntry {
+    pub name: String,
+    pub path: String,
+    pub is_dir: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct WorktreeListResult {
+    pub entries: Vec<WorktreeFileEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct WorktreeReadResult {
+    pub path: String,
+    pub content: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct WorktreeDiffParams {
+    pub repo: String,
+    pub worktree: String,
+}
+
+codex_method!(
+    WorktreeList,
+    "worktree.list",
+    WorktreeFilesParams,
+    WorktreeListResult
+);
+codex_method!(
+    WorktreeRead,
+    "worktree.read",
+    WorktreeFilesParams,
+    WorktreeReadResult
+);
+codex_method!(
+    WorktreeDiff,
+    "worktree.diff",
+    WorktreeDiffParams,
+    AgentDiffResult
+);
 
 /// `agent.ship_info`: what the ship actions (commit, merge, PR) would work
 /// with, so the UI can label and enable them.

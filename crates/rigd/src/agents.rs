@@ -42,14 +42,11 @@ fn now_ms() -> Option<u64> {
 /// native installer uses ~/.local/bin; prefer that exact binary when asked
 /// for Claude Code, without altering PATH or resolving arbitrary commands.
 fn agent_program(cmd: &str) -> String {
-    if cmd == "claude"
-        && let Some(path) = std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .map(|home| home.join(".local").join("bin").join("claude"))
-        && path.is_file()
-        && let Some(path) = path.to_str()
-    {
-        return path.to_owned();
+    if cmd == "claude" {
+        let path = crate::providers::preferred_program("claude");
+        if let Some(path) = path.to_str() {
+            return path.to_owned();
+        }
     }
     cmd.to_owned()
 }

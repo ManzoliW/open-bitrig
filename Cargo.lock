@@ -1715,6 +1715,7 @@ dependencies = [
  "rig-mcp",
  "rig-proto",
  "rmcp",
+ "rustix",
  "rustls",
  "serde",
  "serde_json",

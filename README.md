@@ -330,6 +330,13 @@ Agents get `rigd`'s environment minus the markers of whatever tool `rigd` was
 started in (Claude Code, Orca, VS Code, the terminal itself), so start `rigd`
 wherever is convenient.
 
+The desktop app checks for the Codex and Claude executables in `rigd`'s
+environment; finding one does not mean it is signed in or that every model is
+available. On macOS it also checks `~/.local/bin` and the standard Homebrew
+directories. Installations outside these locations must be on the daemon's
+`PATH`. On Windows, detection currently checks for `.exe` binaries; npm `.cmd`
+shims are not yet supported by the automatic launcher.
+
 ## Tokens
 
 The first start of `rigd` creates `~/.rig/local-token`, the token local

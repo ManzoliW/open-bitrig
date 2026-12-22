@@ -21,6 +21,14 @@ export const DEFAULT_SELECTION: Selection = {
   configuration: "Debug",
 };
 
+/** A build folder must remain a relative path inside its project. */
+export function isProjectRelativeFolder(folder: string): boolean {
+  const path = folder.trim();
+  if (!path) return true;
+  if (/^[\\/]/.test(path) || /^[a-zA-Z]:/.test(path) || path.includes("\0")) return false;
+  return path.split(/[\\/]/).every(part => part !== "." && part !== "..");
+}
+
 const PROJECT_KEY = "rig.toolbar.project";
 const SELECTION_KEY = "rig.toolbar.selection:";
 
@@ -54,9 +62,11 @@ export function loadSelection(project: string, store: Store | null = storage()):
 
 export function saveSelection(project: string, sel: Selection, store: Store | null = storage()) {
   try {
-    store?.setItem(SELECTION_KEY + project, JSON.stringify(sel));
+    if (!store) return false;
+    store.setItem(SELECTION_KEY + project, JSON.stringify(sel));
+    return true;
   } catch {
-    // Not remembered; harmless.
+    return false;
   }
 }
 

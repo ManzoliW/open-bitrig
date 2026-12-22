@@ -1,3 +1,4 @@
+import { chooseProject } from "./project-picker";
 // The preview pane against a real rigd, with runs faked at the socket: the
 // page's WebSocket goes through Playwright, which answers `job.list`,
 // `sim.stream.*`, `sim.screenshot` and `sim.act` itself, sends screen frames, and
@@ -106,7 +107,7 @@ function frame(sequence: number, payload: Buffer): Buffer {
 type Fake = { socket: WebSocketRoute; started: string[]; stopped: number[]; acts: any[] };
 
 /** Opens the UI with `jobs` as rigd's job list. */
-async function open(page: Page, jobs: JobInfo[], png?: Buffer): Promise<Fake> {
+async function open(page: Page, jobs: JobInfo[], png?: Buffer, fixtureProject = false): Promise<Fake> {
   const fake = { started: [] as string[], stopped: [] as number[], acts: [] as any[] } as Fake;
   let done!: () => void;
   const ready = new Promise<void>((resolve) => (done = resolve));
@@ -124,6 +125,9 @@ async function open(page: Page, jobs: JobInfo[], png?: Buffer): Promise<Fake> {
       const call = typeof message === "string" ? JSON.parse(message) : null;
       const sim = (udid: string) => jobs.find((j) => j.simulator?.udid === udid)?.simulator;
       switch (call?.method) {
+        case "project.list":
+          if (fixtureProject) return reply(call.id, [{ name: "Fixture", path: "/fixture/project", selected_checkout: "/fixture/project" }]);
+          return server.send(message);
         case "job.list":
           fake.socket = socket;
           return reply(call.id, jobs);
@@ -155,7 +159,7 @@ async function open(page: Page, jobs: JobInfo[], png?: Buffer): Promise<Fake> {
   return fake;
 }
 
-const preview = (page: Page) => page.getByRole("region", { name: "Preview" });
+const preview = (page: Page) => page.getByRole("region", { name: "Project panel", exact: true });
 
 async function shoot(page: Page, name: string) {
   if (!SHOTS) return;
@@ -171,7 +175,8 @@ test.use({ viewport: { width: 1200, height: 780 } });
 test("no run: the empty state points at Run", async ({ page }) => {
   await open(page, []);
   await expect(preview(page).getByText("No app running")).toBeVisible();
-  await expect(preview(page).getByText(/Ctrl\s*\+\s*R/)).toBeVisible();
+  const mac = await page.evaluate(() => /mac|iphone|ipad/i.test(navigator.platform));
+  await expect(preview(page).getByText(mac ? "⌘R" : "Ctrl+R", { exact: false })).toBeVisible();
   await shoot(page, "empty");
 });
 
@@ -180,7 +185,7 @@ test("a building run shows a skeleton device, then its live screen, until it sto
   const fake = await open(page, [job]);
   const pane = preview(page);
   await expect(pane.getByText("Building…")).toBeVisible();
-  await expect(pane.getByText("Connecting")).toBeVisible();
+  await expect(page.getByRole("region", { name: "Project panel", exact: true }).getByText("Connecting")).toBeVisible();
   await expect.poll(() => fake.started).toEqual(["IOS-1"]);
   await shoot(page, "building");
 
@@ -191,17 +196,45 @@ test("a building run shows a skeleton device, then its live screen, until it sto
   }
   const screen = pane.getByRole("img", { name: /iPhone 17 Pro/ });
   await expect(screen).toHaveAttribute("src", /^blob:/);
-  await expect(pane.getByText(/^Live · [\d.]+ fps$/)).toBeVisible();
+  await expect(page.getByRole("region", { name: "Project panel", exact: true }).getByText(/^Live · [\d.]+ fps$/)).toBeVisible();
   await expect(pane.locator(".pv-device.pv-ios.pv-framed")).toBeVisible();
+  const controls = page.getByRole("region", { name: "Project panel", exact: true });
+  const frameToggle = controls.getByRole("button", { name: "Hide device frame" });
+  await page.mouse.move(10, 400);
+  const idleBackground = await frameToggle.evaluate(el => getComputedStyle(el).backgroundColor);
+  expect(idleBackground).toBe("rgba(0, 0, 0, 0)");
+  await frameToggle.hover();
+  expect(await frameToggle.evaluate(el => getComputedStyle(el).backgroundColor)).not.toBe(idleBackground);
+  await page.mouse.move(10, 400);
+  await page.keyboard.press("Tab");
+  await frameToggle.focus();
+  await expect(frameToggle).toBeFocused();
+  await expect(frameToggle).toHaveCSS("outline-style", "solid");
   // The device keeps the frame's proportions.
   const box = (await pane.locator(".pv-screen").boundingBox())!;
   expect(box.height / box.width).toBeCloseTo(2622 / 1206, 1);
   await shoot(page, "ios-live");
 
-  await pane.getByRole("button", { name: "Hide device frame" }).click();
+  await page.getByRole("region", { name: "Project panel", exact: true }).getByRole("button", { name: "Hide device frame" }).click();
   await expect(pane.locator(".pv-device.pv-bare")).toBeVisible();
   await shoot(page, "ios-bare");
-  await pane.getByRole("button", { name: "Show device frame" }).click();
+  await page.getByRole("region", { name: "Project panel", exact: true }).getByRole("button", { name: "Show device frame" }).click();
+
+  // Closing and reopening the side panel keeps the stream and current frame.
+  const originalFrame = await screen.getAttribute("src");
+  // Changing views keeps the live simulator mounted and streaming.
+  await page.getByRole("tab", { name: "Files", exact: true }).click();
+  await page.getByRole("tab", { name: "Changes", exact: true }).click();
+  await page.getByRole("tab", { name: "Preview", exact: true }).click();
+  await expect(screen).toHaveAttribute("src", originalFrame!);
+  expect(fake.started).toEqual(["IOS-1"]);
+  expect(fake.stopped).toEqual([]);
+  await page.getByRole("button", { name: "Hide preview" }).click();
+  await page.getByRole("button", { name: "Show preview" }).click();
+  await expect(page.getByRole("tab", { name: "Preview", exact: true })).toHaveAttribute("aria-selected", "true");
+  await expect(screen).toHaveAttribute("src", originalFrame!);
+  expect(fake.started).toEqual(["IOS-1"]);
+  expect(fake.stopped).toEqual([]);
 
   // The run ends: the stream stops and the last frame stays.
   await fake.socket.send(
@@ -211,10 +244,47 @@ test("a building run shows a skeleton device, then its live screen, until it sto
       params: { job_id: "1", status: "cancelled", duration_ms: 1000, errors: 0, warnings: 0 },
     }),
   );
-  await expect(pane.getByText("Stopped")).toBeVisible();
+  await expect(page.getByRole("region", { name: "Project panel", exact: true }).getByText("Stopped")).toBeVisible();
   await expect.poll(() => fake.stopped).toEqual([STREAM]);
   await expect(screen).toHaveAttribute("src", /^blob:/);
   await shoot(page, "ios-stopped");
+});
+
+test("preview tools remain reachable at minimum panel width", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await open(page, [run("1", "running")], undefined, true);
+  // The preview, used last, stays beside the chat; the sidebar makes room.
+  await page.setViewportSize({ width: 900, height: 780 });
+  await chooseProject(page, "/fixture/project");
+  await page.getByRole("button", { name: "Continue" }).click();
+  const divider = page.getByRole("separator", { name: "Resize the preview" });
+  await divider.focus();
+  for (let i = 0; i < 12; i++) await page.keyboard.press("ArrowRight");
+  await expect(divider).toHaveAttribute("aria-valuenow", "220");
+  const panelBox = (await page.locator(".preview-header-slot").boundingBox())!;
+  for (const name of ["Preview", "Files", "Changes"]) {
+    const tab = page.getByRole("tab", { name, exact: true });
+    await expect(tab).toBeVisible();
+    const rect = (await tab.boundingBox())!;
+    expect(rect.x, name).toBeGreaterThanOrEqual(panelBox.x);
+    expect(rect.x + rect.width, name).toBeLessThanOrEqual(panelBox.x + panelBox.width);
+  }
+  const controls = page.getByRole("region", { name: "Project panel", exact: true });
+  await expect(page.getByRole("button", { name: "Open palette" })).toBeVisible();
+  const slot = (await controls.boundingBox())!;
+  const tools = controls.locator(".pv-tool");
+  await expect(tools).toHaveCount(4);
+  for (const button of await tools.all()) {
+    const box = (await button.boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(slot.x);
+    expect(box.x + box.width).toBeLessThanOrEqual(slot.x + slot.width);
+    const target = await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.closest("button")?.getAttribute("aria-label"), {
+      x: box.x + box.width / 2, y: box.y + box.height / 2,
+    });
+    expect(target).toBe(await button.getAttribute("aria-label"));
+  }
+  await controls.getByRole("button", { name: "Hide device frame" }).click();
+  await expect(controls.getByRole("button", { name: "Show device frame" })).toBeVisible();
 });
 
 test("several runs: a picker chooses the screen, and the stream follows", async ({ page }) => {

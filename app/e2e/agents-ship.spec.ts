@@ -49,7 +49,10 @@ const screen = (page: Page) => page.locator(".agent-terminal:visible .xterm-rows
 
 /** Starts a shell agent, has it write `file`, and shows its Changes. */
 async function agentWrites(page: Page, file: string) {
-  await page.getByRole("button", { name: "+ Agent" }).click();
+  await page.locator(".sb-row", { has: page.locator(".project-name", { hasText: "demo" }) }).hover();
+  await page.getByRole("button", { name: "Settings for demo" }).click();
+  await page.getByRole("dialog", { name: "Project settings" }).getByText("Advanced", { exact: true }).click();
+  await page.getByRole("button", { name: "Open agent options" }).click();
   const dialog = page.getByRole("dialog", { name: "New agent" });
   await expect(dialog).toBeVisible();
   await dialog.getByLabel("Command").fill(shell.cmd);

@@ -1,15 +1,24 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { ArrowUp, ChevronDown, Laptop, Monitor, Plus, Smartphone, SquarePlus, Tablet, Watch, Glasses } from "lucide-react";
+import { ArrowUp, Laptop, Monitor, Smartphone, Tablet, Watch, Glasses } from "lucide-react";
+import { Button } from "../../components/ui/button";
+import { IconTooltip } from "../../components/ui/icon-tooltip";
+import { InputGroup } from "../../components/ui/input-group";
+import { PromptInputTextarea } from "../../components/ai-elements/prompt-input";
 import { RigClient } from "../../lib/rpc";
 import { findConnection } from "../../lib/connection";
+import { playFeedback } from "@/lib/feedback";
 import type { Project } from "../../proto/Project";
+import { ModelControls, type AvailableModel } from "../agents/ModelControls";
+import { ProviderSetup } from "../providers/ProviderSetup";
+import { ProjectPicker } from "./ProjectPicker";
 import "./home.css";
 
 type HomeProps = {
   projects: Project[];
-  onStart: (projectPath: string, draft: string, model: string) => void;
-  onCreate: (draft: string, model: string) => void;
+  onStart: (projectPath: string, draft: string, model: string, effort: string, plan: boolean) => void;
+  onCreate: (draft: string, model: string, effort: string, plan: boolean) => void;
   busy?: boolean;
+  projectSelection?: { path: string; request: number };
 };
 
 const platforms = [
@@ -22,12 +31,17 @@ const platforms = [
 ];
 
 /** A draft is carried into a new conversation; it is never sent from here. */
-export function Home({ projects, onStart, onCreate, busy = false }: HomeProps) {
+export function Home({ projects, onStart, onCreate, busy = false, projectSelection }: HomeProps) {
   const [draft, setDraft] = useState("");
-  const [selected, setSelected] = useState(() => projects[0]?.path ?? "");
+  // An empty selection means a new project; existing projects are explicit.
+  const [selected, setSelected] = useState("");
+  useEffect(() => { if (projectSelection) setSelected(projectSelection.path); }, [projectSelection]);
   const [platform, setPlatform] = useState("");
-  const [models, setModels] = useState<{ id: string; display_name: string }[]>([]);
+  const [models, setModels] = useState<AvailableModel[]>([]);
   const [model, setModel] = useState("");
+  const [effort, setEffort] = useState("");
+  const [plan, setPlan] = useState(false);
+  const [planAvailable, setPlanAvailable] = useState(false);
   const [modelStatus, setModelStatus] = useState<"idle" | "loading" | "ready" | "login" | "error">("idle");
   const modelSocket = useRef<RigClient | null>(null);
   const modelLoading = useRef(false);
@@ -50,6 +64,9 @@ export function Home({ projects, onStart, onCreate, busy = false }: HomeProps) {
       if (!account.authenticated) { if (mounted.current && modelRequest.current === request) setModelStatus("login"); return; }
       const result = await client.call("codex.models", null);
       if (!mounted.current || modelRequest.current !== request) return;
+      const capabilities = await client.call("codex.capabilities", null).catch(() => null);
+      if (!mounted.current || modelRequest.current !== request) return;
+      setPlanAvailable(capabilities?.plan === true);
       setModels(result.models);
       setModel(current => current.startsWith("claude:") || result.models.some(item => item.id === current) ? current : result.models.some(item => item.id === result.default_model) ? result.default_model! : result.models[0]?.id ?? "");
       setModelStatus("ready");
@@ -58,15 +75,10 @@ export function Home({ projects, onStart, onCreate, busy = false }: HomeProps) {
   };
   useEffect(() => { mounted.current = true; void loadModels(); return () => { mounted.current = false; modelRequest.current++; modelLoading.current = false; modelSocket.current?.close(); modelSocket.current = null; }; }, []);
   const messageId = useId();
-  const projectId = useId();
+  const projectErrorId = useId();
 
-  useEffect(() => {
-    if (!projects.some((project) => project.path === selected)) {
-      setSelected(projects[0]?.path ?? "");
-    }
-  }, [projects, selected]);
-
-  const canStart = !busy && projects.some((project) => project.path === selected);
+  const missingProject = !!selected && !projects.some((project) => project.path === selected);
+  const canStart = !busy && !missingProject;
   // Platform is context for the agent, not a claim that a template or simulator exists.
   const draftWithPlatform = platform ? `Target platform: ${platform}.\n\n${draft}` : draft;
 
@@ -80,48 +92,43 @@ export function Home({ projects, onStart, onCreate, busy = false }: HomeProps) {
         <h1 id="home-title">What app do you want to build?</h1>
         <div className="home-platforms" role="group" aria-label="Optional target platform for the conversation">
           {platforms.map(({ name, icon: Icon }) => (
-            <button key={name} type="button" className="home-platform" aria-label={name} title={`Add ${name} as context to your draft`} aria-pressed={platform === name} onClick={() => setPlatform(platform === name ? "" : name)}>
+            <IconTooltip key={name} label={`Add ${name} as context to your draft`}><Button type="button" variant="ghost" size="icon" className="home-platform" aria-label={name} aria-pressed={platform === name} onClick={() => setPlatform(platform === name ? "" : name)}>
               <Icon size={22} strokeWidth={1.8} aria-hidden="true" />
-            </button>
+            </Button></IconTooltip>
           ))}
         </div>
       </div>
 
-      <form className="home-composer" onSubmit={(event) => {
+      <form className="home-form" onSubmit={(event) => {
         event.preventDefault();
-        if (canStart) onStart(selected, draftWithPlatform, model);
+        if (!canStart) return;
+        if (selected) onStart(selected, draftWithPlatform, model, effort, planAvailable && plan);
+        else onCreate(draftWithPlatform, model, effort, planAvailable && plan);
       }}>
-        <div className="home-project-row">
-          <div className="home-project-picker">
-            <SquarePlus size={16} aria-hidden="true" />
-            <label className="home-sr-only" htmlFor={projectId}>Choose a project</label>
-            <select id={projectId} value={selected} onChange={(event) => setSelected(event.target.value)} disabled={busy || projects.length === 0}>
-              {projects.length === 0 && <option value="">Choose a project</option>}
-              {projects.map((project) => <option key={project.path} value={project.path}>{project.name}</option>)}
-            </select>
-            <ChevronDown size={14} aria-hidden="true" />
-          </div>
-          <button className="home-new-project" type="button" onClick={() => onCreate(draftWithPlatform, model)} disabled={busy} title="Create a project">
-            <Plus size={16} aria-hidden="true" /><span>New project</span>
-          </button>
-        </div>
-        <label className="home-sr-only" htmlFor={messageId}>Describe what you want to build</label>
-        <textarea id={messageId} value={draft} onChange={(event) => setDraft(event.target.value)} placeholder="Describe what you want to build…" rows={2} disabled={busy} />
+        <InputGroup className="home-composer">
+          <label className="home-sr-only" htmlFor={messageId}>Describe what you want to build</label>
+          <PromptInputTextarea id={messageId} value={draft} onChange={(event) => setDraft(event.target.value)} placeholder="Describe what you want to build…" rows={1} disabled={busy} />
+          <IconTooltip label={selected ? "Continue to conversation" : "Create a project"} disabled={!canStart}><Button variant="default" size="icon" className="home-submit" type="submit" aria-label="Continue" disabled={!canStart} onClick={event => { if (event.isTrusted && canStart) playFeedback("confirm"); }}>
+            <ArrowUp aria-hidden="true" />
+          </Button></IconTooltip>
+        </InputGroup>
         <div className="home-actions">
           <div className="home-models">
-            <label className="home-model"><span className="home-sr-only">Model</span><select value={model} onChange={event => setModel(event.target.value)}>
-              {!model && <option value="">Choose a model</option>}
-              {models.length > 0 && <optgroup label="Codex">{models.map(item => <option key={item.id} value={item.id}>{item.display_name}</option>)}</optgroup>}
-              <optgroup label="Claude Code · opens terminal"><option value="claude:default">Claude · Default</option><option value="claude:sonnet">Claude · Sonnet</option><option value="claude:opus">Claude · Opus</option><option value="claude:haiku">Claude · Haiku</option></optgroup>
-            </select><ChevronDown size={13} aria-hidden="true" /></label>
-            {modelStatus !== "ready" && <button type="button" className="home-load-models" disabled={modelStatus === "loading"} onClick={() => void loadModels()}>{modelStatus === "loading" ? "Loading Codex…" : modelStatus === "idle" ? "Connect Codex" : "Retry Codex"}</button>}
-            {modelStatus === "login" && <span role="status">Sign in to Codex, then retry.</span>}
-            {modelStatus === "error" && <span role="status">Codex unavailable.</span>}
-            {modelStatus === "ready" && models.length === 0 && <span role="status">No Codex models available.</span>}
+            <ModelControls models={models} model={model} effort={effort} plan={plan} planAvailable={planAvailable} onPlanChange={setPlan} onModelChange={value => { setModel(value); setEffort(""); }} onEffortChange={setEffort} />
+            <ProviderSetup onRefresh={() => void loadModels()} />
+            {!model.startsWith("claude:") && modelStatus !== "ready" && <button type="button" className="home-load-models" disabled={modelStatus === "loading"} onClick={() => void loadModels()}>{modelStatus === "loading" ? "Checking Codex…" : modelStatus === "idle" ? "Connect Codex" : "Retry Codex"}</button>}
+            {model.startsWith("claude:") ? <span className="home-model-note">Claude Code opens in a terminal. Copy your message there to continue.</span> : <>
+              {modelStatus === "login" && <span className="home-model-note" role="status">Sign in to Codex, then retry.</span>}
+              {modelStatus === "error" && <span className="home-model-note" role="status">Could not connect to Codex. Check setup and try again.</span>}
+              {modelStatus === "ready" && models.length === 0 && <span className="home-model-note" role="status">No Codex models available for this account.</span>}
+            </>}
           </div>
-          <button className="home-submit" type="submit" aria-label="Continue" title="Continue to conversation" disabled={!canStart}>
-            <ArrowUp size={20} aria-hidden="true" />
-          </button>
+          <div className="home-project-row">
+            <div className="home-project-picker">
+              <ProjectPicker projects={projects} value={selected} onChange={setSelected} disabled={busy} invalid={missingProject} errorId={missingProject ? projectErrorId : undefined} />
+              {missingProject && <span id={projectErrorId} className="home-project-error" role="status">Choose another project.</span>}
+            </div>
+          </div>
         </div>
       </form>
     </section>

@@ -40,7 +40,9 @@ export async function connected(page: import("@playwright/test").Page) {
  */
 export async function workspace(page: import("@playwright/test").Page, project: string) {
   if ((await page.locator(".tab.active").count()) === 0) {
+    await page.locator(".sb-row", { has: page.locator(".project-name", { hasText: project }) }).hover();
     await page.getByRole("button", { name: `New chat for ${project}`, exact: true }).click();
+    await page.getByRole("button", { name: "Continue" }).click();
     await base.expect(page.locator(".tab.active")).toBeVisible();
   }
   const settings = page.locator("details.tb-configuration");

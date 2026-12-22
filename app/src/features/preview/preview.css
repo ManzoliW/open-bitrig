@@ -5,6 +5,9 @@
 
 .preview {
   position: relative;
+  overflow: hidden;
+  gap: 0;
+  background: var(--sidebar-bg);
   --pv-bezel: #0b0c0f;
   --pv-glass: #000;
   --pv-shine: rgba(255, 255, 255, 0.14);
@@ -13,15 +16,33 @@
   --pv-screen-off: color-mix(in srgb, var(--panel-2) 70%, var(--bg));
 }
 
+/* The right panel is ready for more views; the simulator remains mounted. */
+.preview .right-panel-content {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+}
+/* Radix keeps a visited inactive panel hidden; do not let display:flex override it. */
+.preview .right-panel-content[hidden] { display: none; }
+.preview .changes { position: relative; inset: auto; flex: 1; min-height: 0; }
+.preview .changes-body { flex-direction: column; }
+.preview .change-files { width: 100%; max-height: 35%; border-right: 0; border-bottom: 1px solid var(--line); }
+.preview .file-diff { min-height: 0; }
+.preview .counts { font-family: var(--font-mono); font-size: 11px; white-space: nowrap; }
+.preview .plus { color: var(--green); }
+.preview .minus { color: var(--red); }
+
 /* Header: device name, live status, tools. */
 .pv-header {
   flex: none;
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  min-height: 44px;
-  padding: var(--space-1) var(--space-2) var(--space-1) var(--space-3);
-  border-bottom: 1px solid var(--line);
+  min-height: 48px;
+  padding: var(--space-2) var(--space-3);
+  min-width: 0;
 }
 .pv-title {
   flex: 1;
@@ -32,6 +53,7 @@
 }
 .pv-device-name {
   font-weight: 600;
+  font-size: 12px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -94,18 +116,23 @@
 .pv-tools {
   flex: none;
   display: flex;
+  align-items: center;
   gap: 2px;
+  padding: 3px;
+  border: 1px solid transparent;
+  border-radius: 12px;
+  background: transparent;
 }
 .pv-tool {
   display: grid;
   place-items: center;
-  width: 28px;
-  height: 28px;
+  width: 30px;
+  height: 30px;
   padding: 0;
   color: var(--muted);
   background: none;
   border: 1px solid transparent;
-  border-radius: var(--radius);
+  border-radius: 8px;
 }
 .pv-tool:hover:not(:disabled) {
   color: var(--text);
@@ -117,8 +144,10 @@
   outline-offset: -1px;
 }
 .pv-tool[aria-pressed="true"] {
-  color: var(--accent);
+  color: var(--text);
+  background: transparent;
 }
+.pv-tool[aria-pressed="true"]:hover:not(:disabled) { background: var(--hover); }
 .pv-tool:disabled {
   opacity: 0.4;
 }
@@ -126,12 +155,14 @@
 /* Which run to show, when there are several. */
 .pv-picker {
   flex: none;
-  padding: var(--space-2) var(--space-3) 0;
+  padding: 12px 16px 0;
 }
 .pv-picker select {
   width: 100%;
   font-size: 12px;
-  padding: 3px 6px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  background: var(--panel);
 }
 
 /* The stage: the device centred, scrolling at actual size. */
@@ -141,11 +172,7 @@
   display: flex;
   padding: 16px;
   overflow: hidden;
-  background: radial-gradient(
-    ellipse at 50% 40%,
-    color-mix(in srgb, var(--panel-2) 80%, transparent),
-    transparent 70%
-  );
+  background: var(--bg);
 }
 .pv-stage.pv-zoom-actual {
   overflow: auto;
@@ -365,36 +392,10 @@
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: var(--space-2);
-  padding: var(--space-4);
+  gap: 8px;
+  padding: 24px;
   text-align: center;
 }
-.pv-empty-icon {
-  color: var(--muted);
-  opacity: 0.7;
-  margin-bottom: var(--space-1);
-}
-.pv-empty-title {
-  font-weight: 600;
-  font-size: 14px;
-}
-.pv-empty-hint {
-  max-width: 240px;
-  color: var(--muted);
-  font-size: 12px;
-  line-height: 1.5;
-}
-.pv-empty-hint kbd {
-  font-family: var(--font-mono);
-  font-size: 11px;
-  padding: 0 4px;
-  border: 1px solid var(--line);
-  border-bottom-width: 2px;
-  border-radius: var(--radius-sm);
-  background: var(--panel-2);
-  color: var(--text);
-}
-
 @media (prefers-reduced-motion: reduce) {
   .pv-dot,
   .pv-spin,

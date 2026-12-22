@@ -83,16 +83,19 @@ test("the toolbar picks, remembers and starts", async ({ page }) => {
   await expect(toolbar(page).getByRole("button", { name: "Stop" })).toBeDisabled();
 
   // Build reaches rigd, which has no Mac paired here.
-  const banner = page.getByRole("alert");
+  const notice = page.locator("[data-sonner-toast]").filter({ hasText: "no node is paired" });
+  const dismissNotice = async () => {
+    await expect(notice.getByRole("alert")).toContainText("no node is paired");
+    await notice.hover();
+    await notice.locator("[data-close-button]").click();
+    await expect(notice.getByRole("alert")).toHaveCount(0);
+  };
   await toolbar(page).getByRole("button", { name: "Build", exact: true }).click();
-  await expect(banner).toContainText("no node is paired");
-  await banner.getByRole("button", { name: "Dismiss" }).click();
-  await expect(banner).toBeHidden();
+  await dismissNotice();
 
-  // So does Ctrl+B.
-  await page.locator("body").press(`${mod}+b`);
-  await expect(banner).toContainText("no node is paired");
-  await banner.getByRole("button", { name: "Dismiss" }).click();
+  // The build shortcut uses Shift+B because B toggles the sidebar.
+  await page.locator("body").press(`${mod}+Shift+b`);
+  await dismissNotice();
 });
 
 test("the command palette", async ({ page }) => {
@@ -171,10 +174,13 @@ const shell =
     ? { cmd: "cmd", args: "/Q /K prompt $G" }
     : { cmd: "sh", args: "" };
 
-test("terminals keep their keys, except the palette's", async ({ page }) => {
+test("terminal keys remain usable alongside workspace shortcuts", async ({ page }) => {
   await open(page);
   const section = page.locator(".project", { has: page.locator(".project-name", { hasText: "demo" }) });
-  await section.getByRole("button", { name: "+ Agent" }).click();
+  await section.locator(".sb-row").hover();
+  await section.getByRole("button", { name: "Settings for demo" }).click();
+  await page.getByRole("dialog", { name: "Project settings" }).getByText("Advanced", { exact: true }).click();
+  await page.getByRole("button", { name: "Open agent options" }).click();
   await page.getByLabel("Command").fill(shell.cmd);
   await page.getByLabel("Arguments").fill(shell.args);
   await page.getByRole("button", { name: "Start agent" }).click();
@@ -183,6 +189,12 @@ test("terminals keep their keys, except the palette's", async ({ page }) => {
 
   await page.keyboard.press(`${mod}+b`);
   await expect(page.getByRole("alert")).toHaveCount(0);
+  if (process.platform === "darwin") {
+    await expect(page.getByRole("button", { name: "Show sidebar" })).toBeVisible();
+    // Ctrl+B remains terminal input even when Cmd+B toggles the sidebar.
+    await page.keyboard.press("Control+b");
+    await expect(page.getByRole("button", { name: "Show sidebar" })).toBeVisible();
+  }
 
   await page.keyboard.press(`${mod}+k`);
   const dialog = page.getByRole("dialog", { name: "Command palette" });

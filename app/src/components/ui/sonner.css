@@ -1,0 +1,11 @@
+.app-toaster [data-sonner-toast][data-styled="true"] {
+  --normal-bg: var(--panel);
+  --normal-border: var(--line);
+  --normal-text: var(--text);
+  background: var(--panel);
+  border-color: var(--line);
+  color: var(--text);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow);
+}
+.app-toaster [data-sonner-toast] [data-close-button] { cursor: pointer; }

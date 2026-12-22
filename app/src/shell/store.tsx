@@ -6,6 +6,8 @@
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
+import { toast } from "sonner";
+
 import type { AgentInfo } from "../proto/AgentInfo";
 import type { AgentSpawnParams } from "../proto/AgentSpawnParams";
 import type { NodeInfo } from "../proto/NodeInfo";
@@ -19,6 +21,25 @@ import { pasteAndSubmit } from "../features/fix/fix"; // fix loop (stream A)
 import { useShipActions, type ShipActions } from "../features/agents/ship"; // ship (stream B)
 import { useAttention } from "../features/agents/useAttention"; // attention (stream C)
 import { addAgent, removeAgent, upsertAgent } from "./lists"; // push (stream D)
+
+const visibleErrors = new Map<string, string | number>();
+
+function notifyError(message: string) {
+  // Polling can report the same failure repeatedly. Keep one notification
+  // until it is dismissed, while allowing different errors to remain visible.
+  if (visibleErrors.has(message)) return;
+  const id = toast.error(<span role="alert">{message}</span>, {
+    duration: Infinity,
+    onDismiss: () => { if (visibleErrors.get(message) === id) visibleErrors.delete(message); },
+  });
+  visibleErrors.set(message, id);
+}
+
+/** Clear notifications when a workspace disconnects, so reconnect can report anew. */
+export function clearErrorNotifications() {
+  for (const id of visibleErrors.values()) toast.dismiss(id);
+  visibleErrors.clear();
+}
 
 /** Tabs show agents by id and builds as `build:<job id>`. */
 export const BUILD_TAB = "build:";
@@ -110,6 +131,8 @@ export function useWorkspace(): Workspace {
 }
 
 export function WorkspaceProvider({ client, children }: { client: RigClient; children: ReactNode }) {
+  const mounted = useRef(true);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const [node, setNode] = useState<NodeInfo | null>(null);
   const [nodeStartedAt, setNodeStartedAt] = useState<number | null>(null);
   const [loaded, setLoaded] = useState(false);
@@ -162,7 +185,12 @@ export function WorkspaceProvider({ client, children }: { client: RigClient; chi
   }, [client, refresh]);
 
   const report = useCallback(
-    (e: unknown) => setError(e instanceof Error ? e.message : String(e)),
+    (e: unknown) => {
+      if (!mounted.current) return;
+      const message = e instanceof Error ? e.message : String(e);
+      setError(message);
+      notifyError(message);
+    },
     [],
   );
 

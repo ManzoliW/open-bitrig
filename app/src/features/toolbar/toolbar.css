@@ -234,24 +234,148 @@
 }
 
 /* A quiet window toolbar, with a generous empty drag area. */
-.toolbar { gap: 10px; border-bottom-color: transparent; }
+.toolbar { gap: 10px; border-bottom-color: var(--line); }
 .macos-window .toolbar { background: var(--bg); }
 .toolbar .panel-toggle, .toolbar .tb-new {
-  width: 36px;
-  height: 36px;
+  width: 32px;
+  height: 32px;
   justify-content: center;
   padding: 0;
   color: var(--text);
-  background: color-mix(in srgb, var(--panel-2) 60%, transparent);
-  border: 1px solid color-mix(in srgb, var(--line) 80%, transparent);
-  border-radius: 50%;
-  box-shadow: inset 0 1px 1px rgba(255,255,255,.55);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--radius-control);
+  box-shadow: none;
 }
-.toolbar .panel-toggle[aria-pressed="true"] { color: var(--text); background: var(--panel-2); }
-.toolbar-title { font-size: 14px; font-weight: 600; color: var(--text); padding-left: 2px; }
-.toolbar .spacer { align-self: stretch; min-width: 40px; }
+.toolbar .panel-toggle[aria-pressed="true"] { color: var(--text); background: transparent; }
+.toolbar-title { font-size: 14px; font-weight: 600; color: var(--text); padding-left: 12px; }
+:root:not(.macos-window) .toolbar-title { padding-left: calc(12px + min(34px, var(--sidebar-width))); }
+.macos-window .toolbar-title { padding-left: calc(12px + min(12px, var(--sidebar-width))); }
+.toolbar .spacer { align-self: stretch; min-width: 0; }
+.toolbar .preview-toggle { flex: none; }
 @media (max-width: 850px) { .toolbar-title { display: block; } }
-.toolbar.sidebar-open .window-controls-space { width: max(76px, calc(var(--sidebar-width) - 62px)); }
+.toolbar .window-controls-space { width: max(76px, calc(var(--sidebar-width) - 62px)); }
 .macos-window .toolbar.sidebar-open {
   background: linear-gradient(to right, var(--sidebar-bg) 0, var(--sidebar-bg) var(--sidebar-width), var(--bg) var(--sidebar-width));
+}
+.toolbar::before {
+  content: "";
+  position: absolute;
+  left: calc(var(--sidebar-width) + var(--sidebar-splitter) + var(--workspace-inset));
+  right: calc(var(--preview-width) + var(--preview-splitter) + var(--workspace-inset));
+  top: var(--workspace-inset);
+  bottom: 0;
+  z-index: -1;
+  background: var(--bg);
+  border: 1px solid transparent;
+  border-bottom: 0;
+  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+  pointer-events: none;
+}
+.toolbar { isolation: isolate; background: var(--sidebar-bg); border-bottom-color: transparent; }
+.macos-window .toolbar, .macos-window .toolbar.sidebar-open { background: var(--sidebar-bg); }
+/* Fade scrolling content as it passes the edge of the floating header. */
+.toolbar::after {
+  content: "";
+  position: absolute;
+  left: calc(var(--sidebar-width) + var(--sidebar-splitter) + var(--workspace-inset) + 1px);
+  right: calc(var(--preview-width) + var(--preview-splitter) + var(--workspace-inset) + 1px);
+  top: 100%;
+  height: 24px;
+  background: linear-gradient(to bottom, var(--bg), color-mix(in srgb, var(--bg) 70%, transparent) 45%, transparent);
+  pointer-events: none;
+}
+/* The tab strip is part of the header: fade content beneath it instead of
+   painting the toolbar fade over its first row. */
+.workspace:has(.tabs) .toolbar::after { display: none; }
+.preview-header-slot {
+  /* Mirror the toggle's side of the header so the tabs sit at the panel's
+     center. Keep enough space for the tabs when the panel is very narrow. */
+  flex: 0 0 max(170px, calc(var(--preview-width) - 108px));
+  align-self: stretch;
+  min-width: 0;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+.preview-header-slot[aria-hidden="true"] { display: none; }
+.preview-header-slot .right-panel-tabs {
+  pointer-events: auto;
+  flex: none;
+  height: 32px;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  background: color-mix(in srgb, var(--panel-2) 65%, transparent);
+}
+.preview-header-slot .right-panel-tabs [data-slot="tabs-trigger"] {
+  flex: none;
+  height: 26px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--radius);
+  font-size: 11px;
+  box-shadow: none;
+}
+.preview-header-slot .right-panel-tabs [data-state="active"] {
+  color: var(--text);
+  background: var(--bg);
+}
+/* The tab strip also meets scrolling content; let its fade replace the rule. */
+.tabs-scroll { border-bottom-color: transparent; }
+:root:not(.macos-window) .toolbar .sidebar-toggle {
+  margin-right: max(0px, calc(var(--sidebar-width) - 75px));
+}
+:root:not(.macos-window) .toolbar:has(.tb-new) .sidebar-toggle {
+  margin-right: max(0px, calc(var(--sidebar-width) - 121px));
+}
+@media (max-width: 850px) {
+  .toolbar .window-controls-space { flex: 0 1 auto; min-width: 76px; }
+  .toolbar .tb-status { display: none; }
+  /* Leave room for the chat actions when both side panels are open. */
+  .workspace-preview-open .preview-header-slot { flex-basis: auto; }
+  /* Keep actions and inspector tabs clickable when a chat is open in a
+     narrow window; the active chat remains named in the sidebar. */
+  .workspace-sidebar-open.workspace-preview-open .toolbar:has(.tb-new) .toolbar-title { display: none; }
+}
+/* The run controls keep their size; a long project name gives way first. */
+.toolbar > .tb-group { flex: none; }
+.workspace[data-chat-room] .tb-palette kbd,
+.workspace[data-chat-room] .tb-status-text,
+.workspace[data-chat-room="narrow"] .toolbar .tb-button span,
+.workspace[data-chat-room="narrow"] .tb-configuration summary span { display: none; }
+/* The slot is narrower than the panel below it. Beside a chat, fill the rest
+   so the chat actions end 8px inside the chat surface instead of crossing its
+   edge. 56px: the bar padding, the toggle and two gaps, less those 8px. */
+.workspace-preview-open:not([data-workspace-mode="compact"]) .preview-header-slot {
+  --slot-width: max(170px, calc(var(--preview-width) - 108px));
+  flex-basis: var(--slot-width);
+  margin-left: max(0px, calc(var(--preview-width) + var(--preview-splitter) + var(--workspace-inset) - var(--slot-width) - 56px));
+}
+.toolbar .tb-palette, .toolbar .tb-icon:not(.panel-toggle), .toolbar .tb-configuration summary {
+  border-radius: 999px;
+}
+.toolbar .tb-palette, .toolbar .tb-icon:not(.panel-toggle) {
+  min-height: 32px;
+  border-color: transparent;
+  background: transparent;
+}
+/* Toolbar actions sit on either the workspace or the side panel. Keep their
+   resting surface invisible and use the same feedback on both backgrounds. */
+.toolbar > .tb-button, .toolbar > .tb-group > .tb-button,
+.toolbar > .tb-configuration > summary {
+  background: transparent;
+  border: 1px solid transparent;
+  box-shadow: none;
+}
+.toolbar > .tb-group > .tb-run { color: var(--text); }
+.toolbar > .tb-button:hover:not(:disabled),
+.toolbar > .tb-group > .tb-button:hover:not(:disabled),
+.toolbar > .tb-configuration > summary:hover,
+.toolbar > .tb-configuration[open] > summary {
+  background: var(--hover);
+  border-color: var(--line);
 }

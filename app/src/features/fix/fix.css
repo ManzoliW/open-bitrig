@@ -41,12 +41,14 @@
 .issue .fix-btn.compact {
   flex: none;
   height: 22px;
-  visibility: hidden;
+  opacity: 0;
+  pointer-events: none;
 }
 .issue:hover .fix-btn.compact,
 .issue .fix-btn.compact:focus-visible,
 .issue .fix-btn.compact[aria-expanded="true"] {
-  visibility: visible;
+  opacity: 1;
+  pointer-events: auto;
 }
 
 .fix-menu {
