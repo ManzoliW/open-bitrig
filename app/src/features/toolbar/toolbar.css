@@ -341,6 +341,12 @@
      narrow window; the active chat remains named in the sidebar. */
   .workspace-sidebar-open.workspace-preview-open .toolbar:has(.tb-new) .toolbar-title { display: none; }
 }
+/* The run controls keep their size; a long project name gives way first. */
+.toolbar > .tb-group { flex: none; }
+.workspace[data-chat-room] .tb-palette kbd,
+.workspace[data-chat-room] .tb-status-text,
+.workspace[data-chat-room="narrow"] .toolbar .tb-button span,
+.workspace[data-chat-room="narrow"] .tb-configuration summary span { display: none; }
 /* The slot is narrower than the panel below it. Beside a chat, fill the rest
    so the chat actions end 8px inside the chat surface instead of crossing its
    edge. 56px: the bar padding, the toggle and two gaps, less those 8px. */

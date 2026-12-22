@@ -181,7 +181,9 @@ test("chat actions stay inside the chat surface beside the preview", async ({ pa
   await page.goto(`${base}/e2e/fixtures/visual.html`);
   await chooseProject(page, "/fixture/open-bitrig");
   await page.getByRole("button", { name: "Continue" }).click();
-  for (const width of [1440, 1200, 900, 800]) {
+  // Fonts differ by system; a wide one checks the tight layouts everywhere.
+  for (const wideFont of [false, true]) for (const width of [1440, 1280, 1200, 1160, 900, 800]) {
+    if (wideFont) await page.addStyleTag({ content: '.toolbar, .toolbar * { font-family: Verdana, "DejaVu Sans", sans-serif !important; }' });
     await page.setViewportSize({ width, height: 800 });
     const show = page.getByRole("button", { name: "Show preview" });
     if (await show.isVisible()) await show.click();
@@ -190,8 +192,8 @@ test("chat actions stay inside the chat surface beside the preview", async ({ pa
     const stop = (await page.getByRole("button", { name: "Stop", exact: true }).boundingBox())!;
     const search = (await page.getByRole("button", { name: "Open palette" }).boundingBox())!;
     const theme = (await page.getByRole("button", { name: /^Switch to the/ }).boundingBox())!;
-    expect(theme.x + theme.width, `theme button at ${width}`).toBeLessThanOrEqual(chat.x + chat.width);
-    expect(search.x + search.width, `search button at ${width}`).toBeLessThanOrEqual(theme.x);
-    expect(stop.x + stop.width, `run controls at ${width}`).toBeLessThanOrEqual(search.x);
+    expect(theme.x + theme.width, `theme button at ${width}, wide font ${wideFont}`).toBeLessThanOrEqual(chat.x + chat.width);
+    expect(search.x + search.width, `search button at ${width}, wide font ${wideFont}`).toBeLessThanOrEqual(theme.x);
+    expect(stop.x + stop.width, `run controls at ${width}, wide font ${wideFont}`).toBeLessThanOrEqual(search.x);
   }
 });
