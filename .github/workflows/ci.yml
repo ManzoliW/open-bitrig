@@ -58,6 +58,12 @@ jobs:
           name: simulator-screen
           path: ${{ runner.temp }}/shots
           if-no-files-found: ignore
+      # A booted simulator slows this small machine for every later step.
+      - name: Shut down the simulator
+        if: runner.os == 'macOS'
+        run: xcrun simctl shutdown all
+        timeout-minutes: 3
+        continue-on-error: true
       - name: Smoke test binaries
         run: |
           cargo run -q -p rig-cli -- --help
