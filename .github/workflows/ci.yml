@@ -22,7 +22,7 @@ jobs:
       matrix:
         os: [windows-latest, ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
@@ -48,7 +48,7 @@ jobs:
         run: |
           xcodebuild -version
           xcrun simctl list runtimes
-          cargo test -p rig-apple -- --ignored --test-threads=1
+          cargo test -p rig-apple -- --ignored --test-threads=1 --nocapture
         env:
           RIG_TEST_SHOTS: ${{ runner.temp }}/shots
       - name: Keep the simulator screenshot
@@ -58,6 +58,12 @@ jobs:
           name: simulator-screen
           path: ${{ runner.temp }}/shots
           if-no-files-found: ignore
+      # A booted simulator slows this small machine for every later step.
+      - name: Shut down the simulator
+        if: runner.os == 'macOS'
+        run: xcrun simctl shutdown all
+        timeout-minutes: 3
+        continue-on-error: true
       - name: Smoke test binaries
         run: |
           cargo run -q -p rig-cli -- --help

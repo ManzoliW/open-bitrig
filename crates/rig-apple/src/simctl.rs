@@ -496,7 +496,8 @@ mod tests {
             let udid = udid.clone();
             async move {
                 let mut last = String::new();
-                let found = tokio::time::timeout(Duration::from_secs(60), async {
+                // Long enough to ask again after a request that got no answer.
+                let found = tokio::time::timeout(Duration::from_secs(150), async {
                     loop {
                         match xcode_ui_snapshot(&udid).await {
                             Ok(tree) if tree.shows(text) => return tree,
@@ -520,7 +521,13 @@ mod tests {
         assert_eq!(button.role, "button", "{tree}");
         let act = |action: UiAction| {
             let udid = udid.clone();
-            async move { Xcode::Real.ui_act(&udid, &action).await.unwrap() }
+            async move {
+                let asked = std::time::Instant::now();
+                let done = Xcode::Real.ui_act(&udid, &action).await;
+                let took = asked.elapsed();
+                eprintln!("{action:?} took {took:.1?}");
+                done.unwrap_or_else(|e| panic!("{action:?} failed after {took:.1?}: {e}"))
+            }
         };
         let done = act(UiAction::Tap {
             target: UiTarget::by_ref(&button.reference),

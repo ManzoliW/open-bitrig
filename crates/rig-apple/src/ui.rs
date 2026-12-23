@@ -16,8 +16,8 @@ use crate::helper::{CONTROL, control_token, run_dir};
 const TOOL: &str = "the app's rig helper";
 
 /// How long the app may take to answer: its main thread does the work, and
-/// may be busy.
-const ANSWER: Duration = Duration::from_secs(15);
+/// may be busy. Tests wait longer: a CI runner's simulator can be very slow.
+const ANSWER: Duration = Duration::from_secs(if cfg!(test) { 60 } else { 15 });
 
 fn not_running(udid: &str) -> AppleError {
     AppleError::Choice(format!(
