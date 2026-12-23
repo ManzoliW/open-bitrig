@@ -424,10 +424,18 @@ mod tests {
         .await;
         assert!(started.is_ok(), "no output from the app:\n{seen}");
 
-        let jpeg = xcode
-            .screenshot(&chosen.udid, ImageType::Jpeg)
-            .await
-            .unwrap();
+        // The first screenshot of a cold simulator can outlast its time limit
+        // on a busy CI runner. Only a timeout is tried again.
+        let mut tries = 1;
+        let jpeg = loop {
+            match xcode.screenshot(&chosen.udid, ImageType::Jpeg).await {
+                Err(AppleError::Timeout { .. }) if tries < 6 => {
+                    println!("screenshot {tries} timed out; trying again");
+                    tries += 1;
+                }
+                shot => break shot.unwrap(),
+            }
+        };
         assert_eq!(&jpeg[..2], [0xFF, 0xD8], "not a JPEG");
         let png = xcode
             .screenshot(&chosen.udid, ImageType::Png)
