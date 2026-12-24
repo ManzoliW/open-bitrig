@@ -1006,11 +1006,17 @@ mod tests {
         }
     }
 
-    const ALL: [Os; 3] = [Os::Mac, Os::Linux, Os::Windows];
+    /// Without Linux on Windows: systemd refuses the backslashes in the paths
+    /// of these tests' files there.
+    const ALL: &[Os] = if cfg!(windows) {
+        &[Os::Mac, Os::Windows]
+    } else {
+        &[Os::Mac, Os::Linux, Os::Windows]
+    };
 
     #[test]
     fn install_starts_it_and_uninstall_leaves_nothing() {
-        for os in ALL {
+        for &os in ALL {
             let s = Setup::new(os);
             assert!(s.status().contains("does not start at login"), "{os:?}");
             let said = s.install().unwrap();
@@ -1038,7 +1044,7 @@ mod tests {
 
     #[test]
     fn installing_twice_does_not_restart_it() {
-        for os in ALL {
+        for &os in ALL {
             let s = Setup::new(os);
             s.install().unwrap();
             let file = std::fs::read(s.manager().file()).unwrap();
@@ -1054,7 +1060,7 @@ mod tests {
 
     #[test]
     fn new_settings_wait_for_a_restart() {
-        for os in ALL {
+        for &os in ALL {
             let mut s = Setup::new(os);
             s.install().unwrap();
             s.home = s.tmp.path().join("another home");
@@ -1069,7 +1075,7 @@ mod tests {
 
     #[test]
     fn a_rigd_started_by_hand_is_left_alone() {
-        for os in ALL {
+        for &os in ALL {
             let s = Setup::new(os);
             s.fake.by_hand.set(true);
             let said = s.install().unwrap();
@@ -1085,7 +1091,7 @@ mod tests {
 
     #[test]
     fn restarting_a_service_that_waits_does_not_claim_the_port() {
-        for os in ALL {
+        for &os in ALL {
             let s = Setup::new(os);
             s.install().unwrap();
             // At login the desktop app's rigd was first.
@@ -1128,7 +1134,7 @@ mod tests {
 
     #[test]
     fn a_rigd_that_moved_is_noticed_and_installing_again_mends_it() {
-        for os in ALL {
+        for &os in ALL {
             let mut s = Setup::new(os);
             s.install().unwrap();
             let moved = s.tmp.path().join("rigd");
@@ -1143,7 +1149,7 @@ mod tests {
 
     #[test]
     fn files_rig_did_not_make_are_left_alone() {
-        for os in ALL {
+        for &os in ALL {
             let s = Setup::new(os);
             let file = s.manager().file();
             std::fs::create_dir_all(&s.fake.dir).unwrap();
@@ -1191,6 +1197,7 @@ mod tests {
         assert!(s.status().contains("does not start at login"));
     }
 
+    #[cfg(not(windows))] // As in `ALL`.
     #[test]
     fn linger_is_mentioned_on_linux_only() {
         assert!(Setup::new(Os::Linux).install().unwrap().contains("linger"));
