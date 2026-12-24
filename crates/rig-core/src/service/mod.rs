@@ -32,6 +32,8 @@ pub enum ServiceError {
     NotUnicode(String),
     #[error("{0} contains a line break or another control character")]
     ControlCharacter(String),
+    #[error("systemd cannot run a program whose path has a quote or a backslash: {0}")]
+    SystemdPath(String),
     #[error("{0} is not set in this terminal, so there is nothing to pass on")]
     NotSet(String),
     #[error("`{0}` is not a variable name")]

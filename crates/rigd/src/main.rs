@@ -88,6 +88,7 @@ async fn run(args: &Args) -> anyhow::Result<()> {
         };
         anyhow::Error::new(e).context(format!("cannot listen on {addr}{hint}"))
     })?;
+    let shutdown = shutdown_signal(service::terminated());
 
     tracing::info!(
         version = env!("CARGO_PKG_VERSION"),
@@ -123,13 +124,13 @@ async fn run(args: &Args) -> anyhow::Result<()> {
     if let Err(e) = state.start().await {
         tracing::error!("cannot open the node listener: {}", e.message);
     }
-    rigd::serve(listener, Arc::clone(&state), shutdown_signal()).await?;
+    rigd::serve(listener, Arc::clone(&state), shutdown).await?;
     state.agents().kill_all();
     tracing::info!("rigd stopped");
     Ok(())
 }
 
-async fn shutdown_signal() {
+async fn shutdown_signal(terminated: impl Future<Output = ()>) {
     let ctrl_c = async {
         if let Err(e) = tokio::signal::ctrl_c().await {
             tracing::error!("cannot listen for Ctrl-C: {e}");
@@ -138,7 +139,7 @@ async fn shutdown_signal() {
     };
     tokio::select! {
         () = ctrl_c => {}
-        () = service::terminated() => {}
+        () = terminated => {}
     }
     tracing::info!("shutting down");
 }

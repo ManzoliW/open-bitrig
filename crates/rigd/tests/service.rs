@@ -96,9 +96,9 @@ fn sigterm_is_a_clean_stop() {
     let dir = tempfile::tempdir().unwrap();
     let port = free_port();
     let mut service = start(dir.path(), &config(port), &["--service"]);
-    until("the service answers", || answers(port));
-    // It listens for the signal just after it starts to listen on the port.
-    std::thread::sleep(Duration::from_millis(500));
+    until("the service listens", || {
+        log(dir.path()).contains("rigd listening")
+    });
     let pid = service.0.id().to_string();
     let kill = Command::new("kill").args(["-TERM", &pid]).status().unwrap();
     assert!(kill.success());

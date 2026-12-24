@@ -115,11 +115,20 @@ impl Ran {
     }
 }
 
+const POWERSHELL: &str = "powershell";
+
 struct Real;
 
 impl System for Real {
     fn run(&self, program: &str, args: &[&str]) -> io::Result<Ran> {
-        let out = Command::new(program).args(args).output()?;
+        let mut command = Command::new(program);
+        command.args(args);
+        if program == POWERSHELL {
+            // In PowerShell 7 it names modules that Windows PowerShell cannot
+            // load, Start-Process among them; without it the default is used.
+            command.env_remove("PSModulePath");
+        }
+        let out = command.output()?;
         Ok(Ran {
             ok: out.status.success(),
             stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
@@ -295,6 +304,7 @@ impl Manager<'_> {
     fn install(&self, def: &Definition, launcher: &Path) -> anyhow::Result<Lines> {
         if self.os == Os::Linux {
             self.require_systemd(def)?;
+            systemd::check_program(def)?;
         }
         let text = self.render(def);
         let before = self.installed()?;
@@ -379,10 +389,10 @@ impl Manager<'_> {
         if !installed {
             return Ok(vec!["rigd was not set to start at login.".to_owned()]);
         }
-        remove(&self.file())?;
         match self.os {
-            Os::Mac => {}
+            Os::Mac => remove(&self.file())?,
             Os::Linux => {
+                remove(&self.file())?;
                 self.must("systemctl", &["--user", "daemon-reload"])?;
             }
             Os::Windows => {
@@ -390,11 +400,18 @@ impl Manager<'_> {
                     windows::LAUNCHER,
                     windows::OLD_LAUNCHER,
                     windows::RIGD_COPY,
+                    windows::NEW_RIGD_COPY,
                     windows::LOCK_FILE,
                     windows::STOP_FILE,
                 ] {
-                    remove(&self.dir.join(name))?;
+                    // Windows keeps a program locked until it has ended, and
+                    // the launcher lets go of its lock file a little before.
+                    let file = self.dir.join(name);
+                    self.wait_until(|| Ok(remove(&file).is_ok()))?;
+                    remove(&file)?;
                 }
+                // Last: with it, uninstalling can be tried again.
+                remove(&self.file())?;
                 // Only when nothing else is in it.
                 let _ = std::fs::remove_dir(&self.dir);
             }
@@ -460,6 +477,12 @@ impl Manager<'_> {
             lines.push("Its file was changed by hand, so rig cannot read it; `rig service install` writes it again.".to_owned());
             return Ok(lines);
         };
+        if running && answers {
+            lines.push(
+                "  (if another rigd had the port first, the service waits for it; see its log)"
+                    .to_owned(),
+            );
+        }
         lines.push(format!("  program   {}", def.rigd));
         lines.push(format!("  rig home  {}", def.home()));
         lines.push(format!(
@@ -565,11 +588,11 @@ impl Manager<'_> {
 
     /// Starts it with its current file, ending the one that runs.
     fn start(&self) -> anyhow::Result<String> {
+        self.stop()?;
+        // What answers now is not the service, which may have been waiting.
+        let taken = self.system.port_answers(self.port);
         match self.os {
             Os::Mac => {
-                if self.loaded()? {
-                    self.boot_out()?;
-                }
                 let file = self.file();
                 let file = file.to_str().context("the LaunchAgent's path")?;
                 self.must("/bin/launchctl", &["bootstrap", &self.domain()?, file])
@@ -580,21 +603,28 @@ impl Manager<'_> {
             }
             Os::Linux => {
                 self.must("systemctl", &["--user", "daemon-reload"])?;
-                self.must("systemctl", &["--user", "restart", systemd::UNIT])?;
+                self.must("systemctl", &["--user", "start", systemd::UNIT])?;
             }
             Os::Windows => {
-                self.stop_launcher()?;
                 // Not a plain child: that would inherit this program's
                 // output pipes and hold them open (decision 008).
                 let launcher = self.dir.join(windows::LAUNCHER);
-                let quoted = launcher.to_string_lossy().replace('\'', "''");
-                let script =
-                    format!("$ErrorActionPreference = 'Stop'; Start-Process -FilePath '{quoted}'");
+                let script = format!(
+                    "$ErrorActionPreference = 'Stop'; Start-Process -FilePath {}",
+                    powershell_quote(&launcher.to_string_lossy())
+                );
                 self.must(
-                    "powershell",
+                    POWERSHELL,
                     &["-NoProfile", "-NonInteractive", "-Command", &script],
                 )?;
             }
+        }
+        if taken {
+            return Ok(format!(
+                "It was started, but another rigd (started by hand or by the desktop app) has \
+                 port {}: it waits, and takes over when that one stops.",
+                self.port
+            ));
         }
         Ok(
             if self.wait_until(|| Ok(self.system.port_answers(self.port)))? {
@@ -606,6 +636,21 @@ impl Manager<'_> {
                 )
             },
         )
+    }
+
+    /// Ends the one that runs, if any; it stays registered.
+    fn stop(&self) -> anyhow::Result<()> {
+        match self.os {
+            Os::Mac if self.loaded()? => self.boot_out(),
+            Os::Mac => Ok(()),
+            Os::Linux => {
+                if self.running()? {
+                    self.must("systemctl", &["--user", "stop", systemd::UNIT])?;
+                }
+                Ok(())
+            }
+            Os::Windows => self.stop_launcher(),
+        }
     }
 
     /// macOS: whether launchd has the service, running or not.
@@ -739,6 +784,20 @@ impl Manager<'_> {
     }
 }
 
+/// A PowerShell string. Typographic quotes end one too, and a user name in
+/// the path can have them.
+fn powershell_quote(text: &str) -> String {
+    let mut quoted = String::from("'");
+    for c in text.chars() {
+        if matches!(c, '\'' | '\u{2018}'..='\u{201b}') {
+            quoted.push(c);
+        }
+        quoted.push(c);
+    }
+    quoted.push('\'');
+    quoted
+}
+
 /// Replaces `file` in one step. Only the user may read it: `--env` can put
 /// anything in.
 fn write_private(file: &Path, text: &str) -> io::Result<()> {
@@ -828,7 +887,7 @@ mod tests {
                     ok("")
                 }
                 ["bootstrap", ..] if self.loaded.get() => failed("Bootstrap failed: 5"),
-                ["bootstrap", ..] | ["--user", "restart", _] => {
+                ["bootstrap", ..] | ["--user", "start", _] => {
                     self.loaded.set(true);
                     self.running.set(true);
                     ok("")
@@ -840,6 +899,10 @@ mod tests {
                 }
                 ["--user", "disable", "--now", _] => {
                     self.enabled.set(false);
+                    self.running.set(false);
+                    ok("")
+                }
+                ["--user", "stop", _] => {
                     self.running.set(false);
                     ok("")
                 }
@@ -983,7 +1046,7 @@ mod tests {
             assert!(said.contains("nothing changed"), "{os:?}: {said}");
             assert_eq!(std::fs::read(s.manager().file()).unwrap(), file);
             let starts = s.calls("launchctl bootstrap")
-                + s.calls("systemctl --user restart")
+                + s.calls("systemctl --user start")
                 + s.calls("powershell");
             assert_eq!(starts, 1, "{os:?}");
         }
@@ -1018,6 +1081,49 @@ mod tests {
             let said = s.manager().uninstall().unwrap().join("\n");
             assert!(said.contains("keeps running"), "{os:?}: {said}");
         }
+    }
+
+    #[test]
+    fn restarting_a_service_that_waits_does_not_claim_the_port() {
+        for os in ALL {
+            let s = Setup::new(os);
+            s.install().unwrap();
+            // At login the desktop app's rigd was first.
+            s.fake.by_hand.set(true);
+            let said = s.manager().restart().unwrap().join("\n");
+            assert!(said.contains("another rigd"), "{os:?}: {said}");
+            assert!(!said.contains("It is running"), "{os:?}: {said}");
+            assert!(s.fake.running.get(), "{os:?}");
+        }
+    }
+
+    #[test]
+    fn a_path_systemd_cannot_run_is_refused_before_anything_is_written() {
+        let mut s = Setup::new(Os::Linux);
+        s.rigd = s.tmp.path().join("O'Neil").join("rigd");
+        assert!(s.install().unwrap_err().to_string().contains("a quote"));
+        assert!(!s.fake.dir.exists());
+    }
+
+    #[test]
+    fn uninstalling_on_windows_can_be_tried_again() {
+        let s = Setup::new(Os::Windows);
+        s.install().unwrap();
+        // Something that cannot be deleted, as a locked program.
+        let stuck = s.fake.dir.join(windows::RIGD_COPY);
+        std::fs::create_dir(&stuck).unwrap();
+        assert!(s.manager().uninstall().is_err());
+        std::fs::remove_dir(&stuck).unwrap();
+        s.manager().uninstall().unwrap();
+        assert!(!s.fake.dir.exists());
+    }
+
+    #[test]
+    fn quotes_in_a_path_stay_inside_the_powershell_string() {
+        assert_eq!(
+            powershell_quote("C:\\O'Neil \u{2019}; calc"),
+            "'C:\\O''Neil \u{2019}\u{2019}; calc'"
+        );
     }
 
     #[test]

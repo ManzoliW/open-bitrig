@@ -34,7 +34,9 @@ tested on every OS; the calls to `launchctl`, `systemctl` and `reg` are in
 - **Linux.** Without a systemd user session (containers, WSL without
   systemd, other init systems), `install` writes nothing, says so and prints
   the command to put in the desktop's own startup settings. It mentions
-  `loginctl enable-linger` and never runs it.
+  `loginctl enable-linger` and never runs it. systemd refuses a program whose
+  path has a quote or a backslash, however it is escaped, so `install` does
+  too; `--rigd` can name a link elsewhere.
 - **Windows.** A task at logon can need administrator rights and shows a
   console; a service needs them always. The Run key needs none, but gives a
   console program a window, cannot restart it, and takes 260 characters. So
@@ -61,7 +63,8 @@ would make the system start it again every 10 s. This covers:
 - the desktop app on Windows and Linux, opening at login at the same moment.
   Whichever rigd gets the port, the app uses it: its own rigd exits when it
   loses, and the app already looks once more then (decision 011). If the
-  app's wins, the service waits. Both use the same rig home and token;
+  app's wins, the service waits. Both use the same rig home and token.
+  `rig service restart` then says that another rigd has the port;
 - the desktop app on macOS runs a private rigd on its own port and never
   meets this one.
 
@@ -116,6 +119,10 @@ would not be found.
   network, and for projects in Documents, Desktop or Downloads.
 - On Linux the service may start before the desktop session, without
   `DISPLAY` or your ssh agent.
+- `rig service status` cannot tell whether a running service has the port or
+  waits for it; it points to the log, which does.
+- rigd ends cleanly with clients connected, but a connection stuck half-way
+  through an HTTP request holds it up until launchd or systemd kill it.
 - One service per user: installing with another `RIG_HOME` replaces it.
 - Ending `rigd` in the Task Manager is a failure, so it comes back; use
   `rig service uninstall`.
@@ -134,8 +141,8 @@ config.
 
 **Never run: a real installed service, on any OS.** It was written on a Mac
 whose rigd serves another computer. The Windows-only lines (the hidden
-console, the lock, the launcher without a window) were not even compiled
-there; CI compiles them. Before a release, by hand:
+console, the lock, the launcher without a window) were type-checked for
+Windows there, never run. Before a release, by hand:
 
 **All**
 

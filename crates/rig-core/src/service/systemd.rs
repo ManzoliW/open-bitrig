@@ -3,10 +3,20 @@
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
-use super::{Definition, MARKER, RESTART_SECS};
+use super::{Definition, MARKER, RESTART_SECS, ServiceError};
 
 /// The unit's name, and its file's in `~/.config/systemd/user`.
 pub const UNIT: &str = "rigd.service";
+
+/// Fails when systemd would ignore the unit's `ExecStart=`: however it is
+/// quoted, a program's path may not hold these (`string_is_safe` in systemd's
+/// load-fragment.c). Arguments and variables may.
+pub fn check_program(def: &Definition) -> Result<(), ServiceError> {
+    if def.rigd.contains(['"', '\'', '\\']) {
+        return Err(ServiceError::SystemdPath(def.rigd.clone()));
+    }
+    Ok(())
+}
 
 /// The unit file. systemd restarts rigd after a failure only: a rigd that
 /// was stopped stays stopped.
@@ -131,12 +141,19 @@ WantedBy=default.target
 
     #[test]
     fn tricky_values_are_quoted_and_survive() {
-        let text = unit(&tricky());
+        let mut def = tricky();
+        assert!(matches!(
+            check_program(&def),
+            Err(ServiceError::SystemdPath(_))
+        ));
+        def.rigd = "/home/José/My rig & co/%n/日本/rigd".to_owned();
+        assert_eq!(check_program(&def), Ok(()));
+        let text = unit(&def);
         assert!(text.contains(
-            r#"ExecStart="/Users/José O'Neil/My \"rig\" & co/%%n/日本/rigd" "--service" "--config" "/tmp/a $$b <c>/config.toml""#
+            r#"ExecStart="/home/José/My rig & co/%%n/日本/rigd" "--service" "--config" "/tmp/a $$b <c>/config.toml""#
         ));
         assert!(text.contains(r#"Environment="EXTRA=back\\slash $HOME ${X} %%h""#));
-        assert_eq!(parse(&text), Some(tricky()));
+        assert_eq!(parse(&text), Some(def));
     }
 
     #[test]

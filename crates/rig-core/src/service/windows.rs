@@ -35,6 +35,8 @@ pub const LAUNCHER: &str = "rig-login.exe";
 pub const OLD_LAUNCHER: &str = "rig-login.old.exe";
 /// The copy of rigd the launcher runs.
 pub const RIGD_COPY: &str = "rigd.exe";
+/// [`RIGD_COPY`] while it is written.
+pub const NEW_RIGD_COPY: &str = "rigd.new";
 /// What the launcher runs.
 pub const SETTINGS_FILE: &str = "service.json";
 /// Held open by the running launcher.
@@ -190,9 +192,11 @@ fn up_to_date_copy(installed: &Path, copy: &Path) -> PathBuf {
 }
 
 fn replace(from: &Path, to: &Path) -> io::Result<()> {
-    let new = to.with_extension("new");
+    let new = to.with_file_name(NEW_RIGD_COPY);
     std::fs::copy(from, &new)?;
-    std::fs::rename(&new, to)
+    std::fs::rename(&new, to).inspect_err(|_| {
+        let _ = std::fs::remove_file(&new);
+    })
 }
 
 /// Whether both files exist with the same bytes.

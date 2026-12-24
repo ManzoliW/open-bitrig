@@ -49,17 +49,27 @@ async fn answers(port: u16) -> bool {
 }
 
 /// Resolves on SIGTERM, which launchd and systemd send to stop a service, so
-/// rigd stops its agents first. Never on Windows.
-pub async fn terminated() {
-    #[cfg(unix)]
-    match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
-        Ok(mut signal) => {
-            if signal.recv().await.is_some() {
-                return;
+/// rigd stops its agents first. It listens from the call on, not from the
+/// first poll: a signal in between is not lost.
+#[cfg(unix)]
+pub fn terminated() -> impl Future<Output = ()> {
+    let signal = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate());
+    async move {
+        match signal {
+            Ok(mut signal) => {
+                if signal.recv().await.is_some() {
+                    return;
+                }
             }
+            Err(e) => tracing::error!("cannot listen for SIGTERM: {e}"),
         }
-        Err(e) => tracing::error!("cannot listen for SIGTERM: {e}"),
+        std::future::pending().await
     }
+}
+
+/// Windows has no SIGTERM: never resolves.
+#[cfg(not(unix))]
+pub async fn terminated() {
     std::future::pending().await
 }
 
