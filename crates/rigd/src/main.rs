@@ -1,16 +1,18 @@
 //! `rigd`: the rig daemon. The same binary runs on the workstation and on a
 //! Mac build node (see docs/PRD.md » Architecture).
 
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::Context;
 use clap::Parser;
+use rig_core::service::log_path;
 use rig_core::{Config, auth, config};
 use rigd::ServerState;
 use tokio::net::TcpListener;
 
+mod service;
 mod std_handles;
 
 /// rig daemon: serves clients and drives Mac build nodes.
@@ -20,6 +22,12 @@ struct Args {
     /// Config file to use instead of ~/.rig/config.toml.
     #[arg(long, value_name = "PATH")]
     config: Option<PathBuf>,
+
+    /// Run as the login service (`rig service install` sets this up): log to
+    /// a file in the rig home, and while another rigd has the port, wait for
+    /// it to stop.
+    #[arg(long)]
+    service: bool,
 }
 
 #[tokio::main]
@@ -28,14 +36,35 @@ async fn main() -> anyhow::Result<()> {
     // own stdio open after it exits.
     std_handles::keep_out_of_children();
     let args = Args::parse();
+    if !args.service {
+        return run(&args).await;
+    }
+    let home = config::rig_home()?;
+    let result = run(&args).await;
+    if let Err(e) = &result {
+        // Nobody sees a service's stderr. A bad config fails before the log
+        // is set up; when it is already, this does nothing.
+        rig_core::logging::init_to_file("info", &log_path(&home))?;
+        tracing::error!("rigd stopped: {e:#}");
+    }
+    result
+}
+
+async fn run(args: &Args) -> anyhow::Result<()> {
     let config = match &args.config {
         Some(path) => Config::load_from(path),
         None => Config::load(),
     }
     .context("loading config")?;
-    rig_core::logging::init(&config.log.level);
-
     let home = config::rig_home()?;
+    if args.service {
+        let log = log_path(&home);
+        rig_core::logging::init_to_file(&config.log.level, &log)
+            .with_context(|| format!("cannot open {}", log.display()))?;
+    } else {
+        rig_core::logging::init(&config.log.level);
+    }
+
     let tokens = auth::ensure_local_token(&home).context("preparing tokens")?;
 
     let bind: IpAddr =
@@ -45,9 +74,21 @@ async fn main() -> anyhow::Result<()> {
     if !bind.is_loopback() {
         tracing::warn!(%bind, "listening beyond this machine without TLS; TLS arrives in M4");
     }
-    let listener = TcpListener::bind((bind, config.daemon.port))
-        .await
-        .with_context(|| format!("cannot listen on {bind}:{}", config.daemon.port))?;
+    let addr = SocketAddr::new(bind, config.daemon.port);
+    let listener = if args.service {
+        service::listen_when_free(addr, service::POLL).await
+    } else {
+        TcpListener::bind(addr).await
+    }
+    .map_err(|e| {
+        let hint = if e.kind() == std::io::ErrorKind::AddrInUse {
+            "; is rigd already running? See `rig status` and `rig service status`"
+        } else {
+            ""
+        };
+        anyhow::Error::new(e).context(format!("cannot listen on {addr}{hint}"))
+    })?;
+    let shutdown = shutdown_signal(service::terminated());
 
     tracing::info!(
         version = env!("CARGO_PKG_VERSION"),
@@ -83,16 +124,22 @@ async fn main() -> anyhow::Result<()> {
     if let Err(e) = state.start().await {
         tracing::error!("cannot open the node listener: {}", e.message);
     }
-    rigd::serve(listener, Arc::clone(&state), shutdown_signal()).await?;
+    rigd::serve(listener, Arc::clone(&state), shutdown).await?;
     state.agents().kill_all();
     tracing::info!("rigd stopped");
     Ok(())
 }
 
-async fn shutdown_signal() {
-    if let Err(e) = tokio::signal::ctrl_c().await {
-        tracing::error!("cannot listen for Ctrl-C: {e}");
-        std::future::pending::<()>().await;
+async fn shutdown_signal(terminated: impl Future<Output = ()>) {
+    let ctrl_c = async {
+        if let Err(e) = tokio::signal::ctrl_c().await {
+            tracing::error!("cannot listen for Ctrl-C: {e}");
+            std::future::pending::<()>().await;
+        }
+    };
+    tokio::select! {
+        () = ctrl_c => {}
+        () = terminated => {}
     }
     tracing::info!("shutting down");
 }

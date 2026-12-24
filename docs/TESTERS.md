@@ -25,7 +25,8 @@ command line (it is also the MCP server for agents). The installers put
 them in `~/.cargo/bin` (on Windows `%USERPROFILE%\.cargo\bin`) and add it
 to your `PATH`.
 
-**Upgrading from an earlier rc:** stop `rigd` first (Ctrl-C in its
+**Upgrading from an earlier rc:** if `rigd` starts at login, run the
+installers, then `rig service restart`. Otherwise stop `rigd` first (Ctrl-C in its
 terminal), then run both installers again, and the desktop app's
 installer if you use it (it closes the running app by itself). Your pairing and `~/.rig` are
 kept. On Windows a running `rigd.exe` cannot be replaced, and the `rigd`
@@ -81,7 +82,7 @@ terminal).
 ```powershell
 $bin = "$env:LOCALAPPDATA\rig\bin"; New-Item -ItemType Directory -Force $bin | Out-Null
 Get-ChildItem rig*.zip | ForEach-Object { Expand-Archive $_ -DestinationPath "$env:TEMP\rig-unpack" -Force }
-Get-ChildItem "$env:TEMP\rig-unpack" -Recurse -Include rig.exe, rigd.exe | Copy-Item -Destination $bin
+Get-ChildItem "$env:TEMP\rig-unpack" -Recurse -Include rig.exe, rigd.exe, rig-login.exe | Copy-Item -Destination $bin
 [Environment]::SetEnvironmentVariable("Path", [Environment]::GetEnvironmentVariable("Path", "User") + ";$bin", "User")
 ```
 
@@ -107,7 +108,9 @@ interface in your browser.
 1. On **both** machines, start the daemon in a terminal and leave it open:
    `rigd` (on the Mac: `caffeinate -i rigd`, so the Mac stays awake). If
    macOS asks whether `rigd` may accept incoming connections, choose
-   **Allow**.
+   **Allow**. After rc.5 you can instead run `rig service install` (on the
+   Mac, with `--keep-awake`), which starts `rigd` now and at every login;
+   `rig service status` shows it.
 2. On the **Mac**: `rig pair`. It prints a code, valid for 10 minutes, and
    the command to use.
 3. On **your computer**: `rig node list` shows the Macs it finds on the
@@ -149,8 +152,9 @@ system image (Android Studio's SDK Manager) and a JDK 17 or newer; rig uses
 yours and never ships them. Gradle must find the JDK: set `JAVA_HOME`,
 have `java` on your `PATH`, or use Android Studio's bundled JDK, which rig
 finds by itself (without one, `rig run` says where it looked). `rigd`
-passes its environment to Gradle, so start `rigd` from a terminal opened
-after installing the JDK. Then, from the clone:
+passes its environment to Gradle, so start `rigd` (or run `rig service
+install`, then `rig service restart`) from a terminal opened after
+installing the JDK. Then, from the clone:
 
 ```sh
 rig sim list                                              # Android emulators are listed too
@@ -160,6 +164,19 @@ rig run examples/HelloRigAndroid --target android-emu    # boots one, builds, in
 The first build downloads Gradle and the Android Gradle Plugin, which takes
 a few minutes. It prints `HelloRig started`; `rig shot` and the web UI
 work the same way (in the UI, choose **Android emulator** as the target).
+
+You can drive the app too: click and type in the preview, or
+
+```sh
+rig snapshot                 # the screen's elements, each with a ref
+rig tap "Tapped 0 times"     # prints `tapped 1 times` in the run's output
+```
+
+A phone works the same with `--target android-device`: turn on USB
+debugging in its Developer options, plug it in, and accept the prompt on
+its screen. Nobody has tried the driving part or a phone on real hardware
+yet, so reports are very welcome; the short list to go through is in
+[decision 020](decisions/020-android-ui-control.md).
 
 To see an error come back, from the clone (the same in PowerShell):
 
@@ -193,8 +210,8 @@ or `.rigignore` stay on your computer.
 
 ## Known limits of this version
 
-- Apple: iOS simulators only (no physical iPhones), and no tapping or
-  typing into the simulator from your computer (planned).
+- Apple: iOS simulators only (no physical iPhones). Taps and typing reach
+  only the app's own windows, not system alerts.
 - The live screen is screenshots, a few frames a second (a real video
   stream is planned).
 - Older Macs (for example a 2012 MacBook Pro on a patched macOS) run the
@@ -204,10 +221,15 @@ or `.rigignore` stay on your computer.
   (`my-mac-2.local`, `my-mac-3.local`, ...); rc.5 fixes it. If yours was
   renamed, set it back once you run rc.5: System Settings › General ›
   Sharing › Local hostname › Edit.
-- `rigd` does not start by itself yet: start it in a terminal.
+- Up to rc.5 `rigd` does not start by itself. After it, `rig service
+  install` starts it at login (not at boot: a Mac must be logged in). This
+  is new and has only been tested with a simulated system, so please try it
+  and report: does `rigd` run after you log in again, with no window
+  opening, and do your agents work in it? `rig service uninstall` undoes it.
 - The installers are not code-signed (see step 1).
-- Android: emulators on your own computer only (not on a paired machine,
-  no physical phones). The log leaves out Android's own chatter from the
+- Android: emulators and phones on your own computer only (not on a paired
+  machine). Phones, and tapping and typing on Android, are not tested on a
+  real device yet; typing takes plain ASCII only. The log leaves out Android's own chatter from the
   app's process (warnings and errors still show; `RIG_LOGCAT_ALL=1` before
   starting `rigd` keeps everything). A cold boot can show "System
   UI isn't responding" over the app; **Wait** clears it. Gradle is slow
@@ -221,7 +243,8 @@ per issue, with:
 - what you did and what you expected, and what happened instead;
 - `rig --version`, your OS on both machines, the Mac model and Xcode version;
 - the output of `rig node list`, and of the failing command;
-- the `rigd` terminal's last lines on both machines (for more detail, start
+- the `rigd` terminal's last lines on both machines, or those of
+  `~/.rig/logs/rigd-service.log` if it started at login (for more detail, start
   it as `RUST_LOG=debug rigd`, or in PowerShell `$env:RUST_LOG="debug"`
   then `rigd`);
 - for build or run problems, `rig logs` (the newest job's log).

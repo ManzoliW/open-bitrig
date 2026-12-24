@@ -12,6 +12,7 @@ use tokio::sync::{mpsc, oneshot};
 use crate::detach::Detached;
 use crate::parse::{self, AdbDevice};
 use crate::sdk::{self, LONG, SHORT};
+use crate::shell::{self, Shell};
 use crate::{AndroidError, AppId, BuildOutcome, BuildRequest, Device, DeviceKind, Launched};
 
 const PNG_MAGIC: &[u8] = b"\x89PNG\r\n\x1a\n";
@@ -46,7 +47,9 @@ impl<'a> Sdk<'a> {
             cmd.args(["-s", s]);
         }
         cmd.args(args);
-        let out = sdk::run("adb", cmd, limit).await?;
+        let out = sdk::run("adb", cmd, limit)
+            .await
+            .map_err(|e| explained(serial, e))?;
         Ok(String::from_utf8_lossy(&out).into_owned())
     }
 
@@ -146,6 +149,10 @@ impl<'a> Sdk<'a> {
             kind,
             state: parse::state_label(&d.state),
         };
+        if d.is_emulator() && d.state == "offline" {
+            // As adb shows an emulator until its Android is up.
+            device.state = "Booting".into();
+        }
         if d.online() {
             match self.props(&d.serial).await {
                 Ok(props) => {
@@ -163,6 +170,14 @@ impl<'a> Sdk<'a> {
             }
         }
         (device, avd)
+    }
+
+    /// The device with this serial, if adb lists it.
+    pub(crate) async fn device(&self, serial: &str) -> Result<Option<Device>, AndroidError> {
+        match self.listed().await?.iter().find(|d| d.serial == serial) {
+            Some(d) => Ok(Some(self.describe(d).await.0)),
+            None => Ok(None),
+        }
     }
 
     pub(crate) async fn devices(&self) -> Result<Vec<Device>, AndroidError> {
@@ -229,20 +244,12 @@ impl<'a> Sdk<'a> {
         let started = Instant::now();
         let deadline = started + timeout;
         self.start_server().await?;
+        if let Some(trouble) = device.trouble() {
+            return Err(AndroidError::Choice(trouble));
+        }
         let Some(avd) = device.id.strip_prefix("avd:") else {
             return match device.state.as_str() {
                 "Booted" => Ok(device.clone()),
-                "Offline" | "Unauthorized" | "Authorizing" | "NoPermissions" => {
-                    Err(AndroidError::Tool {
-                        tool: "adb",
-                        message: format!(
-                            "{} is {}; {}",
-                            device.id,
-                            device.state.to_lowercase(),
-                            "check the cable and accept the USB debugging prompt on the device"
-                        ),
-                    })
-                }
                 _ => {
                     let _ = log.send(format!("rig: waiting for {} to boot", device.name));
                     let booted = self
@@ -372,10 +379,9 @@ impl<'a> Sdk<'a> {
         })
     }
 
+    /// Runs a command in the device's shell, each argument one word there.
     async fn shell(&self, serial: &str, args: &[&str]) -> Result<String, AndroidError> {
-        let mut all = vec!["shell"];
-        all.extend_from_slice(args);
-        self.adb(Some(serial), &all, SHORT).await
+        self.sh(serial, &shell::line(args), SHORT).await
     }
 
     async fn pidof(&self, serial: &str, package: &str) -> Option<u32> {
@@ -393,13 +399,25 @@ impl<'a> Sdk<'a> {
         let apk_text = apk.to_string_lossy();
         let out = self
             .adb(Some(serial), &["install", "-r", &apk_text], LONG)
-            .await?;
+            .await
+            .map_err(|e| match e {
+                AndroidError::Tool { tool, message } => AndroidError::Tool {
+                    tool,
+                    message: parse::install_failure(&message, &app.package),
+                },
+                e => e,
+            })?;
         if !out.contains("Success") {
             return Err(AndroidError::Tool {
                 tool: "adb",
-                message: format!("install failed: {}", out.trim()),
+                message: parse::install_failure(&out, &app.package),
             });
         }
+        // A phone's screen goes dark while Gradle builds. This key only
+        // turns it on (and a lock screen stays locked).
+        let _ = self
+            .shell(serial, &["input", "keyevent", "KEYCODE_WAKEUP"])
+            .await;
         self.stop(serial, &app.package).await?;
         // Device time before the launch, so logcat shows this run only.
         let since = self
@@ -410,9 +428,15 @@ impl<'a> Sdk<'a> {
         match &app.activity {
             Some(activity) => {
                 let component = format!("{}/{}", app.package, activity);
-                let out = self
+                let out = match self
                     .shell(serial, &["am", "start", "-W", "-n", &component])
-                    .await?;
+                    .await
+                {
+                    // It waits for the app to draw, which a locked phone
+                    // never does; the app may run all the same.
+                    Err(AndroidError::Timeout { .. }) => String::new(),
+                    out => out?,
+                };
                 if out.contains("Error:") || out.contains("Exception") {
                     return Err(AndroidError::Tool {
                         tool: "adb",
@@ -486,9 +510,14 @@ impl<'a> Sdk<'a> {
         self.start_server().await?;
         let mut cmd = sdk::command(self.adb_path());
         cmd.args(["-s", serial, "exec-out", "screencap", "-p"]);
-        let png = sdk::run("adb", cmd, SHORT).await?;
-        if png.starts_with(PNG_MAGIC) {
-            Ok(png)
+        let png = sdk::run("adb", cmd, SHORT)
+            .await
+            .map_err(|e| explained(Some(serial), e))?;
+        // Foldables put a warning about their second display first.
+        let early = &png[..png.len().min(2048)];
+        let start = early.windows(PNG_MAGIC.len()).position(|w| w == PNG_MAGIC);
+        if let Some(start) = start {
+            Ok(png[start..].to_vec())
         } else {
             let start = String::from_utf8_lossy(&png[..png.len().min(200)]).into_owned();
             Err(AndroidError::Parse {
@@ -507,6 +536,56 @@ impl<'a> Sdk<'a> {
         build(Some(self.root), request, log, cancel).await
     }
 }
+
+impl Shell for Sdk<'_> {
+    async fn sh(&self, serial: &str, line: &str, limit: Duration) -> Result<String, AndroidError> {
+        self.adb(Some(serial), &["shell", line], limit).await
+    }
+}
+
+/// adb's own errors about a device, with what to do about them.
+fn explained(serial: Option<&str>, e: AndroidError) -> AndroidError {
+    let (Some(serial), AndroidError::Tool { message, .. }) = (serial, &e) else {
+        return e;
+    };
+    match parse::device_trouble(message, serial) {
+        Some(trouble) => AndroidError::Choice(trouble),
+        None => e,
+    }
+}
+
+/// Whether the app still runs, as `pidof` answered.
+#[derive(Debug, PartialEq)]
+enum Alive {
+    Yes,
+    No,
+    /// adb could not ask: the device is gone, or slow to answer.
+    Unknown(String),
+}
+
+fn alive(answer: Result<Vec<u8>, AndroidError>, serial: &str, pid: u32) -> Alive {
+    let pid = pid.to_string();
+    match answer {
+        Ok(out)
+            if String::from_utf8_lossy(&out)
+                .split_whitespace()
+                .any(|p| p == pid) =>
+        {
+            Alive::Yes
+        }
+        Ok(_) => Alive::No,
+        Err(e @ AndroidError::Timeout { .. }) => Alive::Unknown(e.to_string()),
+        Err(e) => match explained(Some(serial), e) {
+            AndroidError::Choice(trouble) => Alive::Unknown(trouble),
+            // pidof exits 1 when nothing matches.
+            _ => Alive::No,
+        },
+    }
+}
+
+/// How many times in a row the device may not answer before the run ends:
+/// Wi-Fi drops for a moment, and a phone may sleep.
+const LOST_AFTER: usize = 5;
 
 /// Reads the app's logcat into `tx` until the app's process ends or the
 /// receiver goes away.
@@ -534,23 +613,28 @@ async fn follow(
             }
         }
     };
+    let ask = async || {
+        let mut cmd = sdk::command(&adb);
+        cmd.args(["-s", &serial, "shell", &shell::line(&["pidof", &package])]);
+        alive(sdk::run("adb", cmd, SHORT).await, &serial, pid)
+    };
     let watcher = async {
+        let mut unanswered = 0;
         loop {
             tokio::time::sleep(Duration::from_secs(1)).await;
-            let mut cmd = sdk::command(&adb);
-            cmd.args(["-s", &serial, "shell", "pidof", &package]);
-            let alive = match sdk::run("adb", cmd, SHORT).await {
-                Ok(out) => String::from_utf8_lossy(&out)
-                    .split_whitespace()
-                    .any(|p| p == pid.to_string()),
-                // pidof exits 1 when nothing matches; adb fails when the
-                // device is gone. Either way the app is no longer running.
-                Err(_) => false,
-            };
-            if !alive {
-                // Let logcat print the last lines.
-                tokio::time::sleep(Duration::from_millis(500)).await;
-                return;
+            match ask().await {
+                Alive::Yes => unanswered = 0,
+                Alive::No => {
+                    // Let logcat print the last lines.
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    return;
+                }
+                Alive::Unknown(_) => {
+                    unanswered += 1;
+                    if unanswered >= LOST_AFTER {
+                        return;
+                    }
+                }
             }
         }
     };
@@ -558,6 +642,21 @@ async fn follow(
         () = reader => {}
         () = watcher => {}
         () = tx.closed() => {}
+    }
+    // The output of a phone unplugged ends like that of an app that quit.
+    if !tx.is_closed() {
+        let lost = match ask().await {
+            Alive::No => None,
+            Alive::Yes => Some(
+                "rig: the connection to the device dropped, so its output ends here; the app may \
+                 still be running"
+                    .to_owned(),
+            ),
+            Alive::Unknown(why) => Some(format!("rig: lost the device: {why}")),
+        };
+        if let Some(lost) = lost {
+            let _ = tx.send(lost).await;
+        }
     }
     let _ = logcat.kill().await;
 }
@@ -687,7 +786,7 @@ fn collect_apks(dir: &Path, out: &mut Vec<PathBuf>, depth: usize) {
 }
 
 /// The Gradle wrapper (or system `gradle` for a project without one).
-fn gradle_command(dir: &Path) -> Result<tokio::process::Command, AndroidError> {
+pub(crate) fn gradle_command(dir: &Path) -> Result<tokio::process::Command, AndroidError> {
     let bat = dir.join("gradlew.bat");
     let sh = dir.join("gradlew");
     if cfg!(windows) && bat.is_file() {

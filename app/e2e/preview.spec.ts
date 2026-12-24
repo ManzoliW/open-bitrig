@@ -333,11 +333,37 @@ test("clicks on a live iOS screen tap the app, and keys type into it", async ({ 
     ]);
 });
 
-test("an Android screen is not clickable yet", async ({ page }) => {
+test("clicks, keys and the wheel drive a live Android screen, in either rotation", async ({ page }) => {
   const fake = await open(page, [run("1", "running", pixel)]);
   await expect.poll(() => fake.started).toEqual(["emulator-5554"]);
-  await fake.socket.send(frame(1, appScreen(1080, 2400, 140)));
   const pane = preview(page);
-  await expect(pane.locator(".pv-device.pv-android img")).toHaveAttribute("src", /^blob:/);
-  await expect(pane.getByRole("application")).toHaveCount(0);
+  const screen = pane.getByRole("application", { name: /click to tap/ });
+  // The same corner of the picture, upright and then turned: fractions of
+  // the frame shown, which rigd places on the screen as it is rotated.
+  for (const [i, [width, height]] of [[1080, 2400], [2400, 1080]].entries()) {
+    await fake.socket.send(frame(i + 1, appScreen(width, height, 140)));
+    await expect.poll(() => pane.locator(".pv-device.pv-android img").evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(width);
+    await expect.poll(async () => {
+      const box = (await screen.boundingBox())!;
+      return box.width > box.height;
+    }).toBe(width > height);
+    const box = (await screen.boundingBox())!;
+    await page.mouse.click(box.x + box.width * 0.25, box.y + box.height * 0.75);
+    await expect.poll(() => fake.acts.length).toBe(i + 1);
+    expect(fake.acts[i]).toMatchObject({ simulator: "emulator-5554", action: "tap", target: { relative: true } });
+    // To the pixel: clicks land on whole ones, and a phone on its side is
+    // small here.
+    expect(Math.abs(fake.acts[i].target.x - 0.25) * box.width).toBeLessThanOrEqual(1);
+    expect(Math.abs(fake.acts[i].target.y - 0.75) * box.height).toBeLessThanOrEqual(1);
+  }
+  await page.keyboard.type("Ada");
+  await page.keyboard.press("Backspace");
+  await page.mouse.wheel(0, 120);
+  await expect
+    .poll(() => fake.acts.slice(2))
+    .toMatchObject([
+      { simulator: "emulator-5554", action: "type", text: "Ada" },
+      { simulator: "emulator-5554", action: "press", key: "delete" },
+      { simulator: "emulator-5554", action: "scroll", direction: "down" },
+    ]);
 });

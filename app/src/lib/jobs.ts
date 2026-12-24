@@ -98,7 +98,7 @@ export function sortedJobs(jobs: Jobs): JobState[] {
 }
 
 /** `path:line:col` for a diagnostic, or `null` without a file. */
-export function diagnosticLocation(d: Diagnostic): string | null {
+export function diagnosticLocation(d: Omit<Diagnostic, "severity"> & { severity?: string }): string | null {
   const file = d.path ?? d.file;
   if (!file) return null;
   return [file, d.line, d.column].filter((x) => x !== undefined && x !== null).join(":");

@@ -11,11 +11,15 @@ use rig_core::{Config, auth, config};
 use rig_proto::methods::NodeInfoMethod;
 
 mod agent;
+mod audit;
 mod build;
+mod new;
 mod node;
 mod project;
 mod run;
 mod screen;
+mod service;
+mod skills;
 
 /// Code on any OS, build Apple apps on a paired Mac.
 #[derive(Debug, Parser)]
@@ -50,6 +54,21 @@ enum Command {
     },
     /// Build a scheme on a build node.
     Build(BuildArgs),
+    /// Check an app project for problems that commonly get it refused at
+    /// upload or rejected in review. Reads files only: no store account,
+    /// Xcode or Gradle needed. Exits with 0 when there are no errors, 1 when
+    /// there are, and 2 when the audit could not run.
+    Audit {
+        /// The project's folder (iOS, Android or both).
+        #[arg(default_value = ".")]
+        path: PathBuf,
+        /// Print JSON instead.
+        #[arg(long)]
+        json: bool,
+        /// Exit with 1 for warnings too.
+        #[arg(long)]
+        strict: bool,
+    },
     /// Build, install and launch the app on an iOS simulator (on the Mac)
     /// or an Android emulator (here), and stream its output. Ctrl-C stops
     /// the app.
@@ -72,8 +91,8 @@ enum Command {
         node: Option<String>,
     },
     /// Print the running app's screen as accessibility elements, each with
-    /// a ref (`e4`) that `rig tap` and `rig fill` take. iOS simulators; the
-    /// app must have been started by `rig run`.
+    /// a ref (`e4`) that `rig tap` and `rig fill` take. On iOS the app must
+    /// have been started by `rig run`; on Android it is whatever is in front.
     Snapshot {
         #[command(flatten)]
         which: screen::Which,
@@ -89,7 +108,8 @@ enum Command {
         #[command(flatten)]
         which: screen::Which,
     },
-    /// Replace a text field's text, as typing over it would.
+    /// Replace a text field's text, as typing over it would (Android: one
+    /// line of ASCII).
     Fill {
         #[command(flatten)]
         target: screen::Target,
@@ -99,14 +119,15 @@ enum Command {
         #[command(flatten)]
         which: screen::Which,
     },
-    /// Type into the field that has the keyboard focus.
+    /// Type into the field that has the keyboard focus (Android: one line
+    /// of ASCII).
     Type {
         text: String,
         #[command(flatten)]
         which: screen::Which,
     },
     /// Press a key in the focused field: return, delete, tab, space, or
-    /// escape (hides the keyboard).
+    /// escape (hides the keyboard); on Android also back.
     Press {
         key: String,
         #[command(flatten)]
@@ -155,8 +176,27 @@ enum Command {
     /// Run coding agents in their own git worktrees.
     #[command(subcommand)]
     Agent(AgentCommand),
+    /// Start rigd at login.
+    #[command(subcommand)]
+    Service(service::ServiceCommand),
     /// Run the MCP server on stdio, for coding agents.
     Mcp,
+    /// Create a minimal app that builds and runs with rig.
+    New {
+        /// The app's name, as people see it: spaces and accents are fine.
+        name: String,
+        /// The project's folder, new or empty [default: named after the app].
+        path: Option<PathBuf>,
+        #[arg(short, long, value_enum, default_value = "ios")]
+        template: new::Template,
+        /// Bundle ID or application ID, such as com.you.app [default: a
+        /// com.example placeholder].
+        #[arg(long)]
+        id: Option<String>,
+    },
+    /// Task guides (skills) that teach coding agents to work with rig.
+    #[command(subcommand)]
+    Skills(SkillsCommand),
     /// Push a project's files to a paired node (only what changed).
     Sync {
         /// Any folder inside the project's git repository.
@@ -165,6 +205,30 @@ enum Command {
         /// Node to sync to [default: the only paired node].
         #[arg(long)]
         node: Option<String>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum SkillsCommand {
+    /// List the skills that come with rig.
+    List,
+    /// Install or update skills where coding agents find them. Files you
+    /// changed are kept.
+    Install {
+        /// Skills to install [default: all].
+        names: Vec<String>,
+        /// For this project (its git checkout, else this folder): the default.
+        #[arg(long, conflicts_with = "user")]
+        project: bool,
+        /// For all your projects.
+        #[arg(long)]
+        user: bool,
+        /// Only for this agent [default: all of them].
+        #[arg(long, value_enum)]
+        agent: Vec<skills::Agent>,
+        /// Replace files you changed too.
+        #[arg(long)]
+        force: bool,
     },
 }
 
@@ -346,7 +410,14 @@ async fn main() -> anyhow::Result<()> {
         Some(path) => Config::load_from(path),
         None => Config::load(),
     }
-    .context("loading config")?;
+    .context("loading config");
+    let config = match config {
+        // Its 1 means that the project has errors.
+        Err(e) if matches!(cli.command, Command::Audit { .. }) => {
+            std::process::exit(audit::exit_code(Err(e), false))
+        }
+        config => config?,
+    };
     rig_core::logging::init(&config.log.level);
     tracing::debug!(?cli.command, "parsed command");
 
@@ -394,11 +465,23 @@ async fn main() -> anyhow::Result<()> {
             result
         }
         Command::Ui { print } => ui(&config, print).await,
+        Command::Service(command) => service::run(command, &config, cli.config.as_deref()),
         Command::Build(args) => {
             let client = connect_local(&config).await?;
             let result = build::build(&client, &args.path, args.node.clone(), args.options()).await;
             client.close().await;
             result
+        }
+        Command::Audit { path, json, strict } => {
+            let result = match connect_local(&config).await {
+                Ok(client) => {
+                    let result = audit::audit(&client, &path, json).await;
+                    client.close().await;
+                    result
+                }
+                Err(e) => Err(e),
+            };
+            std::process::exit(audit::exit_code(result, strict));
         }
         Command::Run(args) => {
             let client = connect_local(&config).await?;
@@ -513,6 +596,28 @@ async fn main() -> anyhow::Result<()> {
             client.close().await;
             result
         }
+        Command::New {
+            name,
+            path,
+            template,
+            id,
+        } => new::new(&name, template, id.as_deref(), path),
+        Command::Skills(SkillsCommand::List) => {
+            skills::list();
+            Ok(())
+        }
+        Command::Skills(SkillsCommand::Install {
+            names,
+            project: _,
+            user,
+            agent,
+            force,
+        }) => skills::install(skills::InstallOptions {
+            names,
+            user,
+            agents: agent,
+            force,
+        }),
         Command::Mcp => {
             let home = config::rig_home()?;
             let token = auth::read_local_token(&home).with_context(|| {
@@ -692,6 +797,8 @@ mod tests {
                 "mac",
             ],
             &["rig", "project", "schemes", "examples/HelloRig"],
+            &["rig", "audit"],
+            &["rig", "audit", "examples/HelloRig", "--json", "--strict"],
             &["rig", "run", "-s", "HelloRig", "-d", "iPhone 17"],
             &[
                 "rig",
@@ -729,7 +836,20 @@ mod tests {
             &["rig", "agent", "list"],
             &["rig", "agent", "attach", "1"],
             &["rig", "agent", "stop", "1"],
+            &["rig", "service", "install"],
+            &["rig", "service", "install", "--keep-awake", "--env", "A"],
+            &["rig", "service", "status"],
+            &["rig", "service", "restart"],
+            &["rig", "service", "uninstall"],
             &["rig", "mcp"],
+            &["rig", "new", "My App"],
+            &["rig", "new", "Olá", "apps/ola", "--template", "android"],
+            &["rig", "new", "Hello", "-t", "ios", "--id", "com.you.hello"],
+            &["rig", "skills", "list"],
+            &["rig", "skills", "install"],
+            &["rig", "skills", "install", "test-app-with-rig", "--project"],
+            &["rig", "skills", "install", "--user", "--agent", "codex"],
+            &["rig", "skills", "install", "--agent", "claude", "--force"],
             &[
                 "rig",
                 "node",

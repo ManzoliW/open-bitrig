@@ -5,7 +5,7 @@
 
 import { useSyncExternalStore } from "react";
 
-export type DrawerTab = "issues" | "build" | "app";
+export type DrawerTab = "issues" | "build" | "app" | "audit";
 export type DrawerState = { open: boolean; tab: DrawerTab };
 
 const KEY = "rig.drawer";
@@ -15,7 +15,7 @@ function load(): DrawerState {
   try {
     const saved = JSON.parse(localStorage.getItem(KEY) ?? "null") as Partial<DrawerState> | null;
     if (saved && typeof saved.open === "boolean") {
-      const tab = saved.tab === "build" || saved.tab === "app" ? saved.tab : "issues";
+      const tab = saved.tab === "build" || saved.tab === "app" || saved.tab === "audit" ? saved.tab : "issues";
       return { open: saved.open, tab };
     }
   } catch {

@@ -2,6 +2,7 @@
 //! tokens and the client side of the protocol; projects, sync, jobs and
 //! worktrees in later milestones.
 
+pub mod audit;
 pub mod auth;
 pub mod client;
 pub mod config;
@@ -9,6 +10,7 @@ pub mod diagnostics;
 pub mod logging;
 pub mod pairing;
 pub mod projects;
+pub mod service;
 pub mod sync;
 pub mod tls;
 pub mod worktree;

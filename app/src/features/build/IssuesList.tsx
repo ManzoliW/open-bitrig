@@ -3,24 +3,23 @@
 // "Copy path" copies `path:line:col` for any other editor.
 
 import { useMemo, useState, type ReactNode } from "react";
-import { ChevronDown, ChevronRight, CircleX, Copy, FileCode, TriangleExclamationPoint } from "lucide-react";
+import { ChevronDown, ChevronRight, CircleX, Copy, FileCode, Info, TriangleExclamationPoint } from "lucide-react";
 import { IconTooltip } from "../../components/ui/icon-tooltip";
-import type { Diagnostic } from "../../proto/Diagnostic";
 import { diagnosticLocation } from "../../lib/jobs";
-import { editorLink, groupIssues, lineCol, type IssueFilter } from "./issues";
+import { editorLink, groupIssues, lineCol, type Issue, type IssueFilter } from "./issues";
 
-export function IssuesList({
+export function IssuesList<T extends Issue>({
   diagnostics,
   filter,
   empty,
   action,
 }: {
-  diagnostics: Diagnostic[];
+  diagnostics: T[];
   filter: IssueFilter;
   /** Shown when nothing matches. */
   empty: string;
   /** An extra button for a row, such as "Fix with agent". */
-  action?: (d: Diagnostic) => ReactNode;
+  action?: (d: T) => ReactNode;
 }) {
   const groups = useMemo(() => groupIssues(diagnostics, filter), [diagnostics, filter]);
   const [closed, setClosed] = useState<Set<string>>(() => new Set());
@@ -61,7 +60,7 @@ export function IssuesList({
   );
 }
 
-function IssueRow({ d, action }: { d: Diagnostic; action?: (d: Diagnostic) => ReactNode }) {
+function IssueRow<T extends Issue>({ d, action }: { d: T; action?: (d: T) => ReactNode }) {
   const [copied, setCopied] = useState(false);
   const href = editorLink(d);
   const location = diagnosticLocation(d);
@@ -76,11 +75,14 @@ function IssueRow({ d, action }: { d: Diagnostic; action?: (d: Diagnostic) => Re
       // No clipboard (an insecure page): the row's title shows the path.
     }
   };
-  const Icon = d.severity === "error" ? CircleX : TriangleExclamationPoint;
+  const Icon = { error: CircleX, warning: TriangleExclamationPoint, info: Info }[d.severity];
   const body = (
     <>
       <Icon size={14} className={`issue-icon ${d.severity}`} aria-label={d.severity} />
-      <span className="issue-message">{d.message}</span>
+      <span className="issue-message">
+        {d.message}
+        {d.fix && <span className="issue-fix muted">{d.fix}</span>}
+      </span>
       {at && <span className="issue-at">{at}</span>}
     </>
   );

@@ -1,7 +1,8 @@
 //! `rig snapshot`, `rig tap`, `rig fill`, `rig type`, `rig press`,
 //! `rig scroll` and `rig wait`: read and drive the running app's screen
-//! through its accessibility elements (iOS simulators; see
-//! docs/decisions/014-sim-input.md).
+//! through its accessibility elements (iOS simulators, see
+//! docs/decisions/014-sim-input.md; Android emulators and devices, see
+//! docs/decisions/020-android-ui-control.md).
 
 use anyhow::{Context, bail};
 use clap::Args;
@@ -14,8 +15,8 @@ use rig_proto::methods::{
 /// Which app: the flags every screen command takes.
 #[derive(Debug, Clone, Default, Args)]
 pub struct Which {
-    /// Simulator: name or UDID [default: the one the running run uses,
-    /// else the booted one].
+    /// Simulator or Android device: name or id [default: the one the
+    /// running run uses, else the booted one].
     #[arg(long, conflicts_with = "display")]
     pub simulator: Option<String>,
     /// For an emulated iPhone Duo run (`rig run --duo`): `cover` (folded)
@@ -34,10 +35,12 @@ pub struct Target {
     /// A ref from `rig snapshot` (such as `e4`), or text the element shows
     /// (its whole label first, then part of it; case ignored).
     pub element: Option<String>,
-    /// The element's accessibility identifier.
+    /// The element's accessibility identifier; on Android, its resource id
+    /// (`save` for `R.id.save`).
     #[arg(long, conflicts_with_all = ["element", "at"])]
     pub id: Option<String>,
-    /// A point on the screen, in points from the top left: `X,Y`.
+    /// A point on the screen, in points (Android: pixels) from the top
+    /// left: `X,Y`.
     #[arg(long, value_name = "X,Y", conflicts_with = "element")]
     pub at: Option<String>,
 }

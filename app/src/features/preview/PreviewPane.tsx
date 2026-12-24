@@ -107,8 +107,7 @@ function RunPreview({
   const shots = useScreenshots(client, sim.udid, sim.name, live, () => img.current, setNote);
 
   const hasFrame = stream.src !== null;
-  // iOS apps rig ran answer taps and keys (Android: not yet).
-  const input = useSimInput(client, sim.udid, live && hasFrame && platform === "ios", setNote);
+  const input = useSimInput(client, sim.udid, live && hasFrame, setNote);
   const canShoot = live || hasFrame;
   const status = !live ? "stopped" : hasFrame ? "live" : "waiting";
   const statusText =

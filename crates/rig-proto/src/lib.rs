@@ -8,6 +8,7 @@
 //! The TypeScript copies of these types are written to `app/src/proto/` by
 //! `cargo test`; CI fails if they are out of date.
 
+pub mod audit;
 pub mod frame;
 pub mod methods;
 pub mod presets;

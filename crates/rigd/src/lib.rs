@@ -32,23 +32,23 @@ use rig_proto::methods::{
     AgentDetach, AgentDiff, AgentDiscard, AgentDiscardParams, AgentExit, AgentExitParams,
     AgentIdParams, AgentInput, AgentInputParams, AgentKill, AgentList, AgentMerge, AgentOutput,
     AgentOutputParams, AgentPr, AgentPrParams, AgentResize, AgentResizeParams, AgentSeen,
-    AgentShipInfo, AgentSpawn, AgentSpawnParams, Auth, AuthParams, AuthResult, BuildCancel,
-    BuildStart, BuildStartParams, CodexAccount, CodexCancelParams, CodexCapabilities,
+    AgentShipInfo, AgentSpawn, AgentSpawnParams, AuditReport, Auth, AuthParams, AuthResult,
+    BuildCancel, BuildStart, BuildStartParams, CodexAccount, CodexCancelParams, CodexCapabilities,
     CodexLoginStart, CodexModels, CodexStart, CodexStop, CodexThreadParams, CodexThreadStart,
     CodexTurnCancel, CodexTurnParams, CodexTurnStart, CodexUserInputRespond,
     CodexUserInputResponse, CodexWorktreeCreate, CodexWorktreeParams, JobGet, JobIdParams, JobList,
     Method, NodeAdd, NodeAddParams, NodeChanged, NodeInfo, NodeInfoMethod, NodeList,
     NodeListResult, NodeNameParams, NodeParams, NodeRemove, NotificationMethod, PairClaim,
-    PairClaimParams, PairStart, Project, ProjectChanged, ProjectChangedParams, ProjectClose,
-    ProjectList, ProjectOpen, ProjectPathParams, ProjectSchemes, ProjectSchemesParams,
-    ProviderDetect, RunStart, RunStartParams, RunStop, SimAct, SimActParams, SimBoot, SimList,
-    SimParams, SimScreenshot, SimSnapshot, SimStreamStart, SimStreamStop, SimWait, SimWaitParams,
-    SimctlAct, SimctlActParams, SimctlBoot, SimctlDuo, SimctlList, SimctlRun, SimctlRunParams,
-    SimctlScreenshot, SimctlSnapshot, SimctlStreamParams, SimctlStreamStart, SimctlStreamStop,
-    StreamParams, SyncBegin, SyncBeginResult, SyncCommit, SyncCommitParams, SyncCommitResult,
-    SyncFilesParams, SyncManifest, SyncManifestResult, SyncRun, SyncRunParams, UdidParams,
-    WorktreeDiff, WorktreeDiffParams, WorktreeFilesParams, WorktreeList, WorktreeRead, XcodeBuild,
-    XcodeBuildParams, XcodeCancel, XcodeListMethod, XcodeListParams,
+    PairClaimParams, PairStart, Project, ProjectAudit, ProjectChanged, ProjectChangedParams,
+    ProjectClose, ProjectList, ProjectOpen, ProjectPathParams, ProjectSchemes,
+    ProjectSchemesParams, ProviderDetect, RunStart, RunStartParams, RunStop, SimAct, SimActParams,
+    SimBoot, SimList, SimParams, SimScreenshot, SimSnapshot, SimStreamStart, SimStreamStop,
+    SimWait, SimWaitParams, SimctlAct, SimctlActParams, SimctlBoot, SimctlDuo, SimctlList,
+    SimctlRun, SimctlRunParams, SimctlScreenshot, SimctlSnapshot, SimctlStreamParams,
+    SimctlStreamStart, SimctlStreamStop, StreamParams, SyncBegin, SyncBeginResult, SyncCommit,
+    SyncCommitParams, SyncCommitResult, SyncFilesParams, SyncManifest, SyncManifestResult, SyncRun,
+    SyncRunParams, UdidParams, WorktreeDiff, WorktreeDiffParams, WorktreeFilesParams, WorktreeList,
+    WorktreeRead, XcodeBuild, XcodeBuildParams, XcodeCancel, XcodeListMethod, XcodeListParams,
 };
 use rig_proto::rpc::{Message, Notification, Request, Response, RpcError};
 use serde::Serialize;
@@ -920,6 +920,10 @@ async fn dispatch(state: &Arc<ServerState>, conn: &mut Connection, request: Requ
             Ok(p) => close_project(state, &p.path).await.and_then(to_value),
             Err(e) => Err(e),
         },
+        ProjectAudit::NAME => match parse_params::<ProjectPathParams>(&request) {
+            Ok(p) => audit_project(p.path).await.and_then(to_value),
+            Err(e) => Err(e),
+        },
         PairStart::NAME => node_server::start_pairing(state).await.and_then(to_value),
         NodeAdd::NAME => match parse_params::<NodeAddParams>(&request) {
             Ok(p) => state
@@ -1170,6 +1174,16 @@ fn is_paired(
 
 fn sync_error(e: rig_core::sync::SyncError) -> RpcError {
     RpcError::failed(e.to_string())
+}
+
+/// Reads the project's files only; it need not be in the project list.
+async fn audit_project(path: String) -> Result<AuditReport, RpcError> {
+    let root = PathBuf::from(path);
+    if !root.is_absolute() {
+        return Err(RpcError::invalid_params("the path must be absolute"));
+    }
+    blocking(move || rig_core::audit::audit(&root).map_err(|e| RpcError::failed(e.to_string())))
+        .await
 }
 
 /// Runs blocking file work off the async threads.

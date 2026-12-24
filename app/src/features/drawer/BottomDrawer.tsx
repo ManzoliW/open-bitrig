@@ -14,6 +14,7 @@ import { LogActions, LogView, useLogControls } from "../build/LogView";
 import { countIssues, matchesFilter, type IssueFilter } from "../build/issues";
 import { splitLog } from "../build/logText";
 import { StatusIcon } from "../build/status";
+import { AuditActions, AuditPanel, useAudit } from "../audit/AuditPanel";
 import { FixButton } from "../fix/FixButton";
 import { showDrawer, toggleDrawer, useDrawer, type DrawerTab } from "./drawerState";
 import "../build/build.css";
@@ -39,6 +40,7 @@ export function BottomDrawer() {
   const [filter, setFilter] = useState<IssueFilter>("all");
   const buildControls = useLogControls();
   const appControls = useLogControls();
+  const audit = useAudit();
 
   // Ctrl+J, except in a terminal, where agents read it as a newline.
   useEffect(() => {
@@ -85,6 +87,7 @@ export function BottomDrawer() {
     { id: "issues", label: `Issues (${counts.errors + counts.warnings})` },
     { id: "build", label: hasApp || job?.info.kind === "build" || !job ? "Build log" : "Log" },
     ...(hasApp ? [{ id: "app" as const, label: "App log" }] : []),
+    { id: "audit", label: "Audit" },
   ];
 
   const header = (
@@ -106,7 +109,7 @@ export function BottomDrawer() {
           </button>
         ))}
       </div>
-      {job && (
+      {job && tab !== "audit" && (
         <span className="drawer-job muted" title={`${job.info.project} on ${job.info.node}`}>
           <StatusIcon status={job.info.status} size={12} />
           <span className="drawer-job-title">
@@ -143,6 +146,7 @@ export function BottomDrawer() {
           label={`Send ${fixable} ${fixable === 1 ? "issue" : "issues"} to agent`}
         />
       )}
+      {drawer.open && tab === "audit" && <AuditActions audit={audit} />}
       {drawer.open && tab === "build" && <LogActions controls={buildControls} />}
       {drawer.open && tab === "app" && <LogActions controls={appControls} />}
       <IconTooltip label={drawer.open ? "Hide the drawer (Ctrl+J)" : "Show the drawer (Ctrl+J)"}><button
@@ -158,7 +162,7 @@ export function BottomDrawer() {
   if (!drawer.open) return <section className="drawer collapsed">{header}</section>;
 
   // Nothing to show yet: one line, not a tall empty panel.
-  if (!job) {
+  if (!job && tab !== "audit") {
     return (
       <section className="drawer">
         {header}
@@ -168,7 +172,9 @@ export function BottomDrawer() {
   }
 
   let body;
-  if (tab === "issues") {
+  if (tab === "audit" || !job) {
+    body = <AuditPanel audit={audit} />;
+  } else if (tab === "issues") {
     body = (
       <IssuesList
         diagnostics={job.diagnostics}

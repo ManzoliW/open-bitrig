@@ -87,9 +87,9 @@ pub(crate) async fn run(
     let output = match tokio::time::timeout(limit, child.wait_with_output()).await {
         Ok(output) => output?,
         Err(_) => {
-            return Err(AndroidError::Tool {
+            return Err(AndroidError::Timeout {
                 tool,
-                message: format!("no answer after {} s", limit.as_secs()),
+                after_s: limit.as_secs(),
             });
         }
     };

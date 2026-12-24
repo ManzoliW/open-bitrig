@@ -10,7 +10,7 @@ use rig_proto::methods::{
 };
 
 /// rigd runs in another folder, so relative paths are resolved here.
-fn params(path: &Path) -> anyhow::Result<ProjectPathParams> {
+pub fn params(path: &Path) -> anyhow::Result<ProjectPathParams> {
     let path =
         std::path::absolute(path).with_context(|| format!("cannot resolve {}", path.display()))?;
     Ok(ProjectPathParams {

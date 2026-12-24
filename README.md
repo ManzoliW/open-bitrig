@@ -43,22 +43,44 @@ Components, or `xcodebuild -downloadPlatform iOS`.
 
 ## Set up
 
-1. Start `rigd` on both machines and leave it running (a terminal, or a login
-   item). It stays on localhost until a machine is paired.
+1. Start `rigd` on both machines and leave it running: in a terminal, or at
+   every login with `rig service install` (see below). It stays on localhost
+   until a machine is paired.
 2. On the Mac: `rig pair`, which prints a one-time code.
 3. On the computer you code on: `rig node add <mac name or IP> <code>`, then
    `rig node list` shows it connected.
 4. Try it: `rig build path/to/app` and `rig run path/to/app` (see below), or
    `rig ui` for the app in your browser.
 
-On a Mac that sleeps, run `rigd` under `caffeinate -i rigd` while you work.
+On a Mac that sleeps, run `rigd` under `caffeinate -i rigd` while you work, or
+install it with `--keep-awake`.
+
+### Start rigd at login
+
+```sh
+rig service install                # at every login, and now if none is running
+rig service install --keep-awake   # a Mac build node: it does not sleep by itself
+rig service status                 # whether it is set up and running, and its log
+rig service restart                # after an upgrade; stops its agents
+rig service uninstall              # stops it, with its agents, and removes it
+```
+
+It needs no administrator rights: a LaunchAgent on macOS, a systemd user unit
+on Linux, the user's Run key on Windows (no console window). On macOS and
+Linux, install it from a terminal where your agents work: it copies that
+terminal's `PATH` and Android, Java and Xcode variables, so run it again
+(then `restart`) after changing them. API keys are not copied; add one with
+`--env NAME`. A `rigd` that already runs is left alone, and the service waits
+while another has the port. The log is `~/.rig/logs/rigd-service.log`. It is
+new, and not yet tried on real logins: see
+[docs/decisions/021-start-at-login.md](docs/decisions/021-start-at-login.md).
 
 Testing the release candidate: see [docs/TESTERS.md](docs/TESTERS.md) (install, pair, try HelloRig and the agent tools, report problems).
 
 ## Coding agents (MCP)
 
 `rig mcp` gives an agent the tools `build`, `run`, `screenshot`, `logs`,
-`simulators` and `stop`, and for the running iOS app `snapshot`, `tap`,
+`simulators`, `stop` and `audit`, and for the running app `snapshot`, `tap`,
 `fill`, `type`, `scroll` and `wait`. Register it in the project's folder;
 paths in arguments and errors are relative to it.
 
@@ -75,6 +97,22 @@ them, then calls `run` and `screenshot` to look at the result, and
 be running and a Mac paired; the tools say so when not. For foldable
 layouts, `run` takes `device: "iphone-duo"` and `screenshot` takes
 `display: "cover"` or `"inner"` (see below).
+
+### Skills
+
+Task guides that teach an agent to work with these tools: port a screen
+between SwiftUI and Jetpack Compose (both ways), or test an app from a
+plain-language scenario.
+
+```sh
+rig skills list
+rig skills install                             # this project, Claude Code and Codex
+rig skills install --user --agent claude       # all your projects
+```
+
+They go to `.claude/skills` (Claude Code) and `.agents/skills` (Codex). Run it
+again after updating rig; files you changed are kept unless you pass
+`--force`.
 
 ## Build from source
 
@@ -114,6 +152,18 @@ rebuilding, or install a copy for daily use with
 cargo run -p rigd           # start the daemon (Ctrl-C stops it)
 cargo run -p rig-cli -- status
 ```
+
+## Start a new app
+
+```sh
+rig new "My App" --id com.you.myapp                      # SwiftUI, in MyApp/
+rig new "My App" --template android --id com.you.myapp   # Kotlin
+rig run MyApp                                            # Android: --target android-emu
+```
+
+The folder must be new or empty (give another one after the name). rig makes
+it a git repository unless it is inside one. See
+[docs/decisions/022-templates-and-skills.md](docs/decisions/022-templates-and-skills.md).
 
 ## App and browser
 
@@ -233,7 +283,7 @@ simulator's screen live (a few frames a second, when it changes).
 
 ### Driving the app
 
-rig reads the running iOS app's screen as accessibility elements and acts
+rig reads the running app's screen as accessibility elements and acts
 on them, from the CLI, from agents (MCP) and from the preview:
 
 ```sh
@@ -252,15 +302,32 @@ rig wait "Hello, Ada!" --timeout 10     # until it shows (or --gone)
 
 In the app's preview, a click taps where it lands, typing goes to the
 focused field and the wheel scrolls (on an iPhone Duo, in the display shown,
-while it lies flat). It works on any Mac, including an old
+while it lies flat).
+
+**iOS.** It works on any Mac, including an old
 Intel one, and also where the simulator draws its screen black. rig loads
 a small helper into the Debug app it runs, which does all this through
 UIKit's accessibility calls (switching accessibility on, as UI tests do);
 your code doesn't change. Limits: only
 the app's own windows (no system alerts or keyboard), default actions
-rather than touches (no long press or drag), and iOS only for now. Off with
+rather than touches (no long press or drag). Off with
 `ui_control = false` under `[node]` on the Mac. See
 [docs/decisions/014-sim-input.md](docs/decisions/014-sim-input.md).
+
+**Android.** The same commands work on emulators and on phones plugged in
+with USB debugging on, through your own `adb` (`uiautomator dump` and `input`),
+with nothing added to the app. This is new and has not run on a real device
+yet; please report what you see. What differs:
+
+- It reads and drives whatever is in front, other apps and system dialogs
+  included. A phone is only picked by itself when a run is going on it.
+- `--id` is the view's resource id (`save` for `R.id.save`), `--at` is in
+  pixels, as in `rig shot`, and `rig press back` goes back.
+- Typing takes one line of plain ASCII: `José` or an emoji is refused.
+- A snapshot takes a second or more, and fails while an animation plays.
+
+`ui_control = false` under `[node]` on this machine turns it off. See
+[docs/decisions/020-android-ui-control.md](docs/decisions/020-android-ui-control.md).
 
 ### iPhone Duo layouts, on any Mac
 
@@ -303,6 +370,23 @@ app draws its own windows on the CPU, and the preview, `rig shot` and MCP
 screenshots show those frames, Duo runs included. Not shown: the status
 bar, the keyboard and anything drawn with Metal (games, maps, video). See
 [docs/decisions/013-cpu-preview.md](docs/decisions/013-cpu-preview.md).
+
+## Checking a project before a store upload
+
+```sh
+rig audit examples/HelloRig   # or an Android project, or a folder with both
+# examples/HelloRig/HelloRig.xcodeproj/project.pbxproj: error: the app has no app icon [ios.icon]
+#   fix: ...
+```
+
+It reads the project's files on this machine, with no Mac and no store
+account, for problems that commonly get an app refused at upload or rejected:
+versions, IDs, icons, SDK levels, usage descriptions, the privacy manifest,
+permissions, placeholder text and local URLs. It exits with 1 when there are
+errors (`--strict`: warnings too) and 2 when it could not run; `--json`
+prints the report. The web UI has it in the drawer's Audit tab. "No known
+problems found" does not mean a store will accept the app. All checks and
+their sources: [docs/decisions/019-project-audit.md](docs/decisions/019-project-audit.md).
 
 ## Agents
 
@@ -386,7 +470,7 @@ bind = "0.0.0.0"     # the node listener, for paired machines (TLS)
 port = 7421
 discovery = true     # mDNS: advertise this node, find others
 cpu_preview = false  # Mac node: draw the app on the CPU for the preview (old GPUs)
-ui_control = true    # Mac node: let rig read and drive the running app (rig tap, MCP tap)
+ui_control = true    # let rig read and drive the app on this machine's simulators and Android devices
 
 [log]
 level = "info"       # RUST_LOG overrides this
@@ -403,6 +487,8 @@ level = "info"       # RUST_LOG overrides this
 | `crates/rig-mcp` | MCP stdio server for coding agents |
 | `crates/rigd` | The daemon binary |
 | `crates/rig-cli` | The `rig` binary |
+| `skills` | Task guides for coding agents, built into `rig` (`rig skills`) |
+| `examples` | Sample apps; HelloRig and HelloRigAndroid are also `rig new`'s templates |
 | `app/src` | The web UI (React + xterm.js), shared by the desktop app and browsers: `shell/` lays out the window and holds shared state, `features/` has one folder per area (toolbar, sidebar, agents, build, drawer, preview, statusbar, palette, onboarding, fix, desktop) |
 | `app/src/proto` | Generated TypeScript protocol types and method map (do not edit) |
 | `app/src-tauri` | The desktop app's Tauri shell (its own Cargo workspace) |

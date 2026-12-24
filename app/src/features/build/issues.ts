@@ -3,9 +3,15 @@
 
 import type { Diagnostic } from "../../proto/Diagnostic";
 
+/** What the list shows: a build's diagnostic, or an audit's finding with a note severity and a fix. */
+export type Issue = Omit<Diagnostic, "severity"> & {
+  severity: Diagnostic["severity"] | "info";
+  fix?: string;
+};
+
 export type IssueFilter = "all" | "errors" | "warnings";
 
-export type IssueGroup = {
+export type IssueGroup<T extends Issue = Diagnostic> = {
   /** Unique per group: the file as rigd reported it, or "" without a file. */
   key: string;
   /** The file's name, or `null` for issues without a file. */
@@ -14,10 +20,10 @@ export type IssueGroup = {
   dir: string;
   errors: number;
   warnings: number;
-  items: Diagnostic[];
+  items: T[];
 };
 
-export function matchesFilter(d: Diagnostic, filter: IssueFilter): boolean {
+export function matchesFilter(d: Issue, filter: IssueFilter): boolean {
   if (filter === "errors") return d.severity === "error";
   if (filter === "warnings") return d.severity === "warning";
   return true;
@@ -28,14 +34,14 @@ function splitPath(file: string): { dir: string; name: string } {
   return { dir: cut < 0 ? "" : file.slice(0, cut), name: file.slice(cut + 1) };
 }
 
-const rank = (d: Diagnostic) => (d.severity === "error" ? 0 : 1);
+const rank = (d: Issue) => ["error", "warning", "info"].indexOf(d.severity);
 
 /**
  * Groups by file: files with errors first, then by name; issues without a
  * file last. Inside a file: errors first, then by line and column.
  */
-export function groupIssues(diagnostics: Diagnostic[], filter: IssueFilter = "all"): IssueGroup[] {
-  const groups = new Map<string, IssueGroup>();
+export function groupIssues<T extends Issue>(diagnostics: T[], filter: IssueFilter = "all"): IssueGroup<T>[] {
+  const groups = new Map<string, IssueGroup<T>>();
   for (const d of diagnostics) {
     if (!matchesFilter(d, filter)) continue;
     const file = d.file ?? d.path ?? "";
@@ -47,7 +53,7 @@ export function groupIssues(diagnostics: Diagnostic[], filter: IssueFilter = "al
     }
     group.items.push(d);
     if (d.severity === "error") group.errors++;
-    else group.warnings++;
+    else if (d.severity === "warning") group.warnings++;
   }
   const list = [...groups.values()];
   for (const g of list) {
@@ -63,18 +69,18 @@ export function groupIssues(diagnostics: Diagnostic[], filter: IssueFilter = "al
   });
 }
 
-export function countIssues(diagnostics: Diagnostic[]) {
+export function countIssues(diagnostics: Issue[]) {
   let errors = 0;
   let warnings = 0;
   for (const d of diagnostics) {
     if (d.severity === "error") errors++;
-    else warnings++;
+    else if (d.severity === "warning") warnings++;
   }
   return { errors, warnings };
 }
 
 /** `line:col`, `line` or "" for a diagnostic. */
-export function lineCol(d: Diagnostic): string {
+export function lineCol(d: Issue): string {
   if (d.line === undefined) return "";
   return d.column === undefined ? `${d.line}` : `${d.line}:${d.column}`;
 }
@@ -84,7 +90,7 @@ export function lineCol(d: Diagnostic): string {
  * a fork that registers the scheme), or `null` when the file is not on this
  * machine (`path` is set only for files inside the synced project).
  */
-export function editorLink(d: Diagnostic): string | null {
+export function editorLink(d: Issue): string | null {
   if (!d.path) return null;
   let path = d.path.replace(/\\/g, "/");
   if (!path.startsWith("/")) path = "/" + path;

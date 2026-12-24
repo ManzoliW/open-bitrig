@@ -36,27 +36,57 @@ pub(crate) fn adb_devices(out: &str) -> Vec<AdbDevice> {
         if line.is_empty() || line.starts_with("List of devices") || line.starts_with('*') {
             continue;
         }
-        let mut words = line.split_whitespace();
-        let Some(serial) = words.next() else { continue };
-        let rest: Vec<&str> = words.collect();
-        let Some(first) = rest.first() else { continue };
-        let state = if *first == "no" && rest.get(1) == Some(&"permissions") {
-            "no permissions".to_owned()
-        } else {
-            (*first).to_owned()
+        let Some((serial, state, rest)) = serial_and_state(line) else {
+            continue;
         };
         let model = rest
-            .iter()
+            .split_whitespace()
             .find_map(|w| w.strip_prefix("model:"))
             .filter(|m| !m.is_empty())
             .map(str::to_owned);
         devices.push(AdbDevice {
             serial: serial.to_owned(),
-            state,
+            state: state.to_owned(),
             model,
         });
     }
     devices
+}
+
+/// adb's words for a device's state.
+const STATES: [&str; 11] = [
+    "device",
+    "offline",
+    "unauthorized",
+    "authorizing",
+    "connecting",
+    "no permissions",
+    "recovery",
+    "sideload",
+    "bootloader",
+    "rescue",
+    "host",
+];
+
+/// Splits a line at its state. A serial found over Wi-Fi can hold spaces
+/// (`adb-R58M-x1Y2 (2)._adb-tls-connect._tcp`), so the state is the first
+/// word adb uses for one; else the second word.
+fn serial_and_state(line: &str) -> Option<(&str, &str, &str)> {
+    for (at, _) in line.match_indices(char::is_whitespace) {
+        let after = line[at..].trim_start();
+        let state = STATES.into_iter().find(|state| {
+            after
+                .strip_prefix(state)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
+        });
+        if let Some(state) = state {
+            return Some((line[..at].trim_end(), state, &after[state.len()..]));
+        }
+    }
+    let (serial, rest) = line.split_once(char::is_whitespace)?;
+    let rest = rest.trim_start();
+    let (state, rest) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+    Some((serial, state, rest))
 }
 
 /// rig's word for a state adb reports (an online device is `Booted` or
@@ -76,6 +106,61 @@ pub(crate) fn state_label(adb_state: &str) -> String {
             }
         }
     }
+}
+
+/// What to do about a device adb has just failed to reach, from its error
+/// (`error: device unauthorized.`, `error: device 'R58M' not found`).
+pub(crate) fn device_trouble(message: &str, serial: &str) -> Option<String> {
+    let error = message.lines().map(str::trim).find_map(|l| {
+        l.strip_prefix("error: ")
+            .or_else(|| l.strip_prefix("adb: "))
+    })?;
+    // It goes on with the APK's path, which can hold any of these words.
+    if error.starts_with("failed to install") {
+        return None;
+    }
+    if error.contains("unauthorized") {
+        crate::trouble(serial, "Unauthorized")
+    } else if error.contains("still authorizing") || error.contains("still connecting") {
+        crate::trouble(serial, "Connecting")
+    } else if error.contains("offline") && serial.starts_with("emulator-") {
+        Some(format!(
+            "{serial} is offline: it may still be starting; try again in a while, or restart it"
+        ))
+    } else if error.contains("offline") {
+        crate::trouble(serial, "Offline")
+    } else if error.contains("no permissions") || error.contains("insufficient permissions") {
+        crate::trouble(serial, "NoPermissions")
+    } else if error.contains(&format!("device '{serial}' not found")) || error == "closed" {
+        Some(format!(
+            "{serial} is not connected any more: check its cable or Wi-Fi, and see `rig sim list`"
+        ))
+    } else {
+        None
+    }
+}
+
+/// `adb install`'s error, with what to do about those a phone gives.
+pub(crate) fn install_failure(said: &str, package: &str) -> String {
+    let what = if said.contains("INSTALL_FAILED_UPDATE_INCOMPATIBLE") {
+        format!(
+            "\nThe device has {package} signed with another key (from a store, or another \
+             computer): uninstall it there first (its data goes too)"
+        )
+    } else if said.contains("INSTALL_FAILED_VERSION_DOWNGRADE") {
+        format!("\nThe device has a newer version of {package}: uninstall it there first")
+    } else if said.contains("INSTALL_FAILED_USER_RESTRICTED") {
+        "\nThe device refused: accept its install prompt, or turn on \"Install via USB\" in its \
+         Developer options"
+            .to_owned()
+    } else if said.contains("INSTALL_FAILED_INSUFFICIENT_STORAGE") {
+        "\nThe device is out of space".to_owned()
+    } else if said.contains("INSTALL_FAILED_OLDER_SDK") {
+        "\nThe device's Android is older than the app's minSdk".to_owned()
+    } else {
+        String::new()
+    };
+    format!("install failed: {}{what}", said.trim())
 }
 
 /// `emulator -list-avds`: one name per line; newer emulators may add log
@@ -539,6 +624,64 @@ emulator-5556          offline transport_id:2\n\
         assert_eq!(state_label("offline"), "Offline");
         assert_eq!(state_label("recovery"), "Recovery");
         assert!(adb_devices("List of devices attached\r\n\r\n").is_empty());
+    }
+
+    #[test]
+    fn adb_devices_over_wifi() {
+        let out = "adb-R58M123ABC-x1Y2z3 (2)._adb-tls-connect._tcp device product:o1s model:SM_G991B device:o1s transport_id:7\n\
+192.168.1.20:5555      offline transport_id:8\n\
+X1                     strange transport_id:9\n\
+X2\tdevice\n";
+        let d = adb_devices(out);
+        let seen: Vec<_> = d.iter().map(|d| (&*d.serial, &*d.state)).collect();
+        assert_eq!(
+            seen,
+            [
+                ("adb-R58M123ABC-x1Y2z3 (2)._adb-tls-connect._tcp", "device"),
+                ("192.168.1.20:5555", "offline"),
+                ("X1", "strange"),
+                ("X2", "device"),
+            ]
+        );
+        assert_eq!(d[0].model.as_deref(), Some("SM_G991B"));
+    }
+
+    #[test]
+    fn troubles_say_what_to_do() {
+        for (message, says) in [
+            (
+                "error: device unauthorized.\nThis adb server's $ADB_VENDOR_KEYS is not set",
+                "R58M has not allowed this computer",
+            ),
+            ("error: device offline", "R58M is offline"),
+            ("adb: device 'R58M' not found", "not connected any more"),
+            ("error: device 'R58M' not found", "not connected any more"),
+            ("error: closed", "not connected any more"),
+            (
+                "error: insufficient permissions for device: user in plugdev group",
+                "udev rules",
+            ),
+        ] {
+            let trouble = device_trouble(message, "R58M").unwrap();
+            assert!(trouble.contains(says), "{trouble}");
+        }
+        let emulator = device_trouble("error: device offline", "emulator-5554").unwrap();
+        assert!(emulator.contains("still be starting"), "{emulator}");
+        assert_eq!(device_trouble("exited with exit status: 1", "R58M"), None);
+        assert_eq!(device_trouble("Killed", "R58M"), None);
+        // The APK's path is no news about the device.
+        let install = "adb: failed to install /src/offline-notes/app.apk: Failure [X]";
+        assert_eq!(device_trouble(install, "R58M"), None);
+
+        let failed = "adb: failed to install app.apk: Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE: \
+                      signatures do not match]";
+        let says = install_failure(failed, "a.b");
+        assert!(says.contains("signatures do not match"), "{says}");
+        assert!(says.contains("uninstall it there first"), "{says}");
+        assert_eq!(
+            install_failure("Failure [X]\n", "a.b"),
+            "install failed: Failure [X]"
+        );
     }
 
     #[test]

@@ -1,0 +1,4 @@
+#!/bin/sh
+# Stands in for `aapt2 dump badging` (see tests/fake_adb.rs).
+echo "package: name='dev.rig.hellorig' versionCode='1' versionName='1.0'"
+echo "launchable-activity: name='dev.rig.hellorig.Main\$Inner'  label='HelloRig' icon=''"

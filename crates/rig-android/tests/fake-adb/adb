@@ -1,0 +1,104 @@
+#!/bin/sh
+# Stands in for adb and one phone (see tests/fake_adb.rs). Files beside the
+# made-up SDK change what it does:
+#   unauthorized, offline  the phone is in that state
+#   busy                   uiautomator never gets an idle screen
+#   refused                the phone has the app signed with another key
+#   gone                   the phone was unplugged
+#   dropped                logcat's connection breaks, the phone stays
+#   quit                   the app is not running (am force-stop makes it)
+sdk=$(dirname "$0")/..
+sdk=$(cd "$sdk" && pwd)
+# This script's own folder, past the link the tests make to it.
+fixtures=$(dirname "$(readlink "$0")")/../../fixtures
+
+state=device
+[ -e "$sdk/unauthorized" ] && state=unauthorized
+[ -e "$sdk/offline" ] && state=offline
+
+case "$1" in
+start-server) exit 0 ;;
+devices)
+    echo "List of devices attached"
+    echo "R58M123ABC             $state usb:1-1 model:Fake_Phone transport_id:1"
+    exit 0
+    ;;
+esac
+
+[ "$1" = -s ] && shift 2
+if [ -e "$sdk/gone" ]; then
+    echo "error: device 'R58M123ABC' not found" >&2
+    exit 1
+fi
+case "$state" in
+unauthorized)
+    echo "error: device unauthorized." >&2
+    echo "This adb server's \$ADB_VENDOR_KEYS is not set" >&2
+    exit 1
+    ;;
+offline)
+    echo "error: device offline" >&2
+    exit 1
+    ;;
+esac
+
+case "$1" in
+install)
+    if [ -e "$sdk/refused" ]; then
+        echo "adb: failed to install $3: Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE]" >&2
+        exit 1
+    fi
+    echo Success
+    exit 0
+    ;;
+logcat)
+    echo "I/HelloRig( 4242): HelloRig started"
+    while [ ! -e "$sdk/gone" ] && [ ! -e "$sdk/dropped" ]; do sleep 0.2; done
+    exit 1
+    ;;
+exec-out)
+    printf '[Warning] Multiple displays were found\n\211PNG\r\n\032\nrest'
+    exit 0
+    ;;
+shell) shift ;;
+*)
+    echo "adb: unknown command $1" >&2
+    exit 1
+    ;;
+esac
+
+# The device: its tools, and /data/local/tmp in the made-up SDK.
+getprop() {
+    echo "[ro.build.version.release]: [14]"
+    echo "[ro.build.version.sdk]: [34]"
+    echo "[ro.product.model]: [Fake Phone]"
+    echo "[sys.boot_completed]: [1]"
+}
+dumpsys() {
+    echo "Display: mDisplayId=0"
+    echo "  init=1080x2400 420dpi cur=1080x2400 app=1080x2274"
+}
+date() { echo 1700000000; }
+am() {
+    printf '%s|' "$@" >>"$sdk/am"
+    echo >>"$sdk/am"
+    if [ "$1" = force-stop ]; then touch "$sdk/quit"; else rm -f "$sdk/quit"; fi
+}
+pidof() { [ ! -e "$sdk/quit" ] && echo 4242; }
+uiautomator() {
+    echo dump >>"$sdk/dumps"
+    if [ -e "$sdk/busy" ]; then
+        echo "ERROR: could not get idle state." >&2
+    else
+        cp "$fixtures/uiautomator-views.xml" "$2"
+        echo "UI hierchary dumped to: $2"
+    fi
+}
+input() {
+    printf '%s|' "$@" >>"$sdk/inputs"
+    echo >>"$sdk/inputs"
+}
+
+# As adb does: the arguments joined with spaces, read again by a shell.
+line=$(printf '%s' "$*" | sed "s#/data/local/tmp#$sdk#g")
+eval "$line"

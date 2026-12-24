@@ -381,6 +381,13 @@ a.issue-row:focus-visible {
 .issue-icon.warning {
   color: var(--yellow);
 }
+.issue-icon.info {
+  color: var(--muted);
+}
+.issue-fix {
+  display: block;
+  font-size: 12px;
+}
 .issue-message {
   flex: 1;
   min-width: 0;

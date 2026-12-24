@@ -16,6 +16,7 @@ import type { AgentPrResult } from "./AgentPrResult";
 import type { AgentResizeParams } from "./AgentResizeParams";
 import type { AgentShipInfoResult } from "./AgentShipInfoResult";
 import type { AgentSpawnParams } from "./AgentSpawnParams";
+import type { AuditReport } from "./AuditReport";
 import type { AuthParams } from "./AuthParams";
 import type { AuthResult } from "./AuthResult";
 import type { BuildStartParams } from "./BuildStartParams";
@@ -102,6 +103,7 @@ export type Methods = {
   "project.open": { params: ProjectPathParams; result: Project };
   "project.list": { params: null; result: Array<Project> };
   "project.close": { params: ProjectPathParams; result: null };
+  "project.audit": { params: ProjectPathParams; result: AuditReport };
   "pair.start": { params: null; result: PairingCode };
   "pair.claim": { params: PairClaimParams; result: PairClaimResult };
   "node.add": { params: NodeAddParams; result: NodeEntry };

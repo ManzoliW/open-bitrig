@@ -30,7 +30,7 @@ pub fn format_diagnostic(d: &Diagnostic, cwd: Option<&Path>) -> String {
 
 /// `path` under `cwd`, also when one of them went through a link (on
 /// macOS, `/var` is `/private/var`).
-fn relative(path: &Path, cwd: &Path) -> Option<String> {
+pub(crate) fn relative(path: &Path, cwd: &Path) -> Option<String> {
     let under = |cwd: &Path| {
         path.strip_prefix(cwd)
             .ok()

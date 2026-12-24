@@ -1634,13 +1634,18 @@ version = "0.1.0-rc.5"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
+ "blake3",
  "clap",
  "crossterm",
+ "dirs",
  "futures-util",
+ "rig-android",
+ "rig-apple",
  "rig-core",
  "rig-mcp",
  "rig-proto",
  "serde_json",
+ "tempfile",
  "tokio",
  "tracing",
 ]

@@ -18,8 +18,9 @@ use rig_proto::frame::{FrameKind, decode_frame};
 use rig_proto::methods::{
     JobDone, JobDoneParams, JobGet, JobIdParams, JobLog, JobLogParams, JobStatus, LAUNCH_MARK,
     NodeInfoMethod, NodeParams, NotificationMethod, PLATFORM_ANDROID, RunStart, RunStartParams,
-    RunStop, Severity, SimBoot, SimList, SimParams, SimScreenshot, SimStreamStart, SimStreamStop,
-    StreamParams, TARGET_ANDROID_DEVICE, TARGET_ANDROID_EMU,
+    RunStop, Severity, SimAct, SimActParams, SimBoot, SimList, SimParams, SimScreenshot,
+    SimSnapshot, SimStreamStart, SimStreamStop, SimWait, SimWaitParams, StreamParams,
+    TARGET_ANDROID_DEVICE, TARGET_ANDROID_EMU, UiAction, UiTarget,
 };
 use rig_proto::rpc::Notification;
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -28,10 +29,14 @@ const PNG_MAGIC: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
 
 /// A rigd called `pc`, with no Mac paired and a replayed Android SDK.
 async fn pc() -> (Server, Client) {
+    pc_with(Android::replay()).await
+}
+
+async fn pc_with(android: Android) -> (Server, Client) {
     let server = start_with(|s| {
         s.with_name("pc")
             .with_xcode(None)
-            .with_android(Some(Android::replay()))
+            .with_android(Some(android))
     })
     .await;
     let client = Client::connect(&server.url, &server.token).await.unwrap();
@@ -317,4 +322,207 @@ async fn unknown_targets_are_refused() {
         .await
         .unwrap_err();
     assert!(error.to_string().contains("unknown target"), "{error}");
+}
+
+fn on(simulator: &str) -> SimParams {
+    SimParams {
+        node: None,
+        simulator: Some(simulator.to_owned()),
+    }
+}
+
+async fn act(pc: &Client, action: UiAction) -> Result<String, String> {
+    pc.call::<SimAct>(SimActParams {
+        node: None,
+        simulator: None,
+        action,
+    })
+    .await
+    .map(|acted| acted.done)
+    .map_err(|e| e.to_string())
+}
+
+#[tokio::test]
+async fn reads_and_drives_the_running_android_app() {
+    let (_server, pc) = pc().await;
+    let repo = android_repo();
+    let mut notes = pc.take_notifications().unwrap();
+    let job = pc
+        .call::<RunStart>(run_params(repo.path(), Some(TARGET_ANDROID_EMU)))
+        .await
+        .unwrap();
+    listen(&mut notes, &job.id, |log, _| {
+        log.contains("HelloRig started")
+    })
+    .await;
+
+    // No simulator named: the run's.
+    let shot = pc.call::<SimSnapshot>(SimParams::default()).await.unwrap();
+    assert_eq!(shot.simulator.udid, "emulator-5554");
+    assert_eq!(shot.tree.app, "dev.rig.hellorig");
+    let text = shot.tree.to_string();
+    assert!(
+        text.contains("button \"Tapped 0 times\" [ref=e2]"),
+        "{text}"
+    );
+
+    let done = act(
+        &pc,
+        UiAction::Tap {
+            target: UiTarget::by_ref("e2"),
+        },
+    )
+    .await;
+    assert_eq!(done.unwrap(), "tapped button \"Tapped 0 times\"");
+    listen(&mut notes, &job.id, |log, _| log.contains("tapped 1 times")).await;
+    // A click on the preview, on the same button.
+    let click = UiTarget {
+        x: Some(0.5),
+        y: Some(0.23),
+        relative: true,
+        ..UiTarget::default()
+    };
+    assert_eq!(
+        act(&pc, UiAction::Tap { target: click }).await.unwrap(),
+        "tapped 540, 552"
+    );
+    listen(&mut notes, &job.id, |log, _| log.contains("tapped 2 times")).await;
+
+    // The button of that snapshot says something else by now.
+    let stale = act(
+        &pc,
+        UiAction::Tap {
+            target: UiTarget::by_ref("e2"),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        stale.contains("e2 is gone (or from an older snapshot); take a new snapshot"),
+        "{stale}"
+    );
+
+    let fill = |text: &str| UiAction::Fill {
+        target: UiTarget {
+            id: Some("name".into()),
+            ..UiTarget::default()
+        },
+        text: text.into(),
+    };
+    let refused = act(&pc, fill("Zoë")).await.unwrap_err();
+    assert!(refused.contains("ASCII only"), "{refused}");
+    act(&pc, fill("Ada")).await.unwrap();
+    let wait = |text: &str, gone: bool| SimWaitParams {
+        node: None,
+        simulator: None,
+        text: text.to_owned(),
+        gone,
+        timeout_ms: Some(600),
+    };
+    pc.call::<SimWait>(wait("Hello, Ada!", false))
+        .await
+        .unwrap();
+    pc.call::<SimWait>(wait("Hello, rig!", true)).await.unwrap();
+    let never = pc
+        .call::<SimWait>(wait("Goodbye", false))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(never.contains("did not appear in 0.6 s"), "{never}");
+    assert!(never.contains("text \"Hello, Ada!\""), "{never}");
+    act(
+        &pc,
+        UiAction::Press {
+            key: "return".into(),
+        },
+    )
+    .await
+    .unwrap();
+    listen(&mut notes, &job.id, |log, _| log.contains("submitted Ada")).await;
+}
+
+#[tokio::test]
+async fn ui_control_can_be_turned_off_here_too() {
+    let server = start_with(|s| {
+        s.with_xcode(None)
+            .with_android(Some(Android::replay()))
+            .with_node_config(rig_core::config::NodeConfig {
+                ui_control: false,
+                ..rig_core::config::NodeConfig::default()
+            })
+    })
+    .await;
+    let pc = Client::connect(&server.url, &server.token).await.unwrap();
+    let error = pc
+        .call::<SimSnapshot>(SimParams::default())
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("UI control is off"), "{error}");
+}
+
+#[tokio::test]
+async fn runs_shows_drives_and_stops_on_a_phone() {
+    let (_server, pc) = pc_with(Android::replay_with_phones()).await;
+    let repo = android_repo();
+    let mut notes = pc.take_notifications().unwrap();
+    let job = pc
+        .call::<RunStart>(run_params(repo.path(), Some(TARGET_ANDROID_DEVICE)))
+        .await
+        .unwrap();
+    let phone = job.simulator.clone().unwrap();
+    assert_eq!(phone.udid, "R58M123ABC");
+    listen(&mut notes, &job.id, |log, _| {
+        log.contains("HelloRig started")
+    })
+    .await;
+
+    let shot = pc.call::<SimScreenshot>(on(&phone.udid)).await.unwrap();
+    assert_eq!(shot.simulator, phone);
+    let stream = pc.call::<SimStreamStart>(on(&phone.udid)).await.unwrap();
+    assert_eq!(stream.simulator, phone);
+    // The run's phone, though an emulator is up too.
+    let tree = pc.call::<SimSnapshot>(SimParams::default()).await.unwrap();
+    assert_eq!(tree.simulator, phone);
+    act(
+        &pc,
+        UiAction::Tap {
+            target: UiTarget::by_text("Tapped"),
+        },
+    )
+    .await
+    .unwrap();
+    listen(&mut notes, &job.id, |log, _| log.contains("tapped 1 times")).await;
+
+    pc.call::<RunStop>(JobIdParams {
+        job_id: job.id.clone(),
+    })
+    .await
+    .unwrap();
+    let (_, done) = listen(&mut notes, &job.id, |_, done| done.is_some()).await;
+    assert_eq!(done.unwrap().status, JobStatus::Cancelled);
+}
+
+#[tokio::test]
+async fn phones_that_are_not_ready_say_what_to_do() {
+    let (_server, pc) = pc_with(Android::replay_with_phones()).await;
+    let repo = android_repo();
+    for (id, says) in [
+        ("ZY22LOCKED", "Allow USB debugging?"),
+        ("192.168.1.20:5555", "is offline"),
+    ] {
+        let run = RunStartParams {
+            simulator: Some(id.into()),
+            ..run_params(repo.path(), None)
+        };
+        for error in [
+            pc.call::<RunStart>(run).await.unwrap_err(),
+            pc.call::<SimBoot>(on(id)).await.unwrap_err(),
+            pc.call::<SimScreenshot>(on(id)).await.unwrap_err(),
+            pc.call::<SimStreamStart>(on(id)).await.unwrap_err(),
+            pc.call::<SimSnapshot>(on(id)).await.unwrap_err(),
+        ] {
+            assert!(error.to_string().contains(says), "{error}");
+        }
+    }
 }
