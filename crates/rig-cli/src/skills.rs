@@ -183,6 +183,10 @@ fn install_one(dir: &Path, text: &str, force: bool) -> std::io::Result<Outcome> 
         std::fs::create_dir_all(dir)?;
         std::fs::write(&file, text.replace("\r\n", "\n"))?;
     }
+    // A cloned repository may hold a link here: replace it, not its target.
+    if stamp.is_symlink() {
+        std::fs::remove_file(&stamp)?;
+    }
     std::fs::write(&stamp, format!("{wanted}\n"))?;
     Ok(outcome)
 }
@@ -298,5 +302,19 @@ mod tests {
         // A skill of the user's own by the same name.
         std::fs::remove_file(dir.join(STAMP)).unwrap();
         assert_eq!(install_one(&dir, "four\n", false).unwrap(), Outcome::Kept);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_stamp_is_not_followed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let target = tmp.path().join("notes");
+        std::fs::write(&target, "keep").unwrap();
+        let dir = tmp.path().join("x");
+        std::fs::create_dir(&dir).unwrap();
+        std::os::unix::fs::symlink(&target, dir.join(STAMP)).unwrap();
+        install_one(&dir, "one\n", false).unwrap();
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep");
+        assert_eq!(install_one(&dir, "two\n", false).unwrap(), Outcome::Updated);
     }
 }
