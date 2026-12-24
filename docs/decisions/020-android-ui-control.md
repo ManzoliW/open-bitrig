@@ -34,8 +34,11 @@ The code is in `crates/rig-android`: `uidump.rs` (XML to elements), `ui.rs`
    handles, so an action on an element reads the screen again and looks for
    the same element: the same class and id, with the same label if that is
    unique. One of several alike (a `Delete` button in each row) must also
-   have the same neighbours. When unsure, the ref is refused with iOS's
-   message (`e4 is gone (or from an older snapshot); take a new snapshot`).
+   have the same neighbours, and so must anything in a list or pager
+   (every scrolling view but a `ScrollView`; Compose does not say which it
+   is), where the only `Delete` in sight may be the next row's by now. When
+   unsure, the ref is refused with iOS's message (`e4 is gone (or from an
+   older snapshot); take a new snapshot`).
    So a button whose label changed and that has no id needs a new snapshot,
    where iOS would still know it.
 3. **Pixels.** Frames are device pixels with `scale` 1, as in a screenshot

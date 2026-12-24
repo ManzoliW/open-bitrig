@@ -39,6 +39,9 @@ pub(crate) struct Found {
     pub full_id: String,
     /// The scroll view it is in (or is).
     pub scroller: Option<UiRect>,
+    /// Whether that shows other content in the same places as it scrolls (a
+    /// list, a pager), rather than moving what it has (a `ScrollView`).
+    pub recycled: bool,
     /// Characters in the field, its hint included when the field shows it.
     pub length: usize,
 }
@@ -355,13 +358,15 @@ pub(crate) fn screen(xml: &str, size: Option<(f64, f64)>) -> Result<Screen, Stri
         },
         ..Screen::default()
     };
-    // Each node's scroll view: itself, or its parent's.
-    let mut scroller: Vec<Option<UiRect>> = Vec::with_capacity(nodes.len());
+    // Each node's scroll view (itself, or its parent's), and whether it is
+    // a list. Compose has one class for both, so there it counts as one.
+    let mut scroller: Vec<Option<(UiRect, bool)>> = Vec::with_capacity(nodes.len());
     // Nodes before this index are part of an element already listed.
     let mut inside = 0;
     for (i, node) in nodes.iter().enumerate() {
-        let own = (node.scrollable && node.visible()).then_some(node.frame);
-        screen.scrollers.extend(own);
+        let own = (node.scrollable && node.visible())
+            .then(|| (node.frame, !tail(&node.class).contains("ScrollView")));
+        screen.scrollers.extend(own.map(|(frame, _)| frame));
         scroller.push(own.or_else(|| node.parent.and_then(|p| scroller[p])));
         if !node.visible() {
             continue;
@@ -380,7 +385,8 @@ pub(crate) fn screen(xml: &str, size: Option<(f64, f64)>) -> Result<Screen, Stri
             },
             class: node.class.clone(),
             full_id: node.id.clone(),
-            scroller: scroller[i],
+            scroller: scroller[i].map(|(frame, _)| frame),
+            recycled: scroller[i].is_some_and(|(_, list)| list),
             length: node.text.encode_utf16().count(),
         };
         if i < inside {

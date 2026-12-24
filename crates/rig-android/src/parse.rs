@@ -115,6 +115,10 @@ pub(crate) fn device_trouble(message: &str, serial: &str) -> Option<String> {
         l.strip_prefix("error: ")
             .or_else(|| l.strip_prefix("adb: "))
     })?;
+    // It goes on with the APK's path, which can hold any of these words.
+    if error.starts_with("failed to install") {
+        return None;
+    }
     if error.contains("unauthorized") {
         crate::trouble(serial, "Unauthorized")
     } else if error.contains("still authorizing") || error.contains("still connecting") {
@@ -665,6 +669,9 @@ X2\tdevice\n";
         assert!(emulator.contains("still be starting"), "{emulator}");
         assert_eq!(device_trouble("exited with exit status: 1", "R58M"), None);
         assert_eq!(device_trouble("Killed", "R58M"), None);
+        // The APK's path is no news about the device.
+        let install = "adb: failed to install /src/offline-notes/app.apk: Failure [X]";
+        assert_eq!(device_trouble(install, "R58M"), None);
 
         let failed = "adb: failed to install app.apk: Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE: \
                       signatures do not match]";

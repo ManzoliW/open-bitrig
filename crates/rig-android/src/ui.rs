@@ -166,7 +166,8 @@ fn describe(f: &Found) -> String {
 /// An element that only took over its place, in a list that scrolled, is
 /// another one: tapping it could delete the wrong row. So it must be the
 /// only one of its kind with that label (or that id); one of several (a
-/// `Delete` button in each row), or one without a name, must still have the
+/// `Delete` button in each row), one without a name, or one in a list (whose
+/// only `Delete` in sight may be the next row's by now) must still have the
 /// same neighbours.
 fn again<'a>(then: &Screen, at: usize, now: &'a Screen) -> Option<&'a Found> {
     let old = &then.found[at];
@@ -184,13 +185,22 @@ fn again<'a>(then: &Screen, at: usize, now: &'a Screen) -> Option<&'a Found> {
     let named = !old.element.label.is_empty() || !old.full_id.is_empty();
     let labelled = alike(now, true);
     if let ([one], true, 1) = (labelled.as_slice(), named, alike(then, true).len()) {
-        return Some(&now.found[*one]);
+        let same = !old.recycled
+            || match same_neighbours(then, at, now, *one) {
+                Some(same) => same,
+                // Alone in its list.
+                None => now.found[*one].element.frame == old.element.frame,
+            };
+        return same.then(|| &now.found[*one]);
     }
     let in_place = |i: &usize| now.found[*i].element.frame == old.element.frame;
     let beside: Vec<usize> = labelled
         .iter()
         .copied()
-        .filter(|i| same_neighbours(then, at, now, *i))
+        .filter(|i| {
+            same_neighbours(then, at, now, *i)
+                .unwrap_or(then.found.len() == 1 && now.found.len() == 1)
+        })
         .collect();
     if let Some(i) = beside.iter().copied().find(in_place) {
         return Some(&now.found[i]);
@@ -205,7 +215,9 @@ fn again<'a>(then: &Screen, at: usize, now: &'a Screen) -> Option<&'a Found> {
     // its place.
     match (alike(then, false).len(), alike(now, false).as_slice()) {
         (1, [one])
-            if !old.full_id.is_empty() || (old.element.role == "textfield" && in_place(one)) =>
+            if (!old.full_id.is_empty()
+                && (!old.recycled || same_neighbours(then, at, now, *one) == Some(true)))
+                || (old.element.role == "textfield" && in_place(one)) =>
         {
             Some(&now.found[*one])
         }
@@ -217,28 +229,33 @@ fn again<'a>(then: &Screen, at: usize, now: &'a Screen) -> Option<&'a Found> {
 /// reach the row's own text past its other buttons.
 const NEIGHBOURS: usize = 3;
 
-/// Whether the elements around `a`'s element `i` and `b`'s element `j` say
-/// the same, as far as both screens go.
-fn same_neighbours(a: &Screen, i: usize, b: &Screen, j: usize) -> bool {
-    let label = |s: &Screen, at: Option<usize>| {
+/// Whether the elements around `a`'s element `i` and `b`'s element `j`, in
+/// the same scroll view, say the same, as far as both screens go. `None`
+/// when there are none to compare.
+fn same_neighbours(a: &Screen, i: usize, b: &Screen, j: usize) -> Option<bool> {
+    let around = |s: &Screen, of: usize, at: Option<usize>| {
         at.and_then(|at| s.found.get(at))
+            .filter(|f| f.scroller == s.found[of].scroller)
             .map(|f| f.element.label.clone())
     };
     let mut compared = false;
     for n in 1..=NEIGHBOURS {
         for (x, y) in [
-            (label(a, i.checked_sub(n)), label(b, j.checked_sub(n))),
-            (label(a, Some(i + n)), label(b, Some(j + n))),
+            (
+                around(a, i, i.checked_sub(n)),
+                around(b, j, j.checked_sub(n)),
+            ),
+            (around(a, i, Some(i + n)), around(b, j, Some(j + n))),
         ] {
             if let (Some(x), Some(y)) = (x, y) {
                 if x != y {
-                    return false;
+                    return Some(false);
                 }
                 compared = true;
             }
         }
     }
-    compared || (a.found.len() == 1 && b.found.len() == 1)
+    compared.then_some(true)
 }
 
 fn contains(r: &UiRect, x: f64, y: f64) -> bool {
@@ -255,9 +272,15 @@ fn smallest<'a, T>(
     })
 }
 
+/// A name `target` gives. As on iOS an empty one is none: it would match
+/// any element without a label or an id.
+fn given(name: &Option<String>) -> Option<&String> {
+    name.as_ref().filter(|name| !name.is_empty())
+}
+
 /// The point `target` gives, in pixels, when it names no element.
 fn point(target: &UiTarget, size: (f64, f64)) -> Option<Result<(f64, f64), AndroidError>> {
-    if target.reference.is_some() || target.id.is_some() || target.text.is_some() {
+    if !is_point(target) {
         return None;
     }
     let (mut x, mut y) = (target.x?, target.y?);
@@ -285,7 +308,7 @@ fn resolve(
     target: &UiTarget,
     fields: bool,
 ) -> Result<Found, AndroidError> {
-    if let Some(r) = &target.reference {
+    if let Some(r) = given(&target.reference) {
         return last
             .and_then(|then| {
                 let at = then.found.iter().position(|f| f.element.reference == *r)?;
@@ -298,7 +321,7 @@ fn resolve(
                 ))
             });
     }
-    if let Some(id) = &target.id {
+    if let Some(id) = given(&target.id) {
         return now
             .found
             .iter()
@@ -315,7 +338,7 @@ fn resolve(
             .rev()
             .filter(move |f| !fields || f.element.role == "textfield")
     };
-    if let Some(text) = &target.text {
+    if let Some(text) = given(&target.text) {
         let want = text.to_lowercase();
         return pools
             .iter()
@@ -541,9 +564,9 @@ async fn size_for_point<S: Shell>(
 
 /// Whether `target` is only a point, for which the screen is not read.
 fn is_point(target: &UiTarget) -> bool {
-    target.reference.is_none()
-        && target.id.is_none()
-        && target.text.is_none()
+    given(&target.reference).is_none()
+        && given(&target.id).is_none()
+        && given(&target.text).is_none()
         && target.x.is_some()
         && target.y.is_some()
 }
@@ -814,6 +837,93 @@ mod tests {
             // Bob's row went: Ada's, before Cy's now, is not it.
             assert_eq!(find(r, &rows(&["Ada", "Cy"])), None, "{r}");
         }
+    }
+
+    /// Lists show new rows in the places of old ones, so a label or an id
+    /// that is the only one on both screens can still be another row's.
+    #[test]
+    fn a_lists_only_button_may_be_another_rows() {
+        let list = |class: &str, name: &str| {
+            let nodes = [
+                node("TextView", "Contacts", "", "[0,0][600,50]", ""),
+                format!("<node class=\"{class}\" scrollable=\"true\" bounds=\"[0,100][600,900]\">"),
+                node("TextView", name, "a.b:id/name", "[0,100][500,200]", ""),
+                node("Button", "Delete", "", "[500,100][600,200]", CLICK),
+                node(
+                    "Button",
+                    &format!("Call {name}"),
+                    "a.b:id/call",
+                    "[0,200][600,300]",
+                    CLICK,
+                ),
+                "</node>".to_owned(),
+            ];
+            uidump::screen(&screen(&nodes), None).unwrap()
+        };
+        let find = |then: &Screen, r: &str, now: &Screen| {
+            resolve(now, Some(then), &UiTarget::by_ref(r), false)
+                .ok()
+                .map(|f| f.element.label)
+        };
+        let pager = |name| list("androidx.recyclerview.widget.RecyclerView", name);
+        for (r, label) in [("e3", "Delete"), ("e4", "Call Ada")] {
+            let same = find(&pager("Ada"), r, &pager("Ada"));
+            assert_eq!(same.as_deref(), Some(label));
+            assert_eq!(find(&pager("Ada"), r, &pager("Bob")), None, "{r}");
+        }
+        // A plain scroll view keeps its content: only the text changed.
+        let page = |name| list("androidx.core.widget.NestedScrollView", name);
+        let kept = find(&page("Ada"), "e3", &page("Bob"));
+        assert_eq!(kept.as_deref(), Some("Delete"));
+
+        // The only element of its list has no neighbours to know it by.
+        let alone = |y: u32| {
+            let nodes = [
+                "<node class=\"a.ListView\" scrollable=\"true\" bounds=\"[0,0][600,900]\">"
+                    .to_owned(),
+                node(
+                    "Button",
+                    "Open",
+                    "",
+                    &format!("[0,{y}][600,{}]", y + 50),
+                    CLICK,
+                ),
+                "</node>".to_owned(),
+            ];
+            uidump::screen(&screen(&nodes), None).unwrap()
+        };
+        assert!(find(&alone(100), "e1", &alone(100)).is_some());
+        assert_eq!(find(&alone(100), "e1", &alone(300)), None);
+    }
+
+    /// As on iOS: an empty string names nothing, rather than the first
+    /// element without a label or an id.
+    #[tokio::test]
+    async fn empty_names_are_no_target() {
+        let nodes = [
+            node("Button", "Pay", "", "[0,0][100,100]", CLICK),
+            node("ImageButton", "", "", "[0,200][100,300]", CLICK),
+        ];
+        let fake = Fake::new(&[&screen(&nodes)]);
+        let screens = Screens::default();
+        let empty = || Some(String::new());
+        let by_id = UiTarget {
+            id: empty(),
+            ..UiTarget::default()
+        };
+        let by_ref = UiTarget::by_ref("");
+        for target in [UiTarget::by_text(""), by_id, by_ref] {
+            let error = acted(&fake, &screens, tap_on(target)).await.unwrap_err();
+            assert!(error.contains("say which element"), "{error}");
+        }
+        assert!(fake.sent().is_empty());
+        // Next to a point, the point counts.
+        let click = UiTarget {
+            text: empty(),
+            ..at(5.0, 6.0, false)
+        };
+        let done = acted(&fake, &screens, tap_on(click)).await;
+        assert_eq!(done.unwrap(), "tapped 5, 6");
     }
 
     #[tokio::test]
