@@ -17,6 +17,7 @@ mod node;
 mod project;
 mod run;
 mod screen;
+mod service;
 
 /// Code on any OS, build Apple apps on a paired Mac.
 #[derive(Debug, Parser)]
@@ -173,6 +174,9 @@ enum Command {
     /// Run coding agents in their own git worktrees.
     #[command(subcommand)]
     Agent(AgentCommand),
+    /// Start rigd at login.
+    #[command(subcommand)]
+    Service(service::ServiceCommand),
     /// Run the MCP server on stdio, for coding agents.
     Mcp,
     /// Push a project's files to a paired node (only what changed).
@@ -419,6 +423,7 @@ async fn main() -> anyhow::Result<()> {
             result
         }
         Command::Ui { print } => ui(&config, print).await,
+        Command::Service(command) => service::run(command, &config, cli.config.as_deref()),
         Command::Build(args) => {
             let client = connect_local(&config).await?;
             let result = build::build(&client, &args.path, args.node.clone(), args.options()).await;
@@ -767,6 +772,11 @@ mod tests {
             &["rig", "agent", "list"],
             &["rig", "agent", "attach", "1"],
             &["rig", "agent", "stop", "1"],
+            &["rig", "service", "install"],
+            &["rig", "service", "install", "--keep-awake", "--env", "A"],
+            &["rig", "service", "status"],
+            &["rig", "service", "restart"],
+            &["rig", "service", "uninstall"],
             &["rig", "mcp"],
             &[
                 "rig",
