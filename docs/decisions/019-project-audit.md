@@ -26,7 +26,7 @@ xcconfig, a version catalog, a Gradle plugin of the project's own) is
 | `ios.bundle-id` | error, warning | Not set or invalid; a placeholder such as `com.example` is a warning |
 | `ios.deployment-target` | error, warning | Below iOS 13; below iOS 15 is a warning |
 | `ios.icon` | error | No app icon set, or no 1024x1024 image in it |
-| `ios.usage-description` | error | Code uses a protected API and its `NS...UsageDescription` is missing, or one is empty or a placeholder |
+| `ios.usage-description` | error, warning | Code uses a protected API and its `NS...UsageDescription` is missing, empty or a placeholder; an empty one or a placeholder that no code asks for is a warning |
 | `ios.privacy-manifest` | error | Code uses a required-reason API that no `PrivacyInfo.xcprivacy` declares |
 | `ios.arbitrary-loads` | warning | `NSAllowsArbitraryLoads` is on |
 | `ios.export-compliance` | warning | `ITSAppUsesNonExemptEncryption` not set |
@@ -50,7 +50,8 @@ xcconfig, a version catalog, a Gradle plugin of the project's own) is
 
 Exit codes: 0 without errors, 1 with errors (with `--strict`, also with
 warnings), 2 when the audit could not run, so a script never takes a stopped
-`rigd` for a clean project.
+`rigd` for a clean project. The same holds when there are projects but rig
+could not check any app in them, such as a project file with merge conflicts.
 
 ## Few false positives over many checks
 
@@ -59,6 +60,15 @@ module. Comments, `#if DEBUG` code, SwiftUI previews and Android debug source
 sets are left out. Storyboards are not searched for placeholder text, because
 their sample text is often replaced at run time. Export compliance is not
 asked of App Clips, which are part of their app's build.
+
+An xcconfig file and the files it includes are searched for a setting's name.
+If one sets it, or cannot be read, the value is unverified. CocoaPods' files
+and Flutter's `Generated.xcconfig` are passed over: they set only their own
+variables, and are missing before the first build.
+
+The project may not be trusted. A path in it that leads to another drive or
+a network share is not opened (Windows would sign in to that server), nor is
+a link to a device.
 
 ## Store rules, and where they come from
 

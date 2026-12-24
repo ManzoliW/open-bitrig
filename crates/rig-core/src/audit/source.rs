@@ -11,7 +11,9 @@ const MAX_TEXT: u64 = 4 * 1024 * 1024;
 /// A text file as UTF-8 (`.strings` files may be UTF-16); `None` if it is
 /// missing, too large or binary.
 pub(super) fn read_text(path: &Path) -> Option<String> {
-    if std::fs::metadata(path).ok()?.len() > MAX_TEXT {
+    // A link in the project may lead to a device or a pipe, without an end.
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > MAX_TEXT {
         return None;
     }
     let bytes = std::fs::read(path).ok()?;
@@ -82,6 +84,8 @@ pub(super) struct Source {
     compact: String,
     /// For each byte of `compact`, its offset in the file.
     offsets: Vec<usize>,
+    /// Where each line ends.
+    newlines: Vec<usize>,
 }
 
 impl Source {
@@ -104,12 +108,14 @@ impl Source {
         strings.retain(|s| !skipped.iter().any(|r| r.contains(&s.start)));
         let code = into_string(code);
         let (compact, offsets) = compact(&code);
+        let newlines = code.match_indices('\n').map(|(i, _)| i).collect();
         Self {
             code,
             strings,
             uncommented,
             compact,
             offsets,
+            newlines,
         }
     }
 
@@ -130,11 +136,12 @@ impl Source {
     }
 
     pub(super) fn line(&self, offset: usize) -> u32 {
-        line_at(&self.code, offset)
+        let line = self.newlines.partition_point(|&n| n < offset) + 1;
+        u32::try_from(line).unwrap_or(u32::MAX)
     }
 
     /// The code just before a literal, without white space.
-    fn before(&self, literal: &Literal) -> &str {
+    pub(super) fn before(&self, literal: &Literal) -> &str {
         let end = self.offsets.partition_point(|&o| o < literal.start);
         let from = (0..=end.saturating_sub(40))
             .rev()
@@ -200,14 +207,6 @@ impl Source {
             .map(|s| (self.line(s.start), shorten(&s.text)))
             .collect()
     }
-}
-
-pub(super) fn line_at(text: &str, offset: usize) -> u32 {
-    let newlines = text.as_bytes()[..offset.min(text.len())]
-        .iter()
-        .filter(|b| **b == b'\n')
-        .count();
-    u32::try_from(newlines + 1).unwrap_or(u32::MAX)
 }
 
 fn is_lorem(text: &str) -> bool {
@@ -474,8 +473,22 @@ fn block_end(code: &[u8], open: usize) -> usize {
 /// that is certain.
 fn in_release(condition: &str) -> Option<bool> {
     let condition: String = condition.split_whitespace().collect();
-    if condition.contains("||") {
-        return None;
+    let any: Vec<&str> = condition.split("||").collect();
+    if any.len() > 1 {
+        // Parentheses around several terms are not taken apart.
+        let grouped = any
+            .iter()
+            .any(|t| t.matches('(').count() != t.matches(')').count());
+        let known: Vec<_> = any.iter().map(|t| in_release(t)).collect();
+        return if grouped {
+            None
+        } else if known.contains(&Some(true)) {
+            Some(true)
+        } else if known.iter().all(|k| *k == Some(false)) {
+            Some(false)
+        } else {
+            None
+        };
     }
     let term = |t: &str| match t {
         "DEBUG" | "defined(DEBUG)" => Some(false),
@@ -573,9 +586,14 @@ mod tests {
         let s = Source::parse(
             "#if DEBUG\nlet u = \"http://localhost:1\"\n#else\nlet u = \"http://10.0.0.1\"\n#endif\n\
              #if !DEBUG\nrelease()\n#else\ndebug()\n#endif\n#if FOO\nmaybe()\n#endif\n\
-             #Preview {\n  Text(\"Lorem ipsum\")\n}\n",
+             #Preview {\n  Text(\"Lorem ipsum\")\n}\n\
+             #if DEBUG || targetEnvironment(simulator)\nlocal()\n#endif\n",
             Lang::Swift,
         );
+        assert_eq!(s.find("local("), None);
+        assert_eq!(in_release("DEBUG || BETA"), None);
+        assert_eq!(in_release("BETA || os(iOS)"), Some(true));
+        assert_eq!(in_release("!(A || os(iOS) || B)"), None);
         assert_eq!(s.local_urls(), [(4, "http://10.0.0.1".to_owned())]);
         assert_eq!(s.find("release("), Some(7));
         assert_eq!(s.find("debug("), None);

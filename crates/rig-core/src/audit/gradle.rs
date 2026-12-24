@@ -1,7 +1,7 @@
 //! Android build scripts (Kotlin and Groovy) as nested blocks. Only plain
 //! values are read; anything computed is left as an expression.
 
-use super::source::{Lang, Source, line_at};
+use super::source::{Lang, Source};
 
 /// Deeper than any real script; stops hostile input from overflowing the
 /// stack when the blocks are dropped.
@@ -55,8 +55,7 @@ pub(super) fn parse(text: &str) -> Block {
                     continue;
                 }
                 if let Some(top) = stack.last_mut().filter(|_| !statement.is_empty()) {
-                    top.statements
-                        .push((statement.to_owned(), line_at(shown, at)));
+                    top.statements.push((statement.to_owned(), source.line(at)));
                 }
                 if b == b'}' && stack.len() > 1 {
                     close(&mut stack);
@@ -67,8 +66,7 @@ pub(super) fn parse(text: &str) -> Block {
     }
     let rest = shown[start.min(shown.len())..].trim();
     if let Some(top) = stack.last_mut().filter(|_| !rest.is_empty()) {
-        top.statements
-            .push((rest.to_owned(), line_at(shown, start)));
+        top.statements.push((rest.to_owned(), source.line(start)));
     }
     while stack.len() > 1 {
         close(&mut stack);

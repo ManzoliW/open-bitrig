@@ -1,13 +1,17 @@
 //! An Xcode project's app targets: their Release build settings and the
 //! files they compile and copy.
 
-use std::cell::OnceCell;
+use std::cell::{Cell, OnceCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use super::plist::{Node, Value, parse_openstep};
 use super::source::read_text;
-use super::{files_under, normalize};
+use super::{files_under, named_file, normalize};
+
+/// Build variables filled in for one value, at most: more than any real one
+/// has. Ends circles, and values that multiply.
+const MAX_VARIABLES: u32 = 64;
 
 /// A value read from a project, as far as it can be known without building.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,7 +48,7 @@ impl Project {
         let mut dir = file.parent()?.parent()?.to_owned();
         let project = object(&root, root.text("rootObject")?)?;
         if let Some(sub) = project.text("projectDirPath").filter(|p| !p.is_empty()) {
-            dir = normalize(&dir.join(sub));
+            dir = named_file(&dir, sub)?;
         }
         let mut paths = HashMap::new();
         // The group tree, without recursion: the file is not trusted.
@@ -60,7 +64,10 @@ impl Project {
                 Some(_) => continue,
             };
             let path = match node.text("path") {
-                Some(path) => normalize(&base.join(path)),
+                Some(path) => match named_file(base, path) {
+                    Some(path) => path,
+                    None => continue,
+                },
                 None => base.clone(),
             };
             if paths.insert(id, path.clone()).is_some() {
@@ -145,10 +152,10 @@ pub(super) struct Target<'a> {
 impl Target<'_> {
     /// A build setting's value in a Release build for iOS devices.
     pub(super) fn setting(&self, name: &str) -> Setting {
-        self.setting_at(name, 0)
+        self.setting_at(name, &Cell::new(MAX_VARIABLES))
     }
 
-    fn setting_at(&self, name: &str, depth: u32) -> Setting {
+    fn setting_at(&self, name: &str, left: &Cell<u32>) -> Setting {
         for config in &self.layers {
             let settings = config.get("buildSettings");
             let hit = settings.and_then(|s| {
@@ -165,7 +172,7 @@ impl Target<'_> {
             if let Some(node) = hit {
                 let text = node.strings().join(" ");
                 if text.trim() != "$(inherited)" {
-                    return match self.expand(&text, depth) {
+                    return match self.expand_at(&text, left) {
                         Some(value) => Setting::Set(value, Some(node.line)),
                         None => Setting::Unknown(format!("it is set to `{text}`")),
                     };
@@ -178,6 +185,14 @@ impl Target<'_> {
         Setting::Missing
     }
 
+    /// The value the project file itself holds, though an xcconfig file rig
+    /// cannot follow comes before it. Only for what no one sets there.
+    pub(super) fn written(&self, name: &str) -> Option<&str> {
+        self.layers
+            .iter()
+            .find_map(|config| config.get("buildSettings")?.text(name))
+    }
+
     /// The configuration file that sets `name`, or may.
     fn xcconfig(&self, config: &Node, name: &str) -> Option<String> {
         if config.get("baseConfigurationReferenceAnchor").is_some() {
@@ -187,36 +202,24 @@ impl Target<'_> {
         let Some(path) = self.project.paths.get(id) else {
             return Some("an xcconfig file".to_owned());
         };
-        let file = path.file_name()?.to_string_lossy().into_owned();
-        // CocoaPods' files hold search paths and flags only.
-        let pods = |name: &str| name.starts_with("Pods-");
-        if pods(&file) {
-            return None;
-        }
-        let Some(text) = read_text(path) else {
-            return Some(file);
-        };
-        text.lines()
-            .map(str::trim)
-            .any(|line| {
-                if let Some(include) = line.strip_prefix("#include") {
-                    let included = include.trim_matches(|c: char| "?\" \t".contains(c));
-                    return !included.rsplit(['/', '\\']).next().is_some_and(pods);
-                }
-                line.strip_prefix(name)
-                    .is_some_and(|rest| rest.trim_start().starts_with(['=', '[']))
-            })
-            .then_some(file)
+        xcconfig_sets(path, name).then(|| {
+            path.file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned()
+        })
     }
 
     /// `text` with its `$(VARIABLES)` filled in; `None` if one is not known.
-    pub(super) fn expand(&self, text: &str, depth: u32) -> Option<String> {
-        if depth > 8 {
-            return None;
-        }
+    pub(super) fn expand(&self, text: &str) -> Option<String> {
+        self.expand_at(text, &Cell::new(MAX_VARIABLES))
+    }
+
+    fn expand_at(&self, text: &str, left: &Cell<u32>) -> Option<String> {
         let mut out = String::new();
         let mut rest = text;
         while let Some(at) = rest.find('$') {
+            left.set(left.get().checked_sub(1)?);
             out.push_str(&rest[..at]);
             let after = &rest[at + 1..];
             let close = match after.chars().next() {
@@ -231,10 +234,11 @@ impl Target<'_> {
             };
             let value = match name {
                 "TARGET_NAME" | "TARGETNAME" => self.name.clone(),
+                "CONFIGURATION" => self.layers.first()?.text("name")?.to_owned(),
                 "SRCROOT" | "PROJECT_DIR" | "SOURCE_ROOT" => {
                     self.project.dir.to_string_lossy().into_owned()
                 }
-                _ => match self.setting_at(name, depth + 1) {
+                _ => match self.setting_at(name, left) {
                     Setting::Set(value, _) => value,
                     Setting::Missing if name == "PRODUCT_NAME" => self.name.clone(),
                     Setting::Missing | Setting::Unknown(_) => return None,
@@ -337,6 +341,39 @@ impl Target<'_> {
         }
         out
     }
+}
+
+/// Whether an xcconfig file, or one it includes, sets `name`; also when one
+/// cannot be read, so it may.
+fn xcconfig_sets(file: &Path, name: &str) -> bool {
+    let mut seen = BTreeSet::new();
+    let mut todo = vec![file.to_owned()];
+    while let Some(file) = todo.pop() {
+        // CocoaPods' files hold search paths and flags only, Flutter's its
+        // own variables; both are often not there before the first build.
+        let base = file.file_name().unwrap_or_default().to_string_lossy();
+        if base.starts_with("Pods-") || base == "Generated.xcconfig" || !seen.insert(file.clone()) {
+            continue;
+        }
+        let Some(text) = read_text(&file) else {
+            return true;
+        };
+        for line in text.lines().map(str::trim) {
+            if let Some(include) = line.strip_prefix("#include") {
+                let include = include.split('"').nth(1).unwrap_or("");
+                match file.parent().and_then(|dir| named_file(dir, include)) {
+                    Some(path) => todo.push(path),
+                    None => return true,
+                }
+            } else if line
+                .strip_prefix(name)
+                .is_some_and(|rest| rest.trim_start().starts_with(['=', '[']))
+            {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// A plist value as a flag: Xcode writes both `<true/>` and `YES`.

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use super::pbxproj::{Project, Setting, Target, is_true};
 use super::plist::{Node, Value, parse_xml};
 use super::source::{Lang, Source, is_placeholder, local_url, read_text, shorten};
-use super::{Findings, PLATFORM_IOS, is_placeholder_id, normalize};
+use super::{AuditSeverity, Findings, PLATFORM_IOS, is_placeholder_id, named_file};
 
 /// Uploads must target this iOS version or later, since 9 September 2026.
 const MIN_IOS: u32 = 13;
@@ -274,15 +274,20 @@ fn at(file: &Path, line: Option<u32>) -> Option<(&Path, Option<u32>)> {
 
 /// Whether the target builds for iPhone or iPad.
 fn is_ios(target: &Target<'_>) -> Option<bool> {
-    if let Setting::Set(platforms, _) = target.setting("SUPPORTED_PLATFORMS") {
+    let value = |name: &str| match target.setting(name) {
+        Setting::Set(value, _) => Some(value),
+        Setting::Missing => None,
+        Setting::Unknown(_) => target
+            .written(name)
+            .filter(|v| !v.contains('$'))
+            .map(str::to_owned),
+    };
+    if let Some(platforms) = value("SUPPORTED_PLATFORMS") {
         return Some(platforms.split_whitespace().any(|p| p == "iphoneos"));
     }
-    match target.setting("SDKROOT") {
-        Setting::Set(sdk, _) if sdk != "auto" => Some(sdk.starts_with("iphoneos")),
-        _ => match target.setting("IPHONEOS_DEPLOYMENT_TARGET") {
-            Setting::Set(..) => Some(true),
-            _ => None,
-        },
+    match value("SDKROOT") {
+        Some(sdk) if sdk != "auto" => Some(sdk.starts_with("iphoneos")),
+        _ => value("IPHONEOS_DEPLOYMENT_TARGET").map(|_| true),
     }
 }
 
@@ -382,7 +387,7 @@ impl<'a> App<'a> {
             return Entry::Missing;
         };
         match &node.value {
-            Value::String(text) => match self.target.expand(text, 0) {
+            Value::String(text) => match self.target.expand(text) {
                 Some(value) => Entry::Text(value, path.clone(), Some(node.line)),
                 None if text.trim() == format!("$({setting})") => {
                     match self.target.setting(&setting) {
@@ -658,7 +663,8 @@ impl<'a> App<'a> {
                 );
             }
         }
-        // Descriptions that are there but say nothing.
+        // Descriptions that are there but say nothing. Templates (React
+        // Native's) ship empty ones for APIs the app never asks for.
         for (key, file, line) in self.described() {
             let Entry::Text(text, ..) = self.entry(&key) else {
                 continue;
@@ -670,10 +676,19 @@ impl<'a> App<'a> {
             } else {
                 continue;
             };
-            findings.error(
+            let used = PROTECTED
+                .iter()
+                .any(|p| p.keys.contains(&key.as_str()) && self.find(p.calls).is_some());
+            let severity = if used {
+                AuditSeverity::Error
+            } else {
+                AuditSeverity::Warning
+            };
+            findings.add(
+                severity,
                 "ios.usage-description",
                 format!("{key} {problem}"),
-                "Say why the app needs it, in a sentence users see when iOS asks them.",
+                "Say why the app needs it, in a sentence users see when iOS asks them; remove the key if the app never asks.",
                 at(&file, line),
             );
         }
@@ -817,8 +832,9 @@ impl<'a> App<'a> {
         if path.is_empty() {
             return;
         }
-        let file = normalize(&self.target.project.dir.join(path));
-        let Some(plist) = read_text(&file).and_then(|t| parse_xml(&t)) else {
+        let read = named_file(&self.target.project.dir, path)
+            .and_then(|file| Some((parse_xml(&read_text(&file)?)?, file)));
+        let Some((plist, file)) = read else {
             findings.unverified(
                 PLATFORM_IOS,
                 "the entitlements",
@@ -910,20 +926,17 @@ fn read_info(target: &Target<'_>) -> Info {
     };
     let file = match target.setting("INFOPLIST_FILE") {
         Setting::Set(path, _) if !path.is_empty() => {
-            let path = normalize(&target.project.dir.join(path));
-            match read_text(&path).and_then(|t| parse_xml(&t)) {
-                Some(plist) => Some((path, plist)),
+            let read = named_file(&target.project.dir, &path)
+                .and_then(|file| Some((parse_xml(&read_text(&file)?)?, file)));
+            match read {
+                Some((plist, file)) => Some((file, plist)),
                 None => {
-                    let name = path
-                        .file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .into_owned();
+                    let name = path.rsplit(['/', '\\']).next().unwrap_or(&path);
                     return Info::Unknown(format!("rig cannot read {name}"));
                 }
             }
         }
-        Setting::Unknown(why) => return Info::Unknown(why),
+        Setting::Unknown(why) => return Info::Unknown(format!("INFOPLIST_FILE: {why}")),
         Setting::Set(..) | Setting::Missing if !generated => {
             return Info::Unknown("the target names no Info.plist".to_owned());
         }
@@ -965,10 +978,10 @@ fn store_icon(contents: &Path) -> StoreIcon {
     let Some(name) = file else {
         return StoreIcon::Bad("has no 1024x1024 image".to_owned());
     };
-    let path = contents.with_file_name(name);
-    if !path.is_file() {
+    let path = contents.parent().and_then(|dir| named_file(dir, name));
+    let Some(path) = path.filter(|p| p.is_file()) else {
         return StoreIcon::Bad(format!("names the image {name}, which does not exist"));
-    }
+    };
     match png_size(&path) {
         Some((w, h)) if (w, h) != (1024, 1024) => {
             StoreIcon::Bad(format!("must be 1024x1024, but {name} is {w}x{h}"))
@@ -994,12 +1007,13 @@ fn png_size(path: &Path) -> Option<(u32, u32)> {
 /// are left out: their sample text is often replaced when the app runs.
 fn shown_strings(ext: &str, text: &str) -> Vec<(u32, String)> {
     if ext == "strings" {
-        // `"key" = "value";`: every second string is a value.
+        // `"key" = "value";`, where the key may have no quotes.
         let source = Source::parse(text, Lang::ObjC);
-        let pairs = source.strings.as_chunks::<2>().0;
-        return pairs
+        return source
+            .strings
             .iter()
-            .map(|[_, value]| (source.line(value.start), value.text.clone()))
+            .filter(|s| source.before(s).ends_with('='))
+            .map(|s| (source.line(s.start), s.text.clone()))
             .collect();
     }
     // A string catalog: `"value" : "..."`, one to a line.

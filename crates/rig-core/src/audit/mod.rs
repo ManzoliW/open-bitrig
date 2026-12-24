@@ -14,7 +14,7 @@ mod source;
 mod xml;
 
 use std::collections::HashMap;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix};
 
 use rig_proto::methods::{
     AuditApp, AuditFinding, AuditReport, AuditSeverity, PLATFORM_ANDROID, PLATFORM_IOS,
@@ -31,6 +31,8 @@ pub enum AuditError {
     NotAFolder(String),
     #[error("no Xcode project (.xcodeproj) or Android app module (build.gradle) in {0}")]
     NoApp(String),
+    #[error("nothing could be checked in {0}: {1}")]
+    NothingChecked(String, String),
 }
 
 /// Checks every iOS and Android app in the folder `root`.
@@ -42,10 +44,12 @@ pub fn audit(root: &Path) -> Result<AuditReport, AuditError> {
     let mut findings = Findings {
         root: &root,
         apps: Vec::new(),
+        current: None,
         list: Vec::new(),
     };
     let mut projects = 0;
     for file in project_files(&root) {
+        findings.current = None;
         let name = file.file_name().unwrap_or_default();
         if name == "project.pbxproj" {
             projects += 1;
@@ -56,6 +60,18 @@ pub fn audit(root: &Path) -> Result<AuditReport, AuditError> {
     }
     if projects == 0 {
         return Err(AuditError::NoApp(root.display().to_string()));
+    }
+    // "No known problems" would be false for projects rig cannot read.
+    if findings.apps.is_empty() {
+        let why: Vec<String> = findings
+            .list
+            .iter()
+            .map(|(_, f)| format!("{}: {}", f.file.as_deref().unwrap_or("?"), f.message))
+            .collect();
+        return Err(AuditError::NothingChecked(
+            root.display().to_string(),
+            why.join("; "),
+        ));
     }
     Ok(findings.report())
 }
@@ -99,19 +115,16 @@ pub fn headline(report: &AuditReport) -> String {
             format!("{} ({platform})", a.name)
         })
         .collect();
-    let apps = if apps.is_empty() {
-        "no iOS or Android app".to_owned()
-    } else {
-        apps.join(", ")
-    };
-    format!("Audited {apps}: {}", report.summary)
+    format!("Audited {}: {}", apps.join(", "), report.summary)
 }
 
 /// Findings as they are collected, with the app each belongs to.
 struct Findings<'a> {
     root: &'a Path,
     apps: Vec<AuditApp>,
-    list: Vec<(usize, AuditFinding)>,
+    /// The app being checked; `None` for findings about a whole project.
+    current: Option<usize>,
+    list: Vec<(Option<usize>, AuditFinding)>,
 }
 
 /// Where a finding is: a file and maybe a line.
@@ -124,6 +137,7 @@ impl Findings<'_> {
             platform: platform.to_owned(),
             name: name.to_owned(),
         });
+        self.current = Some(self.apps.len() - 1);
     }
 
     fn add(
@@ -151,7 +165,7 @@ impl Findings<'_> {
             path,
             line,
         };
-        self.list.push((self.apps.len(), finding));
+        self.list.push((self.current, finding));
     }
 
     fn error(&mut self, id: &str, message: impl Into<String>, fix: impl Into<String>, at: Place) {
@@ -191,7 +205,7 @@ impl Findings<'_> {
     fn report(self) -> AuditReport {
         // Targets that share files find the same thing twice.
         let mut seen: HashMap<String, usize> = HashMap::new();
-        let mut list: Vec<(usize, bool, AuditFinding)> = Vec::new();
+        let mut list: Vec<(Option<usize>, bool, AuditFinding)> = Vec::new();
         for (app, f) in self.list {
             let key = format!("{}\n{:?}\n{:?}\n{}", f.id, f.path, f.line, f.message);
             if let Some(&at) = seen.get(&key) {
@@ -204,10 +218,7 @@ impl Findings<'_> {
         let mut findings: Vec<AuditFinding> = list
             .into_iter()
             .map(|(app, shared, mut f)| {
-                if let Some(app) = app
-                    .checked_sub(1)
-                    .filter(|_| !shared && self.apps.len() > 1)
-                {
+                if let Some(app) = app.filter(|_| !shared && self.apps.len() > 1) {
                     f.message = format!("{}: {}", self.apps[app].name, f.message);
                 }
                 f
@@ -283,6 +294,20 @@ fn normalize(path: &Path) -> PathBuf {
         }
     }
     out
+}
+
+/// The file `path` that a project file names, seen from `base`. `None` for
+/// another drive or a network share: only reading `\\server\share` makes
+/// Windows sign in to that server, and the project may not be trusted.
+fn named_file(base: &Path, path: impl AsRef<Path>) -> Option<PathBuf> {
+    fn drive(path: &Path) -> Option<Prefix<'_>> {
+        match path.components().next() {
+            Some(Component::Prefix(prefix)) => Some(prefix.kind()),
+            _ => None,
+        }
+    }
+    let path = normalize(&base.join(path));
+    (drive(&path) == drive(base)).then_some(path)
 }
 
 /// Dependencies and build output: not this project's to fix.

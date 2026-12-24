@@ -130,6 +130,8 @@ fn app_plugin(root: &Block) -> Option<Plugin> {
 struct Module<'a> {
     script: &'a Path,
     dir: &'a Path,
+    /// The whole build script.
+    root: &'a Block,
     /// The `android { ... }` blocks.
     android: Vec<&'a Block>,
     /// Why a value the script does not set may still be set elsewhere.
@@ -211,6 +213,7 @@ impl<'a> Module<'a> {
         Self {
             script,
             dir,
+            root,
             android,
             elsewhere,
             other_scripts,
@@ -267,8 +270,9 @@ impl<'a> Module<'a> {
             return Some(why.clone());
         }
         let mentions = |text: &str| names.iter().any(|n| text.contains(n));
-        if self.android.iter().any(|b| mentioned(b, &|s| mentions(s))) {
-            return Some("a flavor or a condition in the build script sets it".to_owned());
+        // A flavor, a condition, or `androidComponents { ... }`.
+        if mentioned(self.root, &|s| mentions(s)) {
+            return Some("another part of the build script may set it".to_owned());
         }
         self.other_scripts
             .iter()

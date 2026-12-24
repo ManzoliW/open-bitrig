@@ -300,6 +300,50 @@ fn an_xcconfig_makes_a_missing_value_unverified_not_missing() {
 }
 
 #[test]
+fn a_flutter_app_is_checked_before_its_first_build() {
+    let dir = clean_ios();
+    with_setting(
+        &dir,
+        "CURRENT_PROJECT_VERSION",
+        Some("\"$(FLUTTER_BUILD_NUMBER)\""),
+    );
+    let file = dir.path().join("App.xcodeproj/project.pbxproj");
+    let text = fs::read_to_string(&file)
+        .unwrap()
+        .replace("C2 = { isa", "C2 = { baseConfigurationReference = X1; isa");
+    fs::write(&file, text).unwrap();
+    let flutter = "#include? \"Pods/Target Support Files/Pods-Runner/Pods-Runner.release.xcconfig\"\n#include \"Generated.xcconfig\"\n";
+    write(dir.path(), "Config.xcconfig", flutter.as_bytes());
+    let report = audit(dir.path()).unwrap();
+    assert_eq!(
+        messages(&report, "ios.unverified"),
+        ["the build number could not be verified: it is set to `$(FLUTTER_BUILD_NUMBER)`"]
+    );
+    assert_eq!(report.findings.len(), 1);
+
+    // Included files are read. One that is not there may set anything, but
+    // the app is still known to be for iOS.
+    write(
+        dir.path(),
+        "Config.xcconfig",
+        b"#include \"b/B.xcconfig\"\n",
+    );
+    let circle = b"#include \"../Config.xcconfig\"\nOTHER = 1\n";
+    write(dir.path(), "b/B.xcconfig", circle);
+    with_setting(&dir, "MARKETING_VERSION", None);
+    let text = fs::read_to_string(&file)
+        .unwrap()
+        .replace("C2 = { isa", "C2 = { baseConfigurationReference = X1; isa");
+    fs::write(&file, text).unwrap();
+    let report = audit(dir.path()).unwrap();
+    assert_eq!(messages(&report, "ios.version").len(), 1);
+    fs::remove_file(dir.path().join("b/B.xcconfig")).unwrap();
+    let report = audit(dir.path()).unwrap();
+    assert_eq!(report.apps.len(), 1);
+    assert_eq!(report.errors, 0, "{:?}", lines(&report));
+}
+
+#[test]
 fn planted_ios_source_problems_are_found_where_they_are() {
     let dir = clean_ios();
     let root = dir.path();
@@ -786,6 +830,122 @@ fn the_examples() {
             .iter()
             .any(|f| f.message.starts_with("HelloRigDuo: "))
     );
+}
+
+#[test]
+fn a_project_rig_cannot_check_is_not_called_clean() {
+    let broken = "<<<<<<< HEAD\n";
+    let dir = folder(&[("App.xcodeproj/project.pbxproj", broken)]);
+    let error = audit(dir.path()).unwrap_err().to_string();
+    assert!(error.starts_with("nothing could be checked"), "{error}");
+    assert!(
+        error.contains("App.xcodeproj/project.pbxproj: the project"),
+        "{error}"
+    );
+
+    // Next to apps that were checked, it is not taken for one of them.
+    let dir = clean_android();
+    for app in ["a", "b"] {
+        write(
+            dir.path(),
+            &format!("{app}/build.gradle.kts"),
+            CLEAN_GRADLE.as_bytes(),
+        );
+    }
+    write(
+        dir.path(),
+        "z/App.xcodeproj/project.pbxproj",
+        broken.as_bytes(),
+    );
+    let report = audit(dir.path()).unwrap();
+    assert_eq!(report.apps.len(), 3);
+    assert_eq!(
+        messages(&report, "ios.unverified"),
+        ["the project could not be verified: rig cannot read it"]
+    );
+}
+
+#[test]
+fn values_set_outside_the_android_block_are_unverified() {
+    let dir = clean_android();
+    let script = CLEAN_GRADLE.replace("versionCode = 3", "")
+        + "androidComponents { onVariants { v -> v.outputs.forEach { it.versionCode.set(3) } } }\n";
+    write(dir.path(), "app/build.gradle.kts", script.as_bytes());
+    assert_eq!(
+        lines(&audit(dir.path()).unwrap()),
+        ["info android.unverified app/build.gradle.kts"]
+    );
+}
+
+#[test]
+fn build_variables_that_multiply_are_not_filled_in() {
+    let dir = clean_ios();
+    let mut value = "\"$(V0)\";\n".to_owned();
+    for i in 0..8 {
+        let next = format!("$(V{})", i + 1).repeat(200);
+        value.push_str(&format!("V{i} = \"{next}\";\n"));
+    }
+    value.push_str("V8 = \"\"");
+    with_setting(&dir, "MARKETING_VERSION", Some(&value));
+    assert_eq!(
+        messages(&audit(dir.path()).unwrap(), "ios.unverified").len(),
+        1
+    );
+}
+
+#[test]
+fn an_empty_description_matters_less_when_nothing_asks() {
+    let dir = clean_ios();
+    write(dir.path(), "App/MainView.swift", b"import SwiftUI\n");
+    with_setting(&dir, "INFOPLIST_KEY_NSCameraUsageDescription", Some("\"\""));
+    assert_eq!(
+        lines(&audit(dir.path()).unwrap()),
+        ["warning ios.usage-description App.xcodeproj/project.pbxproj:23"]
+    );
+}
+
+#[test]
+fn strings_files_may_leave_out_the_quotes_of_keys() {
+    let dir = clean_ios();
+    write(
+        dir.path(),
+        "App/en.lproj/InfoPlist.strings",
+        b"CFBundleName = \"App\";\nCFBundleDisplayName = \"Lorem ipsum\";\n\"TODO: key\" = \"Fine\";\n",
+    );
+    assert_eq!(
+        lines(&audit(dir.path()).unwrap()),
+        ["warning ios.placeholder-text App/en.lproj/InfoPlist.strings:2"]
+    );
+}
+
+/// `/dev/zero` has no end, and a size of 0.
+#[cfg(unix)]
+#[test]
+fn links_to_devices_are_not_read() {
+    let dir = clean_android();
+    let manifest = dir.path().join("app/src/main/AndroidManifest.xml");
+    fs::remove_file(&manifest).unwrap();
+    std::os::unix::fs::symlink("/dev/zero", &manifest).unwrap();
+    let report = audit(dir.path()).unwrap();
+    assert!(
+        messages(&report, "android.unverified")[0].starts_with("the manifest could not"),
+        "{:?}",
+        lines(&report)
+    );
+}
+
+#[test]
+fn files_on_other_drives_and_shares_are_not_read() {
+    let base = std::env::temp_dir();
+    assert_eq!(
+        named_file(&base, "a/../b"),
+        Some(normalize(&base).join("b"))
+    );
+    if cfg!(windows) {
+        for path in [r"\\server\share\a.swift", "//server/share/a.swift"] {
+            assert_eq!(named_file(&base, path), None, "{path}");
+        }
+    }
 }
 
 #[test]
