@@ -14,8 +14,11 @@ import { useWorkspace } from "../../shell/store";
 import { builtBy, fixMessage, fixTarget } from "./fix";
 import "./fix.css";
 
+/** The part of a job that is sent; an audit's findings have the same shape. */
+export type FixJob = Pick<JobState, "log" | "diagnostics"> & { info: Pick<JobState["info"], "kind" | "title" | "project"> };
+
 type Props = {
-  job: JobState;
+  job: FixJob;
   /** Only these issues (one row's); default: all of the job's. */
   issues?: Diagnostic[];
   /** The button's text; with `compact`, its tooltip and accessible name. */

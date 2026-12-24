@@ -77,6 +77,7 @@ pub(crate) fn render(cfg: &Config) -> String {
         method::<ProjectOpen>(cfg, &mut imports),
         method::<ProjectList>(cfg, &mut imports),
         method::<ProjectClose>(cfg, &mut imports),
+        method::<ProjectAudit>(cfg, &mut imports),
         method::<PairStart>(cfg, &mut imports),
         method::<PairClaim>(cfg, &mut imports),
         method::<NodeAdd>(cfg, &mut imports),

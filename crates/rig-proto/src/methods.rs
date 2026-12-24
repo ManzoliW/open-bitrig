@@ -6,6 +6,8 @@
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use ts_rs::TS;
 
+pub use crate::audit::{AuditApp, AuditFinding, AuditReport, AuditSeverity, ProjectAudit};
+
 /// A JSON-RPC method: its wire name and the shapes of its params and result.
 pub trait Method {
     const NAME: &'static str;

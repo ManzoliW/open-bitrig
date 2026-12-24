@@ -4,7 +4,8 @@
 //! (`logs`) and stops it (`stop`). It reads the iOS app's screen as
 //! accessibility elements (`snapshot`) and drives it (`tap`, `fill`,
 //! `type`, `scroll`, `wait`). `run` also runs an Android app on an
-//! emulator on this machine. Each tool call is a short connection to the
+//! emulator on this machine. `audit` checks the project for known store
+//! problems. Each tool call is a short connection to the
 //! local `rigd`, which does the work.
 
 use std::path::{Path, PathBuf};
@@ -13,14 +14,15 @@ use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
+use rig_core::audit::{format_finding, headline};
 use rig_core::client::{Client, ClientError};
 use rig_core::diagnostics::{count, format_diagnostic};
 use rig_proto::methods::{
     BuildCancel, BuildOptions, BuildStart, BuildStartParams, Diagnostic, JobDiagnostic, JobDone,
     JobDoneParams, JobGet, JobIdParams, JobInfo, JobList, JobLog, JobStatus, LAUNCH_MARK,
-    NodeParams, NotificationMethod, RunStart, RunStartParams, RunStop, SimAct, SimActParams,
-    SimList, SimParams, SimScreenshot, SimSnapshot, SimWait, SimWaitParams, Simulator, UiAction,
-    UiTarget,
+    NodeParams, NotificationMethod, ProjectAudit, ProjectPathParams, RunStart, RunStartParams,
+    RunStop, SimAct, SimActParams, SimList, SimParams, SimScreenshot, SimSnapshot, SimWait,
+    SimWaitParams, Simulator, UiAction, UiTarget,
 };
 use rig_proto::rpc::Notification;
 use rmcp::handler::server::router::tool::ToolRouter;
@@ -56,8 +58,9 @@ compile it there: errors come back as path:line:col, relative to the working fol
 `android-emu`, on an Android emulator: the build errors come back the same way), then \
 `screenshot` to see its screen and `logs` for its output (`print`, or logcat on Android). \
 Running again replaces the earlier run; call `stop` when you are done with the app (it also \
-stops when this session ends). Builds on the Mac, and Gradle builds, can take minutes. To check \
-a layout on Apple's foldable iPhone Duo, `run` with device `iphone-duo` runs the app on two \
+stops when this session ends). Builds on the Mac, and Gradle builds, can take minutes. \
+`audit` checks the project's files for known App Store and Google Play problems, without a \
+Mac. To check a layout on Apple's foldable iPhone Duo, `run` with device `iphone-duo` runs the app on two \
 simulators standing in for its cover and inner displays (layout only), and `screenshot` takes \
 display `cover` or `inner`. On iOS, `snapshot` lists the running app's accessibility elements \
 (`button \"Save\" [ref=e4]`); `tap` and `fill` take a ref, the text an element shows, or its \
@@ -318,6 +321,14 @@ pub struct StopArgs {
     /// The job id. Default: the newest build or run still going.
     #[serde(default)]
     pub job: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
+pub struct AuditArgs {
+    /// The project folder (iOS, Android or both), absolute or relative to
+    /// the working folder. Default: the working folder.
+    #[serde(default)]
+    pub path: Option<String>,
 }
 
 type ToolResult = Result<CallToolResult, ErrorData>;
@@ -589,6 +600,36 @@ for a run. Default: the newest job, last 100 lines."
         let result = logs_with(&client, &self.cwd, args).await;
         client.close().await;
         result
+    }
+
+    #[tool(
+        description = "Check the iOS and Android app in a folder for problems that commonly get \
+it refused at upload or rejected in review: versions, IDs, icon, SDK levels, usage descriptions, \
+privacy manifest, permissions, placeholder text, local URLs. Reads files on this machine only; \
+needs no Mac and no store account. Each finding has an id, a place and a fix: fix them and call \
+it again. No findings does not mean a store will accept the app."
+    )]
+    async fn audit(&self, Parameters(args): Parameters<AuditArgs>) -> ToolResult {
+        let client = match self.connect().await {
+            Ok(client) => client,
+            Err(e) => return failed(e),
+        };
+        let path = self.project(args.path);
+        let report = client
+            .call::<ProjectAudit>(ProjectPathParams { path })
+            .await;
+        client.close().await;
+        match report {
+            Ok(report) => {
+                let mut out = format!("{}.", headline(&report));
+                for finding in &report.findings {
+                    out.push('\n');
+                    out.push_str(&format_finding(finding, Some(&self.cwd)));
+                }
+                text(out)
+            }
+            Err(e) => failed(e.to_string()),
+        }
     }
 
     #[tool(description = "Stop a running app (a `run`), or cancel a build.")]

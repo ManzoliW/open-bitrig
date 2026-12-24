@@ -1,0 +1,20 @@
+/* The drawer's Audit tab. Colours come from src/styles.css tokens. */
+.audit-summary {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 12px;
+}
+.audit-run {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 8px;
+  font-size: 12px;
+}
+.audit-note {
+  flex: none;
+  padding: var(--space-2) var(--space-3);
+  font-size: 12px;
+}

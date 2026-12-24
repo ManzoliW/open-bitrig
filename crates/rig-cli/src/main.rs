@@ -11,6 +11,7 @@ use rig_core::{Config, auth, config};
 use rig_proto::methods::NodeInfoMethod;
 
 mod agent;
+mod audit;
 mod build;
 mod node;
 mod project;
@@ -50,6 +51,21 @@ enum Command {
     },
     /// Build a scheme on a build node.
     Build(BuildArgs),
+    /// Check an app project for problems that commonly get it refused at
+    /// upload or rejected in review. Reads files only: no store account,
+    /// Xcode or Gradle needed. Exits with 0 when there are no errors, 1 when
+    /// there are, and 2 when the audit could not run.
+    Audit {
+        /// The project's folder (iOS, Android or both).
+        #[arg(default_value = ".")]
+        path: PathBuf,
+        /// Print JSON instead.
+        #[arg(long)]
+        json: bool,
+        /// Exit with 1 for warnings too.
+        #[arg(long)]
+        strict: bool,
+    },
     /// Build, install and launch the app on an iOS simulator (on the Mac)
     /// or an Android emulator (here), and stream its output. Ctrl-C stops
     /// the app.
@@ -400,6 +416,17 @@ async fn main() -> anyhow::Result<()> {
             client.close().await;
             result
         }
+        Command::Audit { path, json, strict } => {
+            let result = match connect_local(&config).await {
+                Ok(client) => {
+                    let result = audit::audit(&client, &path, json).await;
+                    client.close().await;
+                    result
+                }
+                Err(e) => Err(e),
+            };
+            std::process::exit(audit::exit_code(result, strict));
+        }
         Command::Run(args) => {
             let client = connect_local(&config).await?;
             let options = run::RunOptions {
@@ -692,6 +719,8 @@ mod tests {
                 "mac",
             ],
             &["rig", "project", "schemes", "examples/HelloRig"],
+            &["rig", "audit"],
+            &["rig", "audit", "examples/HelloRig", "--json", "--strict"],
             &["rig", "run", "-s", "HelloRig", "-d", "iPhone 17"],
             &[
                 "rig",

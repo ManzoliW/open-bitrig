@@ -140,6 +140,7 @@ async fn tools_are_listed_with_instructions() {
     assert_eq!(
         names,
         [
+            "audit",
             "build",
             "fill",
             "logs",
@@ -185,6 +186,35 @@ async fn a_build_reports_the_planted_error_where_the_agent_can_open_it() {
     let logs = text(&call(&agent, "logs", serde_json::json!({ "lines": 40 })).await);
     assert!(logs.contains("failed."), "{logs}");
     assert!(logs.contains("** BUILD FAILED **"), "{logs}");
+    agent.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn audit_needs_no_mac_and_names_places_and_fixes() {
+    let pc = start_with(|s| s.with_name("pc").with_xcode(None)).await;
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    let agent = agent(&pc, &examples).await;
+    let result = call(&agent, "audit", serde_json::json!({ "path": "HelloRig" })).await;
+    let out = text(&result);
+    assert_ne!(result.is_error, Some(true), "{out}");
+    assert!(
+        out.starts_with("Audited HelloRig (iOS): 1 error, 1 warning."),
+        "{out}"
+    );
+    let at = Path::new("HelloRig")
+        .join("HelloRig.xcodeproj")
+        .join("project.pbxproj");
+    assert!(
+        out.contains(&format!(
+            "{}: error: the app has no app icon [ios.icon]\n  fix: ",
+            at.display()
+        )),
+        "{out}"
+    );
+
+    let none = call(&agent, "audit", serde_json::json!({ "path": "nope" })).await;
+    assert_eq!(none.is_error, Some(true));
+    assert!(text(&none).contains("is not a folder"), "{}", text(&none));
     agent.cancel().await.unwrap();
 }
 

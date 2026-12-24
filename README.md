@@ -58,8 +58,8 @@ Testing the release candidate: see [docs/TESTERS.md](docs/TESTERS.md) (install, 
 ## Coding agents (MCP)
 
 `rig mcp` gives an agent the tools `build`, `run`, `screenshot`, `logs`,
-`simulators` and `stop`, and for the running iOS app `snapshot`, `tap`,
-`fill`, `type`, `scroll` and `wait`. Register it in the project's folder;
+`simulators`, `stop` and `audit`, and for the running iOS app `snapshot`,
+`tap`, `fill`, `type`, `scroll` and `wait`. Register it in the project's folder;
 paths in arguments and errors are relative to it.
 
 ```sh
@@ -303,6 +303,23 @@ app draws its own windows on the CPU, and the preview, `rig shot` and MCP
 screenshots show those frames, Duo runs included. Not shown: the status
 bar, the keyboard and anything drawn with Metal (games, maps, video). See
 [docs/decisions/013-cpu-preview.md](docs/decisions/013-cpu-preview.md).
+
+## Checking a project before a store upload
+
+```sh
+rig audit examples/HelloRig   # or an Android project, or a folder with both
+# examples/HelloRig/HelloRig.xcodeproj/project.pbxproj: error: the app has no app icon [ios.icon]
+#   fix: ...
+```
+
+It reads the project's files on this machine, with no Mac and no store
+account, for problems that commonly get an app refused at upload or rejected:
+versions, IDs, icons, SDK levels, usage descriptions, the privacy manifest,
+permissions, placeholder text and local URLs. It exits with 1 when there are
+errors (`--strict`: warnings too) and 2 when it could not run; `--json`
+prints the report. The web UI has it in the drawer's Audit tab. "No known
+problems found" does not mean a store will accept the app. All checks and
+their sources: [docs/decisions/019-project-audit.md](docs/decisions/019-project-audit.md).
 
 ## Agents
 
