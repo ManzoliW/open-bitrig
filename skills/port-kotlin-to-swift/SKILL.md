@@ -41,9 +41,9 @@ All of these build the iOS app with Xcode on a Mac.
 
 1. **Record the original.** Run the Android app, go to the screen, then
    `screenshot {"simulator": "emulator-5554"}` (your device's name), and
-   `snapshot {"simulator": "emulator-5554"}` if your rig version supports it on
-   Android. Do this for its empty, loading, error and full states where you can
-   reach them. Write down what each control does.
+   `snapshot {"simulator": "emulator-5554"}`. Do this for its empty, loading,
+   error and full states where you can reach them. Write down what each control
+   does.
 2. **Port from the bottom up:** model types, then storage and network, then
    the observable model, then the views. Port the unit tests along with the
    logic; add some where there were none.

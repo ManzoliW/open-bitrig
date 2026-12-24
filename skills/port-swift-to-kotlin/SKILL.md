@@ -50,8 +50,8 @@ Say so before you start if another way fits better:
    side by side. Check the content, order, wording, enabled controls and what
    each does, not the pixels. Then the keyboard, the Back gesture, rotation,
    dark theme and a large font. `logs {"lines": 200}` shows logcat.
-5. **Drive it** with `tap`, `fill` and `wait` as on iOS. If your rig version
-   refuses these on Android, use `adb shell input` or ask the user to try it.
+5. **Drive it** with `snapshot`, `tap`, `fill` and `wait` as on iOS. On
+   Android, `fill` and `type` take one line of plain ASCII text.
 6. Commit the screen, with what differs on purpose, then go on.
 
 Name the device in every `snapshot`, `screenshot` and `tap` call while both

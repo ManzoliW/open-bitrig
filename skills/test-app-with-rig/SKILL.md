@@ -68,13 +68,14 @@ To start again, call `run` with the same arguments. When done, `stop {}`.
 
 ## When a tool can't do it
 
-- **`snapshot` or `tap` is refused for this device.** Reading and driving the
-  screen always works on iOS simulators for apps started by `run`; Android
-  needs a rig version that supports it. If it is refused there, use
-  `screenshot` and `logs`, and, where `adb` is on this machine,
-  `adb shell uiautomator dump` and `adb shell input`.
-- **Outside the app.** On iOS, system alerts, the keyboard itself, long
-  presses and drags are out of reach. Mark such a step "not tested".
+- **`snapshot` or `tap` is refused for this device.** Read the reason and do
+  what it says, such as unlocking the phone. An Android screen that never
+  stops moving can't be read: use `screenshot` and `logs` there.
+- **Text on Android.** `fill` and `type` take one line of plain ASCII text.
+- **Outside the app.** On iOS, system alerts and the keyboard itself are out of
+  reach; long presses and drags are on both. Mark such a step "not tested". On
+  Android rig acts on whatever is in front: check that it is the app under
+  test before each tap.
 - **A black screenshot.** Some old Macs can't draw the simulator. Use
   `snapshot`; say that looks were not checked.
 
