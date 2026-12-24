@@ -1,7 +1,7 @@
 //! MCP stdio server: rig's tools for coding agents. An agent on any OS
 //! builds the Apple app it is editing on the paired Mac (`build`), runs it on
 //! a simulator (`run`), looks at it (`screenshot`), reads its output
-//! (`logs`) and stops it (`stop`). It reads the iOS app's screen as
+//! (`logs`) and stops it (`stop`). It reads the app's screen as
 //! accessibility elements (`snapshot`) and drives it (`tap`, `fill`,
 //! `type`, `scroll`, `wait`). `run` also runs an Android app on an
 //! emulator on this machine. `audit` checks the project for known store
@@ -62,11 +62,13 @@ stops when this session ends). Builds on the Mac, and Gradle builds, can take mi
 `audit` checks the project's files for known App Store and Google Play problems, without a \
 Mac. To check a layout on Apple's foldable iPhone Duo, `run` with device `iphone-duo` runs the app on two \
 simulators standing in for its cover and inner displays (layout only), and `screenshot` takes \
-display `cover` or `inner`. On iOS, `snapshot` lists the running app's accessibility elements \
+display `cover` or `inner`. `snapshot` lists the running app's accessibility elements \
 (`button \"Save\" [ref=e4]`); `tap` and `fill` take a ref, the text an element shows, or its \
 accessibility id, `type` types or presses a key in the focused field, `scroll` moves a scroll \
 view, and `wait` waits for text to appear or go. These work even where the simulator's screen \
-draws black (old Macs).";
+draws black (old Macs). On Android they read and drive whatever is in front, system dialogs \
+included; there `id` is the view's resource id, points are pixels as in `screenshot`, and only \
+ASCII can be typed.";
 
 /// How long after an action its result is looked at: the app redraws.
 const SETTLE: Duration = Duration::from_millis(500);
@@ -177,8 +179,8 @@ pub struct ScreenshotArgs {
 /// Which app's screen: the same as `screenshot`'s.
 #[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
 pub struct ScreenArgs {
-    /// The simulator's name or UDID. Default: the one the newest `run`
-    /// used, else the booted one.
+    /// The simulator's or Android device's name or id. Default: the one
+    /// the newest `run` used, else the booted one.
     #[serde(default)]
     pub simulator: Option<String>,
     /// For an emulated iPhone Duo run: `cover` (the default) or `inner`.
@@ -195,11 +197,12 @@ pub struct TapArgs {
     /// (its whole label first, then part of it; case ignored).
     #[serde(default)]
     pub element: Option<String>,
-    /// The element's accessibility identifier, instead of `element`.
+    /// The element's accessibility identifier (Android: resource id),
+    /// instead of `element`.
     #[serde(default)]
     pub id: Option<String>,
-    /// A point on the screen in points from the top left, instead of
-    /// `element` (with `y`).
+    /// A point on the screen in points (Android: pixels) from the top
+    /// left, instead of `element` (with `y`).
     #[serde(default)]
     pub x: Option<f64>,
     #[serde(default)]
@@ -214,10 +217,11 @@ pub struct FillArgs {
     /// its placeholder).
     #[serde(default)]
     pub element: Option<String>,
-    /// The field's accessibility identifier, instead of `element`.
+    /// The field's accessibility identifier (Android: resource id),
+    /// instead of `element`.
     #[serde(default)]
     pub id: Option<String>,
-    /// The field's new text.
+    /// The field's new text. Android: one line of ASCII.
     pub text: String,
     #[serde(flatten)]
     pub screen: ScreenArgs,
@@ -225,11 +229,12 @@ pub struct FillArgs {
 
 #[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
 pub struct TypeArgs {
-    /// Text to type into the field that has the keyboard focus.
+    /// Text to type into the field that has the keyboard focus. Android:
+    /// one line of ASCII.
     #[serde(default)]
     pub text: Option<String>,
     /// Or a key to press there: `return`, `delete`, `tab`, `space`, or
-    /// `escape` (hides the keyboard).
+    /// `escape` (hides the keyboard); on Android also `back`.
     #[serde(default)]
     pub key: Option<String>,
     #[serde(flatten)]
@@ -475,7 +480,7 @@ an emulator in Android Studio › Device Manager.",
     }
 
     #[tool(
-        description = "The running iOS app's screen as a list of accessibility elements, one \
+        description = "The running app's screen (iOS or Android) as a list of accessibility elements, one \
 per line, such as `button \"Save\" [ref=e4]` or `textfield \"Name\" value=\"Ada\" [ref=e2] \
 focused`. Refs name elements in `tap` and `fill` until the next snapshot. The app must have \
 been started with `run`. Cheaper than a screenshot, and works when the screen draws black."
@@ -500,7 +505,7 @@ been started with `run`. Cheaper than a screenshot, and works when the screen dr
     }
 
     #[tool(
-        description = "Tap an element of the running iOS app (its default action: a button's, \
+        description = "Tap an element of the running app (its default action: a button's, \
 a row's, a switch's; a text field takes the keyboard focus), by a ref from `snapshot`, the text \
 it shows, its accessibility id, or a point. Returns what was done and the screen after."
     )]
@@ -512,7 +517,7 @@ it shows, its accessibility id, or a point. Returns what was done and the screen
     }
 
     #[tool(
-        description = "Replace the text of a text field in the running iOS app, as typing \
+        description = "Replace the text of a text field in the running app, as typing \
 over it would (the app sees each change). Returns the screen after."
     )]
     async fn fill(&self, Parameters(args): Parameters<FillArgs>) -> ToolResult {
@@ -530,7 +535,7 @@ over it would (the app sees each change). Returns the screen after."
 
     #[tool(
         name = "type",
-        description = "Type text, or press a key (`return` submits), in the running iOS app's \
+        description = "Type text, or press a key (`return` submits), in the running app's \
 focused text field. Returns the screen after."
     )]
     async fn type_text(&self, Parameters(args): Parameters<TypeArgs>) -> ToolResult {
@@ -543,7 +548,7 @@ focused text field. Returns the screen after."
     }
 
     #[tool(
-        description = "Scroll the running iOS app most of a page: in an element's scroll view, \
+        description = "Scroll the running app most of a page: in an element's scroll view, \
 or the largest one on screen. Returns the screen after."
     )]
     async fn scroll(&self, Parameters(args): Parameters<ScrollArgs>) -> ToolResult {
@@ -555,7 +560,7 @@ or the largest one on screen. Returns the screen after."
     }
 
     #[tool(
-        description = "Wait until the running iOS app shows some text (or, with `gone`, no \
+        description = "Wait until the running app shows some text (or, with `gone`, no \
 longer does), up to `timeout` seconds. Returns the screen then."
     )]
     async fn wait(&self, Parameters(args): Parameters<WaitArgs>) -> ToolResult {

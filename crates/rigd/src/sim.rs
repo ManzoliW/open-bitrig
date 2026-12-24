@@ -23,6 +23,7 @@ use std::time::{Duration, Instant};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
+use rig_android::Android;
 use rig_apple::{BuildOutcome, BuildRequest, ImageType, LaunchRequest, sim};
 use rig_core::client::Client;
 use rig_proto::frame::{FrameHeader, FrameKind, encode_frame};
@@ -32,7 +33,7 @@ use rig_proto::methods::{
     SimParams, SimStream, SimWaitParams, SimctlAct, SimctlActParams, SimctlBoot, SimctlDuo,
     SimctlList, SimctlRun, SimctlRunParams, SimctlScreenshot, SimctlSnapshot, SimctlStreamParams,
     SimctlStreamStart, SimctlStreamStop, Simulator, StreamParams, TARGET_IOS_SIM, UdidParams,
-    UiActed, UiSnapshot, UiTree,
+    UiActed, UiAction, UiSnapshot, UiTree,
 };
 use rig_proto::presets::{DEVICE_IPHONE_DUO, DISPLAY_COVER, DISPLAY_INNER, find_preset};
 use rig_proto::rpc::RpcError;
@@ -155,19 +156,72 @@ const WAIT_STEP: Duration = Duration::from_millis(300);
 const WAIT_DEFAULT: Duration = Duration::from_secs(10);
 const WAIT_MOST: Duration = Duration::from_secs(120);
 
-/// The simulator a UI call is for: the one named; else the newest run's
-/// still going (on that node, when one is named); else the booted one.
+/// Whose UI a call reads or drives: a simulator on a node, or an Android
+/// device here.
+enum UiOn {
+    Node {
+        node: String,
+        client: Arc<Client>,
+        simulator: Simulator,
+    },
+    Here {
+        android: Arc<Android>,
+        simulator: Simulator,
+    },
+}
+
+impl UiOn {
+    fn simulator(self) -> Simulator {
+        match self {
+            UiOn::Node { simulator, .. } | UiOn::Here { simulator, .. } => simulator,
+        }
+    }
+
+    /// The screen's elements. `patient` waits longer for an Android screen
+    /// that keeps moving.
+    async fn tree(&self, patient: bool) -> Result<UiTree, RpcError> {
+        match self {
+            UiOn::Node {
+                node,
+                client,
+                simulator,
+            } => node_tree(node, client, &simulator.udid).await,
+            UiOn::Here { android, simulator } => android
+                .ui_snapshot(&simulator.udid, patient)
+                .await
+                .map_err(failed),
+        }
+    }
+
+    async fn act(&self, action: UiAction) -> Result<String, RpcError> {
+        match self {
+            UiOn::Node {
+                node,
+                client,
+                simulator,
+            } => client
+                .call::<SimctlAct>(SimctlActParams {
+                    udid: simulator.udid.clone(),
+                    action,
+                })
+                .await
+                .map_err(|e| failed(format!("node {node}: {e}"))),
+            UiOn::Here { android, simulator } => android
+                .ui_act(&simulator.udid, &action)
+                .await
+                .map_err(failed),
+        }
+    }
+}
+
+/// The simulator or Android device a UI call is for: the one named; else
+/// the newest run's still going (on that node, when one is named); else the
+/// booted one.
 async fn ui_sim(
     state: &ServerState,
     node: Option<&str>,
     simulator: Option<&str>,
-) -> Result<(String, Arc<Client>, Simulator), RpcError> {
-    if android::is_local(state, node, simulator).await {
-        return Err(failed(
-            "reading and driving the app's UI works on iOS simulators for now; on Android, use \
-             `adb shell uiautomator dump` and `adb shell input`",
-        ));
-    }
+) -> Result<UiOn, RpcError> {
     let newest_run = || {
         state
             .jobs
@@ -175,14 +229,34 @@ async fn ui_sim(
             .into_iter()
             .filter(|job| job.kind == "run" && job.status == JobStatus::Running)
             .filter(|job| node.is_none_or(|node| node == job.node))
-            .find_map(|job| job.simulator.filter(|s| !s.is_android()))
-            .map(|s| s.udid)
+            .find_map(|job| job.simulator)
     };
+    let run = simulator.map_or_else(newest_run, |_| None);
+    let wanted = simulator.or(run.as_ref().map(|s| s.udid.as_str()));
+    let here = match &run {
+        Some(run) => run.is_android(),
+        None => android::is_local(state, node, wanted).await,
+    };
+    if here {
+        if !state.node_config.ui_control {
+            return Err(failed(
+                "UI control is off on this machine: set `ui_control = true` under [node] in its \
+                 rig config and restart rigd",
+            ));
+        }
+        let (android, simulator) = android::ui_device(state, wanted).await?;
+        return Ok(UiOn::Here { android, simulator });
+    }
     let params = SimParams {
         node: node.map(str::to_owned),
-        simulator: simulator.map(str::to_owned).or_else(newest_run),
+        simulator: wanted.map(str::to_owned),
     };
-    looked_at(state, &params).await
+    let (node, client, simulator) = looked_at(state, &params).await?;
+    Ok(UiOn::Node {
+        node,
+        client,
+        simulator,
+    })
 }
 
 async fn node_tree(node: &str, client: &Client, udid: &str) -> Result<UiTree, RpcError> {
@@ -196,24 +270,22 @@ async fn node_tree(node: &str, client: &Client, udid: &str) -> Result<UiTree, Rp
 
 /// `sim.snapshot`.
 pub async fn ui_snapshot(state: &ServerState, params: SimParams) -> Result<UiSnapshot, RpcError> {
-    let (node, client, simulator) =
-        ui_sim(state, params.node.as_deref(), params.simulator.as_deref()).await?;
-    let tree = node_tree(&node, &client, &simulator.udid).await?;
-    Ok(UiSnapshot { simulator, tree })
+    let on = ui_sim(state, params.node.as_deref(), params.simulator.as_deref()).await?;
+    let tree = on.tree(true).await?;
+    Ok(UiSnapshot {
+        simulator: on.simulator(),
+        tree,
+    })
 }
 
 /// `sim.act`.
 pub async fn ui_act(state: &ServerState, params: SimActParams) -> Result<UiActed, RpcError> {
-    let (node, client, simulator) =
-        ui_sim(state, params.node.as_deref(), params.simulator.as_deref()).await?;
-    let done = client
-        .call::<SimctlAct>(SimctlActParams {
-            udid: simulator.udid.clone(),
-            action: params.action,
-        })
-        .await
-        .map_err(|e| failed(format!("node {node}: {e}")))?;
-    Ok(UiActed { simulator, done })
+    let on = ui_sim(state, params.node.as_deref(), params.simulator.as_deref()).await?;
+    let done = on.act(params.action).await?;
+    Ok(UiActed {
+        simulator: on.simulator(),
+        done,
+    })
 }
 
 /// `sim.wait`: looks at the screen until it shows the text (or, with
@@ -226,16 +298,18 @@ pub async fn ui_wait(state: &ServerState, params: SimWaitParams) -> Result<UiSna
         .timeout_ms
         .map_or(WAIT_DEFAULT, Duration::from_millis)
         .min(WAIT_MOST);
-    let (node, client, simulator) =
-        ui_sim(state, params.node.as_deref(), params.simulator.as_deref()).await?;
+    let on = ui_sim(state, params.node.as_deref(), params.simulator.as_deref()).await?;
     let deadline = Instant::now() + limit;
     loop {
-        let looked = node_tree(&node, &client, &simulator.udid).await;
+        let looked = on.tree(false).await;
         if let Ok(tree) = &looked
             && tree.shows(&params.text) != params.gone
         {
             let tree = looked.expect("checked");
-            return Ok(UiSnapshot { simulator, tree });
+            return Ok(UiSnapshot {
+                simulator: on.simulator(),
+                tree,
+            });
         }
         if Instant::now() >= deadline {
             let what = if params.gone {

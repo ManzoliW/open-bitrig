@@ -12,7 +12,7 @@ use tokio::sync::mpsc;
 #[ignore = "needs the Android SDK and an AVD; boots an emulator"]
 async fn devices_boot_and_screenshot() {
     let android = Android::system().expect("no Android SDK found");
-    if let Android::Real { sdk } = &android {
+    if let Android::Real { sdk, .. } = &android {
         println!("SDK: {}", sdk.display());
     }
     let devices = android.devices().await.expect("devices");
@@ -79,7 +79,7 @@ async fn devices_boot_and_screenshot() {
 #[ignore = "needs the Android SDK"]
 async fn app_id_of_an_sdk_apk() {
     let android = Android::system().expect("no Android SDK found");
-    let Android::Real { sdk } = &android else {
+    let Android::Real { sdk, .. } = &android else {
         unreachable!()
     };
     let apk = find_apk(&sdk.join("emulator").join("resources"), 0).expect("an APK in the SDK");

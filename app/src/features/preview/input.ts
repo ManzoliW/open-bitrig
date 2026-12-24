@@ -1,7 +1,7 @@
 // Driving the app from the preview: a click taps where it lands, keys type
 // into the focused field, and the wheel scrolls. Each becomes `sim.act` on
-// the run's simulator (iOS: the app's rig helper does it; see
-// docs/decisions/014-sim-input.md).
+// the run's simulator (iOS: the app's rig helper does it; Android: adb; see
+// docs/decisions/014-sim-input.md and 020-android-ui-control.md).
 
 import { useEffect, useRef } from "react";
 import type { ClipboardEvent, KeyboardEvent, MouseEvent, WheelEvent } from "react";

@@ -9,12 +9,14 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use common::{Server, start_with, test_repo};
+use rig_android::Android;
 use rig_apple::Xcode;
 use rig_core::client::Client;
 use rig_core::config::NodeConfig;
 use rig_mcp::RigMcp;
 use rig_proto::methods::{
-    JobList, JobStatus, NodeAdd, NodeAddParams, NodeLink, NodeList, PairStart,
+    JobList, JobStatus, NodeAdd, NodeAddParams, NodeLink, NodeList, PairStart, SimParams,
+    SimSnapshot,
 };
 use rmcp::ServiceExt;
 use rmcp::model::{CallToolRequestParams, CallToolResult};
@@ -28,6 +30,11 @@ fn fixture(name: &str) -> PathBuf {
 
 /// A PC paired with a node replaying `fixture`.
 async fn paired(fixture: PathBuf) -> (Server, Server) {
+    paired_with(fixture, None).await
+}
+
+/// The same, with `android` as the PC's SDK.
+async fn paired_with(fixture: PathBuf, android: Option<Android>) -> (Server, Server) {
     let config = NodeConfig {
         bind: "127.0.0.1".into(),
         port: 0,
@@ -42,7 +49,7 @@ async fn paired(fixture: PathBuf) -> (Server, Server) {
             .with_xcode(xcode)
     })
     .await;
-    let pc_server = start_with(|s| s.with_name("pc").with_xcode(None)).await;
+    let pc_server = start_with(|s| s.with_name("pc").with_xcode(None).with_android(android)).await;
     let mac = Client::connect(&mac_server.url, &mac_server.token)
         .await
         .unwrap();
@@ -347,4 +354,54 @@ async fn a_run_left_going_stops_when_the_session_ends() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     panic!("the run kept going after the session ended");
+}
+
+/// With a Mac paired too, the running Android app is the one looked at.
+#[tokio::test]
+async fn an_agent_drives_an_android_app() {
+    let (_mac, pc) = paired_with(fixture("replay-run"), Some(Android::replay())).await;
+    let repo = test_repo();
+    std::fs::write(repo.path().join("gradlew"), "#!/bin/sh\n").unwrap();
+    let agent = agent(&pc, repo.path()).await;
+    let run = text(
+        &call(
+            &agent,
+            "run",
+            serde_json::json!({ "target": "android-emu" }),
+        )
+        .await,
+    );
+    assert!(run.contains("is running on Replay_Phone"), "{run}");
+
+    let client = Client::connect(&pc.url, &pc.token).await.unwrap();
+    let shot = client
+        .call::<SimSnapshot>(SimParams::default())
+        .await
+        .unwrap();
+    assert_eq!(shot.simulator.udid, "emulator-5554");
+
+    let snapshot = text(&call(&agent, "snapshot", serde_json::json!({})).await);
+    assert!(
+        snapshot.starts_with("Replay_Phone (dev.rig.hellorig):"),
+        "{snapshot}"
+    );
+    let tap = text(&call(&agent, "tap", serde_json::json!({ "element": "e2" })).await);
+    assert!(
+        tap.starts_with("tapped button \"Tapped 0 times\".\n\nThe screen now:\n"),
+        "{tap}"
+    );
+    assert!(tap.contains("button \"Tapped 1 times\""), "{tap}");
+    let fill = serde_json::json!({ "id": "name", "text": "Ada" });
+    let fill = text(&call(&agent, "fill", fill).await);
+    assert!(fill.contains("text \"Hello, Ada!\""), "{fill}");
+    let typed = text(&call(&agent, "type", serde_json::json!({ "text": " L." })).await);
+    assert!(typed.contains("text \"Hello, Ada L.!\""), "{typed}");
+    let bad = call(&agent, "type", serde_json::json!({ "text": "ë" })).await;
+    assert_eq!(bad.is_error, Some(true));
+    let scroll = serde_json::json!({ "direction": "down" });
+    let scroll = text(&call(&agent, "scroll", scroll).await);
+    assert!(scroll.contains("text \"The end\""), "{scroll}");
+    let wait = call(&agent, "wait", serde_json::json!({ "text": "the end" })).await;
+    assert_ne!(wait.is_error, Some(true), "{}", text(&wait));
+    agent.cancel().await.unwrap();
 }

@@ -8,7 +8,8 @@
  */
 export type UiTarget = { ref?: string, text?: string, id?: string, 
 /**
- * Points from the screen's top left, as in [`UiElement::frame`].
+ * Points (Android: pixels) from the screen's top left, as in
+ * [`UiElement::frame`].
  */
 x?: number, y?: number, 
 /**

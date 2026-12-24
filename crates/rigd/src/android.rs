@@ -97,9 +97,21 @@ fn find(devices: &[Device], wanted: &str) -> Result<Device, RpcError> {
     Android::choose(devices, Some(wanted)).map_err(failed)
 }
 
+/// [`find`], asking only that device when `wanted` is its serial, as it is
+/// for a click on the preview: listing them all takes a second or more.
+async fn named(android: &Android, wanted: &str) -> Result<Device, RpcError> {
+    if !is_avd_id(wanted)
+        && let Ok(Some(device)) = android.device(wanted).await
+    {
+        return Ok(device);
+    }
+    find(&devices(android).await?, wanted)
+}
+
 /// Whether `wanted` names one of this machine's Android devices.
 async fn names_device(android: &Android, wanted: &str) -> bool {
     looks_android(wanted)
+        || matches!(android.device(wanted).await, Ok(Some(_)))
         || android.devices().await.is_ok_and(|devices| {
             devices
                 .iter()
@@ -200,10 +212,18 @@ pub(crate) async fn boot(state: &ServerState, wanted: Option<&str>) -> Result<Si
 
 /// The device to look at: the one named, else a booted emulator, else a
 /// booted device.
-fn choose_booted(devices: &[Device], wanted: Option<&str>) -> Result<Device, RpcError> {
-    if let Some(wanted) = wanted {
-        return find(devices, wanted);
+async fn looked_at(android: &Android, wanted: Option<&str>) -> Result<Device, RpcError> {
+    let device = match wanted {
+        Some(wanted) => named(android, wanted).await?,
+        None => choose_booted(&devices(android).await?)?,
+    };
+    match device.trouble() {
+        Some(trouble) => Err(RpcError::failed(trouble)),
+        None => Ok(device),
     }
+}
+
+fn choose_booted(devices: &[Device]) -> Result<Device, RpcError> {
     let booted = |kind| {
         devices
             .iter()
@@ -213,11 +233,42 @@ fn choose_booted(devices: &[Device], wanted: Option<&str>) -> Result<Device, Rpc
         .or_else(|| booted(DeviceKind::Physical))
         .cloned()
         .ok_or_else(|| {
-            RpcError::failed(
+            let trouble = devices.iter().find_map(Device::trouble);
+            RpcError::failed(trouble.unwrap_or_else(|| {
                 "no Android emulator or device is running; start the app with `rig run`, or \
-                 name a device",
-            )
+                 name a device"
+                    .to_owned()
+            }))
         })
+}
+
+fn not_running(device: &Device) -> RpcError {
+    RpcError::failed(format!(
+        "{} is not running; `rig sim boot {}` or `rig run` starts it",
+        device.name, device.name
+    ))
+}
+
+/// The device whose UI to read or drive: the one named (or the run's),
+/// else a booted emulator. A phone is somebody's own, with all their apps
+/// on it, so it is never picked unasked.
+pub(crate) async fn ui_device(
+    state: &ServerState,
+    wanted: Option<&str>,
+) -> Result<(Arc<Android>, Simulator), RpcError> {
+    let android = sdk(state)?;
+    let device = looked_at(&android, wanted).await?;
+    if !has_serial(&device) {
+        return Err(not_running(&device));
+    }
+    if wanted.is_none() && device.kind == DeviceKind::Physical {
+        return Err(RpcError::failed(format!(
+            "no run is going and no emulator is running; to read or drive the phone {}, start \
+             the app on it with `rig run`, or name it: {}",
+            device.name, device.id
+        )));
+    }
+    Ok((android, to_simulator(device)))
 }
 
 /// `sim.screenshot` for an Android device: a PNG, base64.
@@ -226,12 +277,9 @@ pub(crate) async fn screenshot(
     wanted: Option<&str>,
 ) -> Result<Screenshot, RpcError> {
     let android = sdk(state)?;
-    let device = choose_booted(&devices(&android).await?, wanted)?;
+    let device = looked_at(&android, wanted).await?;
     if !has_serial(&device) {
-        return Err(RpcError::failed(format!(
-            "{} is not running; `rig sim boot {}` or `rig run` starts it",
-            device.name, device.name
-        )));
+        return Err(not_running(&device));
     }
     let png = android.screenshot(&device.id).await.map_err(failed)?;
     Ok(Screenshot {
@@ -250,7 +298,7 @@ pub(crate) async fn stream_start(
     local_id: u32,
 ) -> Result<(SimStream, JoinHandle<()>), RpcError> {
     let android = sdk(state)?;
-    let device = choose_booted(&devices(&android).await?, wanted)?;
+    let device = looked_at(&android, wanted).await?;
     let name = device.name.clone();
     let serial = Arc::new(Mutex::new(has_serial(&device).then(|| device.id.clone())));
     let task = sim::screen_loop(frames, local_id, device.id.clone(), move || {
@@ -342,6 +390,10 @@ pub(crate) async fn run_start(
         params.simulator.as_deref(),
         target,
     )?;
+    // Now, not after minutes of Gradle.
+    if let Some(trouble) = device.trouble() {
+        return Err(RpcError::failed(trouble));
+    }
     let app = params.build.scheme.clone().unwrap_or_else(|| {
         dir.file_name().map_or_else(
             || "project".to_owned(),
@@ -614,8 +666,17 @@ mod tests {
             DeviceKind::Emulator,
             "Shutdown",
         )];
-        let error = choose_booted(&stopped, None).unwrap_err();
+        let error = choose_booted(&stopped).unwrap_err();
         assert!(error.message.contains("no Android emulator"), "{error}");
+    }
+
+    #[test]
+    fn a_locked_phone_says_so_when_nothing_else_runs() {
+        let phone = device("R58M", "Galaxy", DeviceKind::Physical, "Unauthorized");
+        let error = choose_booted(std::slice::from_ref(&phone)).unwrap_err();
+        assert!(error.message.contains("has not allowed"), "{error}");
+        let error = choose_for_run(&[phone], None, TARGET_ANDROID_DEVICE).unwrap_err();
+        assert!(error.message.contains("has not allowed"), "{error}");
     }
 
     #[test]

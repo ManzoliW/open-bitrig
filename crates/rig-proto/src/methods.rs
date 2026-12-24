@@ -1830,10 +1830,12 @@ impl Method for SimctlDuo {
 // ------------------------------------------------------------ app UI
 //
 // Reading and driving the running app's screen through its accessibility
-// elements, for agents and for clicks on the preview. iOS only: the app
-// must have been started by `run.start` (its helper answers these; see
-// docs/decisions/014-sim-input.md). The PC passes them on as
-// `simctl.snapshot` and `simctl.act`.
+// elements, for agents and for clicks on the preview. On iOS the app must
+// have been started by `run.start` (its helper answers these; see
+// docs/decisions/014-sim-input.md), and the PC passes them on as
+// `simctl.snapshot` and `simctl.act`. On Android, rigd asks the device with
+// adb, for whichever app is in front
+// (docs/decisions/020-android-ui-control.md).
 
 /// The element an action is for: give one way of naming it. `ref` comes
 /// from the newest `sim.snapshot`; `text` matches an element's label or
@@ -1851,7 +1853,8 @@ pub struct UiTarget {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub id: Option<String>,
-    /// Points from the screen's top left, as in [`UiElement::frame`].
+    /// Points (Android: pixels) from the screen's top left, as in
+    /// [`UiElement::frame`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub x: Option<f64>,
@@ -1933,7 +1936,7 @@ pub enum UiAction {
     /// Types into the field that has the keyboard focus.
     Type { text: String },
     /// `return`, `delete`, `tab`, `space`, or `escape` (hides the
-    /// keyboard), in the focused field.
+    /// keyboard), in the focused field. Android also has `back`.
     Press { key: String },
     /// Most of a page `up`, `down`, `left` or `right`, in the target's
     /// scroll view, or the largest one on screen.
@@ -1945,7 +1948,7 @@ pub enum UiAction {
     },
 }
 
-/// A rectangle in points, from the screen's top left.
+/// A rectangle in points (Android: pixels), from the screen's top left.
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct UiRect {
@@ -1970,7 +1973,8 @@ pub struct UiElement {
     pub label: String,
     #[serde(default)]
     pub value: String,
-    /// The accessibility identifier, if the app set one.
+    /// The accessibility identifier, if the app set one. Android: the
+    /// view's resource id (`save` for the app's `R.id.save`).
     #[serde(default)]
     pub id: String,
     pub frame: UiRect,
@@ -1995,13 +1999,13 @@ impl UiElement {
     }
 }
 
-/// The screen's size in points.
+/// The screen's size in points (Android: pixels, as it is rotated now).
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct UiScreen {
     pub width: f64,
     pub height: f64,
-    /// Pixels per point.
+    /// Pixels per point; 1 on Android.
     pub scale: f64,
 }
 
@@ -2009,7 +2013,7 @@ pub struct UiScreen {
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct UiTree {
-    /// The app's bundle id.
+    /// The app's bundle id or Android package.
     pub app: String,
     pub screen: UiScreen,
     pub elements: Vec<UiElement>,
