@@ -4,11 +4,6 @@ import { join } from "node:path";
 import { expect, test } from "./panels";
 import { startRigd, testRepo, type Rigd } from "./rigd";
 
-// Files browsing is currently implemented only for Unix. Keep the real
-// worktree integration test enabled on macOS and Linux until Windows has a
-// safe file-opening implementation as well.
-test.skip(process.platform === "win32", "Read-only worktree browsing is not yet supported on Windows");
-
 let rigd: Rigd;
 test.beforeAll(async () => { rigd = await startRigd(); });
 test.afterAll(async () => { await rigd?.stop(); });
@@ -58,7 +53,8 @@ test("Files and Changes follow the active chat's real worktree", async ({ page }
     await expect(page.getByLabel("Choose a project")).toHaveAttribute("data-project-path", repo);
     await page.getByRole("button", { name: "Continue" }).click();
     await page.getByRole("tab", { name: "Files", exact: true }).click();
-    await expect(page.getByText("Files will appear when this chat has a worktree.")).toBeVisible();
+    await expect(page.locator(".files-toolbar")).toContainText("Project folder");
+    await expect(page.getByLabel("Worktree files").getByRole("button", { name: "README.md" })).toBeVisible();
     await page.locator(".agent-chat:visible").getByRole("button", { name: "Connect Codex", exact: true }).click();
     const message = page.locator(".agent-chat:visible").getByLabel("Message", { exact: true });
     await expect(message).toBeEnabled();

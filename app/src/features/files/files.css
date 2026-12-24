@@ -13,6 +13,24 @@
 .files-viewer:has(> .panel-empty) { overflow: auto; }
 .files-viewer > .panel-empty { flex: 1 0 auto; min-height: max-content; }
 .files-path { flex: none; overflow: hidden; padding: var(--space-2) var(--space-3); border-bottom: 1px solid var(--line); color: var(--muted); text-overflow: ellipsis; white-space: nowrap; }
-.files-code { flex: 1; min-height: 0; overflow: auto; padding: var(--space-2) 0; font: 12px/1.55 var(--font-mono); -webkit-user-select: text; user-select: text; cursor: text; }
-.files-code pre { min-width: max-content; margin: 0; padding: 0 var(--space-3); font: inherit; white-space: pre; }
+.files-code { display: flex; align-items: flex-start; flex: 1; min-height: 0; overflow: auto; padding: var(--space-2) 0; font: 12px/1.55 var(--font-mono); -webkit-user-select: text; user-select: text; cursor: text; }
+.files-code pre { flex: none; min-width: max-content; margin: 0; padding: 0 var(--space-3); font: inherit; white-space: pre; }
 .files-line-target { background: var(--hover); }
+.files-code .files-numbers { position: sticky; left: 0; padding: 0 var(--space-2) 0 var(--space-3); background: var(--sidebar-bg); color: var(--muted); text-align: right; -webkit-user-select: none; user-select: none; }
+.files-tree[hidden] { display: none; }
+.files-search { display: flex; align-items: center; flex: none; gap: 2px; margin: 0 var(--space-3) var(--space-2); padding: 0 4px 0 8px; border: 1px solid var(--line); border-radius: var(--radius-control); color: var(--muted); }
+.files-search:focus-within { border-color: var(--accent); }
+.files-search input { flex: 1; min-width: 0; height: 28px; padding: 0 4px; border: 0; outline: 0; background: transparent; color: var(--text); font-size: 12px; }
+.files-search button { display: grid; flex: none; place-items: center; width: 22px; height: 22px; padding: 0; border: 0; border-radius: var(--radius-control); background: transparent; color: var(--muted); }
+.files-search button:hover { background: var(--hover); color: var(--text); }
+.files-search button[aria-pressed="true"] { background: var(--hover); color: var(--accent); }
+.files-results-title { display: flex; justify-content: space-between; gap: var(--space-2); margin: 0; padding: 4px var(--space-3); color: var(--muted); font-size: 11px; font-weight: 600; }
+.files-results-title [role="status"] { font-weight: 400; }
+.files-results section + section { margin-top: var(--space-2); }
+.files-results mark { border-radius: 2px; background: color-mix(in srgb, var(--accent) 28%, transparent); color: inherit; }
+/* The end of a path tells files apart, so the start is cut. */
+.files-result-path { direction: rtl; unicode-bidi: plaintext; }
+.files-result-file { overflow: hidden; padding: 4px var(--space-3) 2px; color: var(--text); font-size: 12px; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+.files-result-line { min-height: 24px; font: 12px/1.5 var(--font-mono); }
+.files-result-number { flex: none; min-width: 32px; color: var(--muted); text-align: right; }
+.files-result-text { white-space: pre; }

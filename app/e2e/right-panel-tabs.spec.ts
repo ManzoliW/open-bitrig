@@ -29,7 +29,7 @@ test("the right panel switches between its views", async ({ page }) => {
   await preview.focus();
   await page.keyboard.press("ArrowRight");
   await expect(files).toHaveAttribute("aria-selected", "true");
-  await expect(page.getByText("Files will appear when this chat has a worktree.")).toBeVisible();
+  await expect(page.getByText("Open a chat to see its project's files.")).toBeVisible();
   await page.keyboard.press("ArrowRight");
   await expect(diffs).toHaveAttribute("aria-selected", "true");
   await expect(page.getByText("Start a conversation to create its worktree and see changes.")).toBeVisible();

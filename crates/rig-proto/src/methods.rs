@@ -546,7 +546,8 @@ pub struct AgentDiffResult {
 /// The most patch text `agent.diff` returns, in bytes.
 pub const AGENT_DIFF_MAX_PATCH: usize = 2 * 1024 * 1024;
 
-/// Read-only access to a worktree owned by an active chat or agent.
+/// Read-only access to a folder of an open project: its own checkout (or
+/// another checkout of its repository), or a chat's or agent's worktree.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct WorktreeFilesParams {
@@ -598,6 +599,78 @@ codex_method!(
     "worktree.read",
     WorktreeFilesParams,
     WorktreeReadResult
+);
+/// `worktree.files`: every file that is not ignored by git, to find one by
+/// name. `path` must be empty.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct WorktreeFilesResult {
+    /// Relative, with `/` on every OS, sorted.
+    pub paths: Vec<String>,
+    /// There are more files than were listed.
+    pub truncated: bool,
+}
+
+/// `worktree.search`: finds text in the files that git does not ignore. A
+/// newer search on the same connection ends an older one.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct WorktreeSearchParams {
+    pub repo: String,
+    pub worktree: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub agent_id: Option<String>,
+    /// Looked for within one line.
+    pub query: String,
+    #[serde(default)]
+    pub match_case: bool,
+    /// `query` is a regular expression (Rust's `regex` syntax).
+    #[serde(default)]
+    pub regex: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct WorktreeLineMatch {
+    /// From 1.
+    pub line: u32,
+    /// The line without its indentation; a long one is cut around the match.
+    pub text: String,
+    /// Start and end of each match in `text`, in UTF-16 units as JavaScript
+    /// counts them.
+    pub ranges: Vec<(u32, u32)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct WorktreeFileMatches {
+    pub path: String,
+    pub lines: Vec<WorktreeLineMatch>,
+    /// This file has more matching lines than `lines`.
+    pub more: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct WorktreeSearchResult {
+    pub files: Vec<WorktreeFileMatches>,
+    /// The search stopped early: too many matches, too many files, or out
+    /// of time.
+    pub truncated: bool,
+}
+
+codex_method!(
+    WorktreeFiles,
+    "worktree.files",
+    WorktreeFilesParams,
+    WorktreeFilesResult
+);
+codex_method!(
+    WorktreeSearch,
+    "worktree.search",
+    WorktreeSearchParams,
+    WorktreeSearchResult
 );
 codex_method!(
     WorktreeDiff,

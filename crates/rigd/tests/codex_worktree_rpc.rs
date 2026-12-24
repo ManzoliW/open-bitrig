@@ -204,11 +204,11 @@ async fn chat_worktree_rpc_uses_selected_checkout_and_rejects_other_repositories
     assert!(matches!(wrong_repo, Err(ClientError::Rpc(e)) if e.code == code::INVALID_PARAMS));
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn browsing_and_diff_use_only_the_registered_chat_worktree() {
     use rig_proto::methods::{
-        WorktreeDiff, WorktreeDiffParams, WorktreeFilesParams, WorktreeList, WorktreeRead,
+        WorktreeDiff, WorktreeDiffParams, WorktreeFiles, WorktreeFilesParams, WorktreeList,
+        WorktreeRead, WorktreeSearch, WorktreeSearchParams,
     };
     let repo = tempfile::tempdir().unwrap();
     git(repo.path(), &["init", "-q"]);
@@ -287,28 +287,59 @@ async fn browsing_and_diff_use_only_the_registered_chat_worktree() {
                 .is_err()
         );
     }
-    let unauthorized = WorktreeFilesParams {
-        repo: project.path,
-        worktree: string(repo.path()),
-        path: String::new(),
-        agent_id: None,
-    };
-    assert!(client.call::<WorktreeList>(unauthorized).await.is_err());
+    // Before a chat has a worktree: the project's own folder, or another
+    // checkout of it, but nothing else.
+    let linked = tempfile::tempdir().unwrap();
+    let linked = linked.path().join("linked");
+    git(
+        repo.path(),
+        &["worktree", "add", "-q", "--detach", &string(&linked)],
+    );
+    for (folder, allowed) in [
+        (string(repo.path()), true),
+        (string(&linked), true),
+        (string(server.home.path()), false),
+    ] {
+        let params = WorktreeFilesParams {
+            repo: project.path.clone(),
+            worktree: folder.clone(),
+            path: String::new(),
+            agent_id: None,
+        };
+        let list = client.call::<WorktreeList>(params.clone()).await;
+        assert_eq!(list.is_ok(), allowed, "{folder}");
+        let files = client.call::<WorktreeFiles>(params).await;
+        assert_eq!(files.is_ok(), allowed, "{folder}");
+        let found = client
+            .call::<WorktreeSearch>(WorktreeSearchParams {
+                repo: project.path.clone(),
+                worktree: folder.clone(),
+                query: "HELLO".into(),
+                ..WorktreeSearchParams::default()
+            })
+            .await;
+        assert_eq!(found.is_ok(), allowed, "{folder}");
+        if let Ok(found) = found {
+            assert_eq!(found.files.len(), 1);
+            assert_eq!(found.files[0].path, "README.md");
+            assert_eq!(found.files[0].lines[0].ranges, [(0, 5)]);
+        }
+    }
 }
 
-#[cfg(windows)]
+/// A connection answers one request after the other, but not while it
+/// searches; and only the newest search goes on.
 #[tokio::test]
-async fn windows_reports_files_unavailable_but_keeps_changes_available() {
-    use rig_proto::methods::{
-        WorktreeDiff, WorktreeDiffParams, WorktreeFilesParams, WorktreeList, WorktreeRead,
-    };
+async fn a_search_holds_nothing_up() {
+    use rig_proto::methods::{NodeInfoMethod, WorktreeSearch, WorktreeSearchParams};
+    use std::time::Instant;
     let repo = tempfile::tempdir().unwrap();
     git(repo.path(), &["init", "-q"]);
-    git(repo.path(), &["config", "commit.gpgsign", "false"]);
-    git(repo.path(), &["config", "core.autocrlf", "false"]);
-    std::fs::write(repo.path().join("README.md"), "before\n").unwrap();
-    git(repo.path(), &["add", "README.md"]);
-    git(repo.path(), &["commit", "-qm", "initial"]);
+    // Slow to search: a pattern that tries again at each letter.
+    let line = format!("{}\n", "a".repeat(20_000));
+    for i in 0..40 {
+        std::fs::write(repo.path().join(format!("{i}.txt")), line.repeat(40)).unwrap();
+    }
     let server = start().await;
     let client = Client::connect(&server.url, &server.token).await.unwrap();
     let project = client
@@ -317,39 +348,26 @@ async fn windows_reports_files_unavailable_but_keeps_changes_available() {
         })
         .await
         .unwrap();
-    let tree = client
-        .call::<CodexWorktreeCreate>(CodexWorktreeParams {
-            repo: project.path.clone(),
-            checkout: None,
-        })
-        .await
-        .unwrap();
-    std::fs::write(Path::new(&tree.path).join("README.md"), "after\n").unwrap();
-    let params = WorktreeFilesParams {
+    let search = |query: &str| WorktreeSearchParams {
         repo: project.path.clone(),
-        worktree: tree.path.clone(),
-        path: String::new(),
-        agent_id: None,
+        worktree: project.path.clone(),
+        query: query.into(),
+        regex: true,
+        ..WorktreeSearchParams::default()
     };
-    let list = client.call::<WorktreeList>(params.clone()).await;
-    assert!(
-        matches!(list, Err(ClientError::Rpc(e)) if e.message.contains("Files browsing is not supported on Windows"))
-    );
-    let read = client
-        .call::<WorktreeRead>(WorktreeFilesParams {
-            path: "README.md".into(),
-            ..params
-        })
-        .await;
-    assert!(
-        matches!(read, Err(ClientError::Rpc(e)) if e.message.contains("Files browsing is not supported on Windows"))
-    );
-    let diff = client
-        .call::<WorktreeDiff>(WorktreeDiffParams {
-            repo: project.path,
-            worktree: tree.path,
-        })
-        .await
-        .unwrap();
-    assert!(diff.patch.contains("after"));
+    let begun = Instant::now();
+    let slow = async {
+        let found = client.call::<WorktreeSearch>(search("a{200}[^a]b")).await;
+        (found.unwrap(), begun.elapsed())
+    };
+    let others = async {
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        client.call::<NodeInfoMethod>(()).await.unwrap();
+        let answered = begun.elapsed();
+        client.call::<WorktreeSearch>(search("^b")).await.unwrap();
+        answered
+    };
+    let ((ended, took), answered) = tokio::join!(slow, others);
+    assert!(answered < took, "{answered:?} {took:?}");
+    assert!(ended.truncated);
 }

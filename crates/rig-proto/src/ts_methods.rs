@@ -125,6 +125,8 @@ pub(crate) fn render(cfg: &Config) -> String {
         method::<WorktreeDiff>(cfg, &mut imports),
         method::<WorktreeList>(cfg, &mut imports),
         method::<WorktreeRead>(cfg, &mut imports),
+        method::<WorktreeFiles>(cfg, &mut imports),
+        method::<WorktreeSearch>(cfg, &mut imports),
         method::<AgentShipInfo>(cfg, &mut imports),
         method::<AgentCommit>(cfg, &mut imports),
         method::<AgentMerge>(cfg, &mut imports),

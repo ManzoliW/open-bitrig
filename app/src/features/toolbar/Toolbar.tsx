@@ -170,9 +170,12 @@ export function Toolbar({ paletteOpen, setPaletteOpen, sidebarOpen, previewOpen,
   const palette = paletteOpen;
   const setPalette = setPaletteOpen;
 
+  // Workspace opens the right panel for this, and its Files tab takes the focus.
+  const searchFiles = () => { window.dispatchEvent(new Event("rig:search-files")); };
+
   // Shortcuts, in the capture phase so a terminal does not see Ctrl+K.
-  const actions = useRef({ run, build, stop, fold: requestFold, newChat: onNewChat, sidebar: onToggleSidebar });
-  actions.current = { run, build, stop, fold: requestFold, newChat: onNewChat, sidebar: onToggleSidebar };
+  const actions = useRef({ run, build, stop, fold: requestFold, newChat: onNewChat, sidebar: onToggleSidebar, search: searchFiles });
+  actions.current = { run, build, stop, fold: requestFold, newChat: onNewChat, sidebar: onToggleSidebar, search: searchFiles };
   const paletteRef = useRef(palette);
   paletteRef.current = palette;
   useEffect(() => {
@@ -203,6 +206,7 @@ export function Toolbar({ paletteOpen, setPaletteOpen, sidebarOpen, previewOpen,
     ] });
     list.push({ id: "toggle-sidebar", label: sidebarOpen ? "Hide sidebar" : "Show sidebar", hint: shortcutLabel("sidebar", mac), icon: <PanelLeft size={14} />, run: onToggleSidebar });
     list.push({ id: "toggle-preview", label: previewOpen ? "Hide preview" : "Show preview", icon: <PanelRight size={14} />, run: onTogglePreview });
+    if (ws.active) list.push({ id: "search-files", label: "Search files", hint: shortcutLabel("search", mac), icon: <Search size={14} />, run: searchFiles });
     if (project) {
       list.push({ id: "run", label: "Run", hint: keyLabel("r", mac), icon: <Play size={14} />, run });
       if (canBuild)

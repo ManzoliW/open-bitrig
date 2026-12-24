@@ -1,30 +1,39 @@
 import { useEffect, useRef, useState } from "react";
-import { ChevronDown, ChevronRight, FileText, Folder, RefreshCw } from "lucide-react";
+import { CaseSensitive, ChevronDown, ChevronRight, FileText, Folder, Regex, RefreshCw, Search, X } from "lucide-react";
 import { errorText, type RigClient } from "../../lib/rpc";
 import { PanelEmpty } from "../../components/ui/panel-empty";
 import { IconTooltip } from "../../components/ui/icon-tooltip";
+import { shortcutLabel } from "../toolbar/shortcuts";
+import { lineNumbers } from "./search";
+import { SearchResults, type SearchOptions } from "./SearchResults";
 import "./files.css";
 
 export type OpenFileRequest = { path: string; line: number; requestId: number };
 type Entry = { name: string; path: string; is_dir: boolean };
 
-/** Read-only files for the active chat's actual worktree. */
-export function FilesPanel({ client, repo, worktree, agentId, openFile, visible }: {
+/**
+ * Read-only files of the active chat: its own worktree or, until it has one,
+ * the project's folder (`projectFolder`). `searchRequest` grows each time the
+ * search box should take the keyboard.
+ */
+export function FilesPanel({ client, repo, worktree, agentId, openFile, visible, projectFolder = false, searchRequest = 0 }: {
   client: RigClient;
   repo: string | null;
   worktree: string | null;
   agentId?: string;
   openFile: OpenFileRequest | null;
   visible: boolean;
+  projectFolder?: boolean;
+  searchRequest?: number;
 }) {
-  if (!repo || !worktree) return <PanelEmpty icon={Folder} title="No files yet" role="status">Files will appear when this chat has a worktree.</PanelEmpty>;
+  if (!repo || !worktree) return <PanelEmpty icon={Folder} title="No files yet" role="status">Open a chat to see its project's files.</PanelEmpty>;
   // The key also prevents a response or selection from a previous chat being
   // shown while its successor's filesystem requests are in flight.
-  return <WorktreeFiles key={`${repo}\0${worktree}\0${agentId ?? ""}`} client={client} repo={repo} worktree={worktree} agentId={agentId} openFile={openFile} visible={visible} />;
+  return <WorktreeFiles key={`${repo}\0${worktree}\0${agentId ?? ""}`} client={client} repo={repo} worktree={worktree} agentId={agentId} openFile={openFile} visible={visible} projectFolder={projectFolder} searchRequest={searchRequest} />;
 }
 
-function WorktreeFiles({ client, repo, worktree, agentId, openFile, visible }: {
-  client: RigClient; repo: string; worktree: string; agentId?: string; openFile: OpenFileRequest | null; visible: boolean;
+function WorktreeFiles({ client, repo, worktree, agentId, openFile, visible, projectFolder, searchRequest }: {
+  client: RigClient; repo: string; worktree: string; agentId?: string; openFile: OpenFileRequest | null; visible: boolean; projectFolder: boolean; searchRequest: number;
 }) {
   const [selected, setSelected] = useState<{ path: string; line?: number; requestId?: number } | null>(null);
   const [file, setFile] = useState<{ path: string; content: string } | null>(null);
@@ -32,6 +41,35 @@ function WorktreeFiles({ client, repo, worktree, agentId, openFile, visible }: {
   const [loading, setLoading] = useState(false);
   const [revision, setRevision] = useState(0);
   const viewer = useRef<HTMLDivElement>(null);
+  const [query, setQuery] = useState("");
+  const [options, setOptions] = useState<SearchOptions>({ matchCase: false, regex: false });
+  const input = useRef<HTMLInputElement>(null);
+  const list = useRef<HTMLDivElement>(null);
+  // A request from before this chat was shown is not for it.
+  const handled = useRef(searchRequest);
+  useEffect(() => {
+    if (searchRequest === handled.current || !visible) return;
+    handled.current = searchRequest;
+    // The panel may still be opening, and cannot take the focus until then.
+    let tries = 0;
+    let frame = requestAnimationFrame(function focus() {
+      input.current?.focus({ preventScroll: true });
+      if (document.activeElement === input.current) input.current?.select();
+      else if (++tries < 60) frame = requestAnimationFrame(focus);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [searchRequest, visible]);
+  // Up and Down go through the results, from the box and back to it.
+  const onArrows = (e: React.KeyboardEvent) => {
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+    const stops = [input.current!, ...list.current!.querySelectorAll<HTMLElement>("[data-result]")];
+    const at = stops.indexOf(document.activeElement as HTMLElement);
+    const next = stops[at + (e.key === "ArrowDown" ? 1 : -1)];
+    if (at < 0 || !next) return;
+    e.preventDefault();
+    next.focus();
+  };
+  const searching = query.trim() !== "";
 
   // An agent may have changed the tree while another view was visible.
   useEffect(() => { if (visible) setRevision(value => value + 1); }, [visible]);
@@ -55,8 +93,25 @@ function WorktreeFiles({ client, repo, worktree, agentId, openFile, visible }: {
     }
   }, [file, selected]);
   return <div className="files-panel">
-    <div className="files-toolbar"><span>Worktree</span><IconTooltip label="Refresh files"><button type="button" onClick={() => setRevision(value => value + 1)} aria-label="Refresh files"><RefreshCw size={14} /></button></IconTooltip></div>
-    <div className="files-tree" aria-label="Worktree files">
+    <div className="files-toolbar"><span>{projectFolder ? "Project folder" : "Worktree"}</span><IconTooltip label="Refresh files"><button type="button" onClick={() => setRevision(value => value + 1)} aria-label="Refresh files"><RefreshCw size={14} /></button></IconTooltip></div>
+    <div className="files-search" role="search" onKeyDown={onArrows}>
+      <Search size={14} aria-hidden="true" />
+      <input ref={input} type="text" value={query} onChange={e => setQuery(e.target.value)} aria-label="Search files" placeholder={`Search files (${shortcutLabel("search")})`}
+        spellCheck={false} autoCapitalize="off" autoCorrect="off" autoComplete="off"
+        onKeyDown={e => {
+          if (e.key === "Enter" && !e.nativeEvent.isComposing) list.current?.querySelector<HTMLElement>("[data-result]")?.click();
+          // An empty box leaves Escape to the window (it closes a compact panel).
+          else if (e.key === "Escape" && query) { e.preventDefault(); e.stopPropagation(); setQuery(""); }
+        }} />
+      {query && <IconTooltip label="Clear search"><button type="button" aria-label="Clear search" onClick={() => { setQuery(""); input.current?.focus(); }}><X size={14} /></button></IconTooltip>}
+      <IconTooltip label="Match case"><button type="button" aria-label="Match case" aria-pressed={options.matchCase} onClick={() => setOptions(old => ({ ...old, matchCase: !old.matchCase }))}><CaseSensitive size={16} /></button></IconTooltip>
+      <IconTooltip label="Regular expression"><button type="button" aria-label="Regular expression" aria-pressed={options.regex} onClick={() => setOptions(old => ({ ...old, regex: !old.regex }))}><Regex size={14} /></button></IconTooltip>
+    </div>
+    {searching && <div className="files-tree" ref={list} aria-label="Search results" onKeyDown={onArrows}>
+      <SearchResults client={client} place={{ repo, worktree, ...(agentId ? { agent_id: agentId } : {}) }} query={query} options={options} revision={revision} selected={selected ?? undefined} onOpen={(path, line) => setSelected({ path, line })} />
+    </div>}
+    {/* Kept while searching, so its open folders are still open after. */}
+    <div className="files-tree" aria-label="Worktree files" hidden={searching}>
       <Directory key={revision} client={client} repo={repo} worktree={worktree} agentId={agentId} path="" depth={0} selected={selected?.path} onOpen={path => setSelected({ path })} />
     </div>
     <div className="files-viewer" aria-label="File viewer">
@@ -65,6 +120,7 @@ function WorktreeFiles({ client, repo, worktree, agentId, openFile, visible }: {
       {error && <div className="files-empty" role="alert">{error}</div>}
       {!selected && <PanelEmpty icon={FileText} title="No file selected">Select a file to view it.</PanelEmpty>}
       {file && <div className="files-code" ref={viewer} tabIndex={0} aria-label={`Contents of ${file.path}`}>
+        <pre className="files-numbers" aria-hidden="true">{lineNumbers(file.content)}</pre>
         <FileContents content={file.content} line={selected?.line} />
       </div>}
     </div>
@@ -98,7 +154,7 @@ function Directory({ client, repo, worktree, agentId, path, depth, selected, onO
   }, [client, repo, worktree, agentId, path]);
   if (error) return <div className="files-tree-message" role="alert">{error}</div>;
   if (!entries) return <div className="files-tree-message" role="status">Loading files…</div>;
-  if (!entries.length && !path) return <div className="files-tree-message">This worktree is empty.</div>;
+  if (!entries.length && !path) return <div className="files-tree-message">This folder is empty.</div>;
   return <div role={path ? "group" : undefined}>{entries.map(entry => {
     const open = expanded.has(entry.path);
     return <div key={entry.path}>

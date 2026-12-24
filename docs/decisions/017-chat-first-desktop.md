@@ -16,7 +16,8 @@ follows the system appearance until a theme is chosen.
 
 The right panel provides a Preview tab and reserves disabled Files and Changes
 tabs for future work; it does not yet implement a file browser or Git diff
-view there. Hiding the panel preserves the preview and its live stream.
+view there (built since: decision 023 for Files). Hiding the panel preserves
+the preview and its live stream.
 Interface chrome is not selectable as document text, while editable fields,
 conversation content and diagnostic output remain selectable and copyable.
 

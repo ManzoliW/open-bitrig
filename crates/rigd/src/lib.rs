@@ -8,6 +8,7 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
@@ -47,8 +48,9 @@ use rig_proto::methods::{
     SimctlRun, SimctlRunParams, SimctlScreenshot, SimctlSnapshot, SimctlStreamParams,
     SimctlStreamStart, SimctlStreamStop, StreamParams, SyncBegin, SyncBeginResult, SyncCommit,
     SyncCommitParams, SyncCommitResult, SyncFilesParams, SyncManifest, SyncManifestResult, SyncRun,
-    SyncRunParams, UdidParams, WorktreeDiff, WorktreeDiffParams, WorktreeFilesParams, WorktreeList,
-    WorktreeRead, XcodeBuild, XcodeBuildParams, XcodeCancel, XcodeListMethod, XcodeListParams,
+    SyncRunParams, UdidParams, WorktreeDiff, WorktreeDiffParams, WorktreeFiles,
+    WorktreeFilesParams, WorktreeList, WorktreeRead, WorktreeSearch, WorktreeSearchParams,
+    XcodeBuild, XcodeBuildParams, XcodeCancel, XcodeListMethod, XcodeListParams,
 };
 use rig_proto::rpc::{Message, Notification, Request, Response, RpcError};
 use serde::Serialize;
@@ -73,6 +75,7 @@ pub mod sim;
 pub mod sync;
 pub mod ui;
 mod worktree_files;
+mod worktree_search;
 
 use agents::Agents;
 use discovery::Discovery;
@@ -374,6 +377,10 @@ struct Connection {
     codex_worktrees: Vec<PathBuf>,
     codex_threads: std::collections::HashSet<String>,
     codex_turns: HashMap<String, String>,
+    /// The running `worktree.search`, and `worktree.files`; a newer one
+    /// ends it.
+    search: worktree_search::Running,
+    listing: worktree_search::Running,
 }
 
 impl Connection {
@@ -463,6 +470,8 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<ServerState>, origin: O
         codex_worktrees: Vec::new(),
         codex_threads: std::collections::HashSet::new(),
         codex_turns: HashMap::new(),
+        search: worktree_search::Running::default(),
+        listing: worktree_search::Running::default(),
     };
     if origin == Origin::Local {
         // Every authenticated local client hears about every job and every
@@ -485,6 +494,9 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<ServerState>, origin: O
             WsMessage::Ping(_) | WsMessage::Pong(_) => continue,
         };
         match serde_json::from_str::<Message>(&text) {
+            Ok(Message::Request(request)) if searches(&state, &conn, &request) => {
+                start_search(&state, &mut conn, request);
+            }
             Ok(Message::Request(request)) => {
                 let reply = dispatch(&state, &mut conn, request).await;
                 conn.send(&reply);
@@ -565,6 +577,68 @@ async fn refuse(socket: &mut WebSocket, request: Option<Request>) {
         .await;
 }
 
+/// Whether the client can only be a program of this computer.
+fn on_this_machine(state: &ServerState, conn: &Connection) -> bool {
+    state.loopback_only && conn.origin == Origin::Local && conn.peer == "local"
+}
+
+/// Requests that may take seconds in a large project. The others on a
+/// connection wait for each other, so these are answered on the side:
+/// typing in a terminal must not wait for a search.
+fn searches(state: &ServerState, conn: &Connection, request: &Request) -> bool {
+    [WorktreeFiles::NAME, WorktreeSearch::NAME].contains(&&*request.method)
+        && on_this_machine(state, conn)
+}
+
+fn start_search(state: &Arc<ServerState>, conn: &mut Connection, request: Request) {
+    let running = worktree_search::Running::default();
+    let ended = running.flag();
+    let list = request.method == WorktreeFiles::NAME;
+    // Dropping the older one ends it.
+    if list {
+        conn.listing = running;
+    } else {
+        conn.search = running;
+    }
+    let (state, out) = (Arc::clone(state), conn.out.clone());
+    tokio::spawn(async move {
+        let result = if list {
+            find_files(&state, &request, ended).await
+        } else {
+            find_text(&state, &request, ended).await
+        };
+        let reply = match result {
+            Ok(value) => Response::ok(request.id, value),
+            Err(error) => Response::err(Some(request.id), error),
+        };
+        let text = serde_json::to_string(&reply).expect("protocol types always serialize");
+        let _ = out.send(text);
+    });
+}
+
+async fn find_files(
+    state: &ServerState,
+    request: &Request,
+    ended: Arc<AtomicBool>,
+) -> Result<serde_json::Value, RpcError> {
+    let p = parse_params::<WorktreeFilesParams>(request)?;
+    if !p.path.is_empty() {
+        return Err(RpcError::invalid_params("`path` must be empty"));
+    }
+    let (root, _) = worktree_access(state, &p.repo, &p.worktree, p.agent_id.as_deref()).await?;
+    blocking(move || to_value(worktree_search::files(&root, &ended))).await
+}
+
+async fn find_text(
+    state: &ServerState,
+    request: &Request,
+    ended: Arc<AtomicBool>,
+) -> Result<serde_json::Value, RpcError> {
+    let p = parse_params::<WorktreeSearchParams>(request)?;
+    let (root, _) = worktree_access(state, &p.repo, &p.worktree, p.agent_id.as_deref()).await?;
+    blocking(move || worktree_search::search(&root, &p, &ended).and_then(to_value)).await
+}
+
 async fn dispatch(state: &Arc<ServerState>, conn: &mut Connection, request: Request) -> Response {
     tracing::debug!(method = request.method, "call");
     let id = request.id.clone();
@@ -576,7 +650,7 @@ async fn dispatch(state: &Arc<ServerState>, conn: &mut Connection, request: Requ
     if (request.method.starts_with("codex.")
         || request.method.starts_with("worktree.")
         || request.method == ProviderDetect::NAME)
-        && (!state.loopback_only || conn.origin != Origin::Local || conn.peer != "local")
+        && !on_this_machine(state, conn)
     {
         return Response::err(Some(id), RpcError::method_not_found(&request.method));
     }
@@ -1098,6 +1172,7 @@ async fn dispatch(state: &Arc<ServerState>, conn: &mut Connection, request: Requ
     }
 }
 
+/// The folder to read, and the commit a chat's worktree started from.
 async fn worktree_access(
     state: &ServerState,
     repo: &str,
@@ -1136,11 +1211,23 @@ async fn worktree_access(
         .get(&tree)
         .filter(|(owner, _)| *owner == repo)
         .map(|(_, base)| base.clone());
-    match base {
-        Some(base) => Ok((tree, Some(base))),
-        None => Err(RpcError::invalid_params(
-            "Select a worktree created by this chat",
-        )),
+    if base.is_some() || tree == repo {
+        return Ok((tree, base));
+    }
+    // Another checkout of the project, such as one a chat was started on.
+    let owner = git_read_with_timeout(
+        async {
+            worktree::repo_root(&tree)
+                .await
+                .map_err(|_| RpcError::invalid_params("Select a folder of this project"))
+        },
+        GIT_READ_TIMEOUT,
+    )
+    .await?;
+    if dunce::canonicalize(owner).is_ok_and(|owner| owner == repo) {
+        Ok((tree, None))
+    } else {
+        Err(RpcError::invalid_params("Select a folder of this project"))
     }
 }
 

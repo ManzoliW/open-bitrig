@@ -157,6 +157,8 @@ describe("shortcuts", () => {
     expect(shortcutFor(key("b", { metaKey: true }), true, false)).toBe("sidebar");
     expect(shortcutFor(key("n", { metaKey: true }), true, false)).toBe("newChat");
     expect(shortcutFor(key(".", { ctrlKey: true }), false, false)).toBe("stop");
+    expect(shortcutFor(key("p", { ctrlKey: true }), false, false)).toBe("search");
+    expect(shortcutFor(key("p", { ctrlKey: true }), false, true)).toBeNull();
     expect(shortcutFor(key("k", { ctrlKey: true }), false, false)).toBe("palette");
     expect(shortcutFor(key("r", { metaKey: true }), true, false)).toBe("run");
     expect(shortcutFor(key("r", { ctrlKey: true }), true, false)).toBeNull();

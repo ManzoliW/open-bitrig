@@ -218,7 +218,7 @@ These projects inspired rig. Each one should be reviewed against this PRD before
 | [ionic-team/capacitor](https://github.com/ionic-team/capacitor) | Runs web apps as native iOS and Android apps | Project templates, later |
 | [JasonColapietro/ios-app-dev-skills](https://github.com/JasonColapietro/ios-app-dev-skills) | Agent skills for iOS app development | M7, agent setup |
 | [erkamyaman/rust-anything](https://github.com/erkamyaman/rust-anything) | Not reviewed | — |
-| [dmtrKovalenko/fff](https://github.com/dmtrKovalenko/fff) | Fast file search | Code search in rigd |
+| [dmtrKovalenko/fff](https://github.com/dmtrKovalenko/fff) | Fast file search | Code search in rigd (built without it: decision 023) |
 | [chenglou/pretext](https://github.com/chenglou/pretext) | Fast text measurement and layout in JavaScript | UI performance (M3) |
 | [tw93/Pake](https://github.com/tw93/Pake) | Turns web apps into small desktop apps with Tauri | M3 desktop shell |
 | [storytold/craft-anything](https://github.com/storytold/craft-anything) | Not reviewed | — |
