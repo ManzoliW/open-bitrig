@@ -3,6 +3,7 @@
 export const DEFAULT_SHORTCUTS = {
   palette: { key: "k", shift: false, inTerminal: true },
   newChat: { key: "n", shift: false, inTerminal: false },
+  search: { key: "p", shift: false, inTerminal: false },
   sidebar: { key: "b", shift: false, inTerminal: false },
   build: { key: "b", shift: true, inTerminal: false },
   run: { key: "r", shift: false, inTerminal: false },

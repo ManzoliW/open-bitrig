@@ -205,8 +205,10 @@ function Layout() {
   toggleRef.current = togglePanel;
   useEffect(() => {
     const showProject = () => toggleRef.current("sidebar", true);
+    const showFiles = () => toggleRef.current("preview", true);
     window.addEventListener("rig:show-project", showProject);
-    return () => window.removeEventListener("rig:show-project", showProject);
+    window.addEventListener("rig:search-files", showFiles);
+    return () => { window.removeEventListener("rig:show-project", showProject); window.removeEventListener("rig:search-files", showFiles); };
   }, []);
   useEffect(() => {
     if (mode !== "compact" || !compactPanel) return;

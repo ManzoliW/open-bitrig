@@ -195,11 +195,16 @@ through pairing a Mac and adding a project.
 - **Build output:** issues grouped by file (click to open the line in VS
   Code), the build log and the app's own log, with search; Ctrl+J shows or
   hides the drawer, and it opens by itself when a build fails.
+- **Files:** the chat's worktree (or, before it has one, the project's
+  folder) in the right panel, read-only. Ctrl+P searches it: files by name
+  and text in files, with match case and regular expressions. What git
+  ignores is not searched
+  ([docs/decisions/023-files-and-search.md](docs/decisions/023-files-and-search.md)).
 - **Preview:** the newest run's simulator, live, in a device frame, with
   zoom, **Save** and **Copy**.
 - **Keys:** Ctrl+K opens the command palette (everything above, plus theme,
-  notifications, open at login and updates), Ctrl+R runs, Ctrl+B builds,
-  Ctrl+. stops (Cmd on a Mac).
+  notifications, open at login and updates), Ctrl+R runs, Ctrl+Shift+B builds,
+  Ctrl+. stops, Ctrl+P searches files (Cmd on a Mac).
 
 Projects can also be managed from the CLI:
 

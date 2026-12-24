@@ -30,9 +30,20 @@ export function PreviewPane({ chatId, worktree }: { chatId: string | null; workt
   const [openFile, setOpenFile] = useState<{ path: string; line: number; requestId: number; context: string } | null>(null);
   const agent = !chatId && active ? agents.find(item => item.id === active) : undefined;
   let repo: string | null = agent?.repo ?? null;
-  if (chatId) { try { repo = decodeURIComponent(chatId.slice(5).split(":")[0]); } catch { repo = null; } }
+  let checkout: string | null = null;
+  if (chatId) {
+    const [project, folder] = chatId.slice(5).split(":");
+    try { repo = decodeURIComponent(project); checkout = decodeURIComponent(folder); } catch { repo = null; }
+  }
   const path = chatId ? worktree : agent?.worktree ?? null;
   const contextKey = JSON.stringify([chatId ?? agent?.id ?? null, repo, path]);
+  const [searchRequest, setSearchRequest] = useState(0);
+  useEffect(() => {
+    // Workspace opens the panel for this.
+    const search = () => { setTab("files"); setSearchRequest(old => old + 1); };
+    window.addEventListener("rig:search-files", search);
+    return () => window.removeEventListener("rig:search-files", search);
+  }, []);
   const runs = previewRuns(sortedJobs(jobs));
   const [pick, setPick] = useState<Pick | null>(null);
   const run = chosenRun(runs, pick);
@@ -54,7 +65,7 @@ export function PreviewPane({ chatId, worktree }: { chatId: string | null; workt
       )}
       </TabsContent>
       <TabsContent value="files" forceMount className="right-panel-content" style={{ display: tab === "files" ? "flex" : "none" }}>
-        <FilesPanel key={contextKey} client={client} repo={repo} worktree={path} agentId={agent?.id} openFile={openFile?.context === contextKey ? openFile : null} visible={tab === "files"} />
+        <FilesPanel key={contextKey} client={client} repo={repo} worktree={path ?? checkout} projectFolder={!path} searchRequest={searchRequest} agentId={agent?.id} openFile={openFile?.context === contextKey ? openFile : null} visible={tab === "files"} />
       </TabsContent>
       <TabsContent value="changes" forceMount className="right-panel-content" style={{ display: tab === "changes" ? "flex" : "none" }}>
         {repo && path ? <Suspense fallback={<div className="pv-empty muted" role="status">Loading changes…</div>}><ChangesView key={contextKey} client={client} id={agent?.id ?? ""} agent={agent} visible={tab === "changes"} worktree={chatId ? { repo, path } : undefined} readOnly onOpenFile={(file, line) => { setOpenFile({ path: file, line, requestId: Date.now(), context: contextKey }); setTab("files"); }} /></Suspense> : <PanelEmpty icon={GitCompareArrows} title="No changes yet">Start a conversation to create its worktree and see changes.</PanelEmpty>}
