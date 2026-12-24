@@ -362,7 +362,14 @@ async fn main() -> anyhow::Result<()> {
         Some(path) => Config::load_from(path),
         None => Config::load(),
     }
-    .context("loading config")?;
+    .context("loading config");
+    let config = match config {
+        // Its 1 means that the project has errors.
+        Err(e) if matches!(cli.command, Command::Audit { .. }) => {
+            std::process::exit(audit::exit_code(Err(e), false))
+        }
+        config => config?,
+    };
     rig_core::logging::init(&config.log.level);
     tracing::debug!(?cli.command, "parsed command");
 
