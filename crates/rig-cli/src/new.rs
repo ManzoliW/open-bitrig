@@ -60,7 +60,8 @@ const MAX_ID: usize = 155;
 const MAX_LOG_TAG: usize = 23;
 
 /// Identifiers that clash: folders Windows can't create, ones the
-/// template's .gitignore leaves out, and modules the app imports.
+/// template's .gitignore leaves out, and Apple's modules that SwiftUI brings
+/// in (an app module called `Security` doesn't compile).
 const RESERVED: &[&str] = &[
     "con",
     "prn",
@@ -88,15 +89,55 @@ const RESERVED: &[&str] = &[
     "deriveddata",
     "xcuserdata",
     "app",
+    "accessibility",
     "appkit",
+    "applicationservices",
+    "cfnetwork",
+    "colorsync",
     "combine",
+    "coredata",
+    "corefoundation",
+    "coregraphics",
+    "coreimage",
+    "coreservices",
+    "coretext",
+    "coretransferable",
+    "corevideo",
+    "cups",
+    "darwin",
+    "datadetection",
+    "developertoolssupport",
+    "diskarbitration",
+    "dispatch",
+    "fileprovider",
     "foundation",
+    "imageio",
+    "iokit",
+    "iosurface",
+    "mach",
+    "macho",
+    "metal",
+    "objectivec",
     "observation",
+    "opengl",
+    "opengles",
+    "oslog",
+    "quartzcore",
+    "security",
+    "spatial",
     "swift",
+    "swiftshims",
     "swiftui",
+    "swiftuicore",
+    "symbols",
+    "system",
     "testing",
     "uikit",
+    "uiutilities",
+    "uniformtypeidentifiers",
+    "usernotifications",
     "xctest",
+    "xpc",
 ];
 /// How many of [`RESERVED`] are Windows device names.
 const WINDOWS_DEVICES: usize = 22;
@@ -652,6 +693,8 @@ mod tests {
             ("2048", "App2048"),
             ("con", "ConApp"),
             ("SwiftUI", "SwiftUIApp"),
+            ("Security", "SecurityApp"),
+            ("Core Data", "CoreDataApp"),
             ("build", "BuildApp"),
         ] {
             assert_eq!(identifier(name), ident, "{name}");

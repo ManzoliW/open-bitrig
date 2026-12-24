@@ -20,9 +20,10 @@ minimal app that `rig run` takes as it is.
   plain ASCII, the folder get an identifier: accents dropped, words joined
   (`Café Münster` is `CafeMunster`), `MyApp` when no Latin letter is left.
   Names that clash get `App` added: Windows device names, `build` (ignored by
-  git), modules such as `SwiftUI`. Refused are a few characters that mean
-  something in Swift, Kotlin, Xcode settings or Android resources (`"`, `$`,
-  `\`, `/`, `<`, `>`, a leading `@` or `?`), instead of six ways to escape them.
+  git), and Apple modules the app loads, such as `Security`. Refused are a few
+  characters that mean something in Swift, Kotlin, Xcode settings or Android
+  resources (`"`, `$`, `\`, `/`, `<`, `>`, a leading `@` or `?`), instead of
+  six ways to escape them.
 - **IDs.** Bundle IDs take letters, digits, hyphens and dots. Application IDs
   follow [Android's rules](https://developer.android.com/build/configure-app-module):
   two or more parts, each starting with a letter, no hyphens; and no Java
