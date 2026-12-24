@@ -1636,11 +1636,13 @@ dependencies = [
  "base64 0.23.1",
  "clap",
  "crossterm",
+ "dirs",
  "futures-util",
  "rig-core",
  "rig-mcp",
  "rig-proto",
  "serde_json",
+ "tempfile",
  "tokio",
  "tracing",
 ]

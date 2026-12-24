@@ -150,7 +150,8 @@ first non-rc release; after that, every stable release reaches them.
 `tauri-plugin-autostart` (2.7.0; a registry Run key on Windows, a
 LaunchAgent on macOS, an XDG autostart entry on Linux), off by default,
 toggled by "Open rig at login" in the palette through an `autostart` Rust
-command. It opens the app, which starts rigd if needed.
+command. It opens the app, which starts rigd if needed. Starting rigd itself
+at login, without the app, is decision 021.
 
 ### Releases
 

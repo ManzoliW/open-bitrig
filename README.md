@@ -43,15 +43,37 @@ Components, or `xcodebuild -downloadPlatform iOS`.
 
 ## Set up
 
-1. Start `rigd` on both machines and leave it running (a terminal, or a login
-   item). It stays on localhost until a machine is paired.
+1. Start `rigd` on both machines and leave it running: in a terminal, or at
+   every login with `rig service install` (see below). It stays on localhost
+   until a machine is paired.
 2. On the Mac: `rig pair`, which prints a one-time code.
 3. On the computer you code on: `rig node add <mac name or IP> <code>`, then
    `rig node list` shows it connected.
 4. Try it: `rig build path/to/app` and `rig run path/to/app` (see below), or
    `rig ui` for the app in your browser.
 
-On a Mac that sleeps, run `rigd` under `caffeinate -i rigd` while you work.
+On a Mac that sleeps, run `rigd` under `caffeinate -i rigd` while you work, or
+install it with `--keep-awake`.
+
+### Start rigd at login
+
+```sh
+rig service install                # at every login, and now if none is running
+rig service install --keep-awake   # a Mac build node: it does not sleep by itself
+rig service status                 # whether it is set up and running, and its log
+rig service restart                # after an upgrade; stops its agents
+rig service uninstall              # stops it, with its agents, and removes it
+```
+
+It needs no administrator rights: a LaunchAgent on macOS, a systemd user unit
+on Linux, the user's Run key on Windows (no console window). On macOS and
+Linux, install it from a terminal where your agents work: it copies that
+terminal's `PATH` and Android, Java and Xcode variables, so run it again
+(then `restart`) after changing them. API keys are not copied; add one with
+`--env NAME`. A `rigd` that already runs is left alone, and the service waits
+while another has the port. The log is `~/.rig/logs/rigd-service.log`. It is
+new, and not yet tried on real logins: see
+[docs/decisions/021-start-at-login.md](docs/decisions/021-start-at-login.md).
 
 Testing the release candidate: see [docs/TESTERS.md](docs/TESTERS.md) (install, pair, try HelloRig and the agent tools, report problems).
 

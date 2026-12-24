@@ -9,6 +9,7 @@ pub mod diagnostics;
 pub mod logging;
 pub mod pairing;
 pub mod projects;
+pub mod service;
 pub mod sync;
 pub mod tls;
 pub mod worktree;
