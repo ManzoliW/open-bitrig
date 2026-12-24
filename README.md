@@ -76,6 +76,22 @@ be running and a Mac paired; the tools say so when not. For foldable
 layouts, `run` takes `device: "iphone-duo"` and `screenshot` takes
 `display: "cover"` or `"inner"` (see below).
 
+### Skills
+
+Task guides that teach an agent to work with these tools: port a screen
+between SwiftUI and Jetpack Compose (both ways), or test an app from a
+plain-language scenario.
+
+```sh
+rig skills list
+rig skills install                             # this project, Claude Code and Codex
+rig skills install --user --agent claude       # all your projects
+```
+
+They go to `.claude/skills` (Claude Code) and `.agents/skills` (Codex). Run it
+again after updating rig; files you changed are kept unless you pass
+`--force`.
+
 ## Build from source
 
 You need Rust stable (install it with [rustup](https://rustup.rs)), and
@@ -114,6 +130,18 @@ rebuilding, or install a copy for daily use with
 cargo run -p rigd           # start the daemon (Ctrl-C stops it)
 cargo run -p rig-cli -- status
 ```
+
+## Start a new app
+
+```sh
+rig new "My App" --id com.you.myapp                      # SwiftUI, in MyApp/
+rig new "My App" --template android --id com.you.myapp   # Kotlin
+rig run MyApp                                            # Android: --target android-emu
+```
+
+The folder must be new or empty (give another one after the name). rig makes
+it a git repository unless it is inside one. See
+[docs/decisions/022-templates-and-skills.md](docs/decisions/022-templates-and-skills.md).
 
 ## App and browser
 
@@ -403,6 +431,8 @@ level = "info"       # RUST_LOG overrides this
 | `crates/rig-mcp` | MCP stdio server for coding agents |
 | `crates/rigd` | The daemon binary |
 | `crates/rig-cli` | The `rig` binary |
+| `skills` | Task guides for coding agents, built into `rig` (`rig skills`) |
+| `examples` | Sample apps; HelloRig and HelloRigAndroid are also `rig new`'s templates |
 | `app/src` | The web UI (React + xterm.js), shared by the desktop app and browsers: `shell/` lays out the window and holds shared state, `features/` has one folder per area (toolbar, sidebar, agents, build, drawer, preview, statusbar, palette, onboarding, fix, desktop) |
 | `app/src/proto` | Generated TypeScript protocol types and method map (do not edit) |
 | `app/src-tauri` | The desktop app's Tauri shell (its own Cargo workspace) |

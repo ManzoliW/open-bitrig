@@ -12,10 +12,12 @@ use rig_proto::methods::NodeInfoMethod;
 
 mod agent;
 mod build;
+mod new;
 mod node;
 mod project;
 mod run;
 mod screen;
+mod skills;
 
 /// Code on any OS, build Apple apps on a paired Mac.
 #[derive(Debug, Parser)]
@@ -157,6 +159,22 @@ enum Command {
     Agent(AgentCommand),
     /// Run the MCP server on stdio, for coding agents.
     Mcp,
+    /// Create a minimal app that builds and runs with rig.
+    New {
+        /// The app's name, as people see it: spaces and accents are fine.
+        name: String,
+        /// The project's folder, new or empty [default: named after the app].
+        path: Option<PathBuf>,
+        #[arg(short, long, value_enum, default_value = "ios")]
+        template: new::Template,
+        /// Bundle ID or application ID, such as com.you.app [default: a
+        /// com.example placeholder].
+        #[arg(long)]
+        id: Option<String>,
+    },
+    /// Task guides (skills) that teach coding agents to work with rig.
+    #[command(subcommand)]
+    Skills(SkillsCommand),
     /// Push a project's files to a paired node (only what changed).
     Sync {
         /// Any folder inside the project's git repository.
@@ -165,6 +183,30 @@ enum Command {
         /// Node to sync to [default: the only paired node].
         #[arg(long)]
         node: Option<String>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum SkillsCommand {
+    /// List the skills that come with rig.
+    List,
+    /// Install or update skills where coding agents find them. Files you
+    /// changed are kept.
+    Install {
+        /// Skills to install [default: all].
+        names: Vec<String>,
+        /// For this project (its git checkout, else this folder): the default.
+        #[arg(long, conflicts_with = "user")]
+        project: bool,
+        /// For all your projects.
+        #[arg(long)]
+        user: bool,
+        /// Only for this agent [default: all of them].
+        #[arg(long, value_enum)]
+        agent: Vec<skills::Agent>,
+        /// Replace files you changed too.
+        #[arg(long)]
+        force: bool,
     },
 }
 
@@ -513,6 +555,28 @@ async fn main() -> anyhow::Result<()> {
             client.close().await;
             result
         }
+        Command::New {
+            name,
+            path,
+            template,
+            id,
+        } => new::new(&name, template, id.as_deref(), path),
+        Command::Skills(SkillsCommand::List) => {
+            skills::list();
+            Ok(())
+        }
+        Command::Skills(SkillsCommand::Install {
+            names,
+            project: _,
+            user,
+            agent,
+            force,
+        }) => skills::install(skills::InstallOptions {
+            names,
+            user,
+            agents: agent,
+            force,
+        }),
         Command::Mcp => {
             let home = config::rig_home()?;
             let token = auth::read_local_token(&home).with_context(|| {
@@ -730,6 +794,14 @@ mod tests {
             &["rig", "agent", "attach", "1"],
             &["rig", "agent", "stop", "1"],
             &["rig", "mcp"],
+            &["rig", "new", "My App"],
+            &["rig", "new", "Olá", "apps/ola", "--template", "android"],
+            &["rig", "new", "Hello", "-t", "ios", "--id", "com.you.hello"],
+            &["rig", "skills", "list"],
+            &["rig", "skills", "install"],
+            &["rig", "skills", "install", "test-app-with-rig", "--project"],
+            &["rig", "skills", "install", "--user", "--agent", "codex"],
+            &["rig", "skills", "install", "--agent", "claude", "--force"],
             &[
                 "rig",
                 "node",

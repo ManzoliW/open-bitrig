@@ -135,6 +135,13 @@ pub enum Android {
     Replay(replay::Apps),
 }
 
+/// Checks that `dir` holds a Gradle project rig can build; returns its app
+/// module, if one is recognized.
+pub fn find_project(dir: &Path) -> Result<Option<String>, AndroidError> {
+    real::gradle_command(dir)?;
+    Ok(real::app_module(dir))
+}
+
 impl Android {
     /// A fresh test stand-in.
     pub fn replay() -> Android {

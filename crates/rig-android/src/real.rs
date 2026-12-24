@@ -687,7 +687,7 @@ fn collect_apks(dir: &Path, out: &mut Vec<PathBuf>, depth: usize) {
 }
 
 /// The Gradle wrapper (or system `gradle` for a project without one).
-fn gradle_command(dir: &Path) -> Result<tokio::process::Command, AndroidError> {
+pub(crate) fn gradle_command(dir: &Path) -> Result<tokio::process::Command, AndroidError> {
     let bat = dir.join("gradlew.bat");
     let sh = dir.join("gradlew");
     if cfg!(windows) && bat.is_file() {

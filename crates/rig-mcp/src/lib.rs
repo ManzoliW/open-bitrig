@@ -1101,6 +1101,9 @@ fn format_simulators(list: &[Simulator]) -> String {
 }
 
 #[cfg(test)]
+mod skills_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
