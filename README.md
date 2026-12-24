@@ -58,7 +58,7 @@ Testing the release candidate: see [docs/TESTERS.md](docs/TESTERS.md) (install, 
 ## Coding agents (MCP)
 
 `rig mcp` gives an agent the tools `build`, `run`, `screenshot`, `logs`,
-`simulators` and `stop`, and for the running iOS app `snapshot`, `tap`,
+`simulators` and `stop`, and for the running app `snapshot`, `tap`,
 `fill`, `type`, `scroll` and `wait`. Register it in the project's folder;
 paths in arguments and errors are relative to it.
 
@@ -233,7 +233,7 @@ simulator's screen live (a few frames a second, when it changes).
 
 ### Driving the app
 
-rig reads the running iOS app's screen as accessibility elements and acts
+rig reads the running app's screen as accessibility elements and acts
 on them, from the CLI, from agents (MCP) and from the preview:
 
 ```sh
@@ -252,15 +252,32 @@ rig wait "Hello, Ada!" --timeout 10     # until it shows (or --gone)
 
 In the app's preview, a click taps where it lands, typing goes to the
 focused field and the wheel scrolls (on an iPhone Duo, in the display shown,
-while it lies flat). It works on any Mac, including an old
+while it lies flat).
+
+**iOS.** It works on any Mac, including an old
 Intel one, and also where the simulator draws its screen black. rig loads
 a small helper into the Debug app it runs, which does all this through
 UIKit's accessibility calls (switching accessibility on, as UI tests do);
 your code doesn't change. Limits: only
 the app's own windows (no system alerts or keyboard), default actions
-rather than touches (no long press or drag), and iOS only for now. Off with
+rather than touches (no long press or drag). Off with
 `ui_control = false` under `[node]` on the Mac. See
 [docs/decisions/014-sim-input.md](docs/decisions/014-sim-input.md).
+
+**Android.** The same commands work on emulators and on phones plugged in
+with USB debugging on, through your own `adb` (`uiautomator dump` and `input`),
+with nothing added to the app. This is new and has not run on a real device
+yet; please report what you see. What differs:
+
+- It reads and drives whatever is in front, other apps and system dialogs
+  included. A phone is only picked by itself when a run is going on it.
+- `--id` is the view's resource id (`save` for `R.id.save`), `--at` is in
+  pixels, as in `rig shot`, and `rig press back` goes back.
+- Typing takes one line of plain ASCII: `José` or an emoji is refused.
+- A snapshot takes a second or more, and fails while an animation plays.
+
+`ui_control = false` under `[node]` on this machine turns it off. See
+[docs/decisions/020-android-ui-control.md](docs/decisions/020-android-ui-control.md).
 
 ### iPhone Duo layouts, on any Mac
 
@@ -386,7 +403,7 @@ bind = "0.0.0.0"     # the node listener, for paired machines (TLS)
 port = 7421
 discovery = true     # mDNS: advertise this node, find others
 cpu_preview = false  # Mac node: draw the app on the CPU for the preview (old GPUs)
-ui_control = true    # Mac node: let rig read and drive the running app (rig tap, MCP tap)
+ui_control = true    # let rig read and drive the app on this machine's simulators and Android devices
 
 [log]
 level = "info"       # RUST_LOG overrides this

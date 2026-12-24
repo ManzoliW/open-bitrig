@@ -121,8 +121,9 @@ runs HelloRig with the helper and checks four things:
 - **Debug runs by rig only.** The helper is loaded through `simctl launch`;
   an app opened by hand, or a Release build with library validation, has no
   helper.
-- **iOS only.** Android errors for now. `uiautomator dump` and `adb shell
-  input` would be the Android side.
+- **iOS only.** Android goes another way, with `uiautomator dump` and `adb
+  shell input`, behind the same methods: see
+  [020](020-android-ui-control.md).
 - **The Duo preview takes clicks only while flat.** Closed, open tall or
   tent, a click is mapped through the stand-in's letterboxed screen (across
   both halves when open) to the display shown. Partly folded or mid-turn,

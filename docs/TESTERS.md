@@ -161,6 +161,19 @@ The first build downloads Gradle and the Android Gradle Plugin, which takes
 a few minutes. It prints `HelloRig started`; `rig shot` and the web UI
 work the same way (in the UI, choose **Android emulator** as the target).
 
+You can drive the app too: click and type in the preview, or
+
+```sh
+rig snapshot                 # the screen's elements, each with a ref
+rig tap "Tapped 0 times"     # prints `tapped 1 times` in the run's output
+```
+
+A phone works the same with `--target android-device`: turn on USB
+debugging in its Developer options, plug it in, and accept the prompt on
+its screen. Nobody has tried the driving part or a phone on real hardware
+yet, so reports are very welcome; the short list to go through is in
+[decision 020](decisions/020-android-ui-control.md).
+
 To see an error come back, from the clone (the same in PowerShell):
 
 ```sh
@@ -193,8 +206,8 @@ or `.rigignore` stay on your computer.
 
 ## Known limits of this version
 
-- Apple: iOS simulators only (no physical iPhones), and no tapping or
-  typing into the simulator from your computer (planned).
+- Apple: iOS simulators only (no physical iPhones). Taps and typing reach
+  only the app's own windows, not system alerts.
 - The live screen is screenshots, a few frames a second (a real video
   stream is planned).
 - Older Macs (for example a 2012 MacBook Pro on a patched macOS) run the
@@ -206,8 +219,9 @@ or `.rigignore` stay on your computer.
   Sharing › Local hostname › Edit.
 - `rigd` does not start by itself yet: start it in a terminal.
 - The installers are not code-signed (see step 1).
-- Android: emulators on your own computer only (not on a paired machine,
-  no physical phones). The log leaves out Android's own chatter from the
+- Android: emulators and phones on your own computer only (not on a paired
+  machine). Phones, and tapping and typing on Android, are not tested on a
+  real device yet; typing takes plain ASCII only. The log leaves out Android's own chatter from the
   app's process (warnings and errors still show; `RIG_LOGCAT_ALL=1` before
   starting `rigd` keeps everything). A cold boot can show "System
   UI isn't responding" over the app; **Wait** clears it. Gradle is slow

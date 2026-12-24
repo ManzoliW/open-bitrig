@@ -15,7 +15,8 @@ ref: string,
  */
 role: string, label: string, value: string, 
 /**
- * The accessibility identifier, if the app set one.
+ * The accessibility identifier, if the app set one. Android: the
+ * view's resource id (`save` for the app's `R.id.save`).
  */
 id: string, frame: UiRect, enabled: boolean, selected: boolean, 
 /**

@@ -8,6 +8,9 @@ use std::time::Duration;
 use rig_proto::methods::{Diagnostic, JobStatus, Severity};
 use tokio::sync::{mpsc, oneshot};
 
+use crate::replay_screen::Hello;
+use crate::shell::Shell;
+use crate::ui::Screens;
 use crate::{AndroidError, AppId, BuildOutcome, BuildRequest, Device, DeviceKind, Launched};
 
 /// A 2x4 PNG: blue on top, white below.
@@ -23,14 +26,14 @@ pub(crate) const SCREEN_PNG: &[u8] = &[
     0x82,
 ];
 
-const PACKAGE: &str = "dev.rig.hellorig";
+pub(crate) const PACKAGE: &str = "dev.rig.hellorig";
 const PID: u32 = 4242;
 /// How long each step of the canned build takes, so a test can cancel it.
 const STEP: Duration = Duration::from_millis(100);
 
 const RUNTIME: &str = "Android 17 (API 37)";
 
-pub(crate) fn devices() -> Vec<Device> {
+fn devices() -> Vec<Device> {
     vec![
         Device {
             id: "emulator-5554".into(),
@@ -53,6 +56,9 @@ pub(crate) fn boot(
     device: &Device,
     log: &mpsc::UnboundedSender<String>,
 ) -> Result<Device, AndroidError> {
+    if let Some(trouble) = device.trouble() {
+        return Err(AndroidError::Choice(trouble));
+    }
     if device.state == "Booted" {
         return Ok(device.clone());
     }
@@ -169,17 +175,80 @@ pub(crate) fn app_id() -> AppId {
     }
 }
 
+/// Physical phones: one ready, and two with the usual troubles.
+fn phones() -> Vec<Device> {
+    let phone = |id: &str, name: &str, runtime: &str, state: &str| Device {
+        id: id.into(),
+        name: name.into(),
+        runtime: runtime.into(),
+        kind: DeviceKind::Physical,
+        state: state.into(),
+    };
+    vec![
+        phone("R58M123ABC", "Replay S21", RUNTIME, "Booted"),
+        phone("ZY22LOCKED", "ZY22LOCKED", "", "Unauthorized"),
+        phone("192.168.1.20:5555", "Replay Pixel", "", "Offline"),
+    ]
+}
+
 type Running = HashMap<(String, String), Vec<mpsc::Sender<String>>>;
 
-/// One stand-in's apps: their outputs, open until `stop`.
+/// One stand-in's apps: their outputs, open until `stop`, and the screen
+/// of each device.
 #[derive(Default)]
-pub struct Apps(Mutex<Running>);
+pub struct Apps {
+    running: Mutex<Running>,
+    phones: bool,
+    pub(crate) screens: Screens,
+    shown: Mutex<HashMap<String, Hello>>,
+}
+
+impl Shell for Apps {
+    /// Does what the device would with a line from [`crate::ui`], and gives
+    /// the app what it prints for it.
+    async fn sh(&self, serial: &str, line: &str, _: Duration) -> Result<String, AndroidError> {
+        let (out, printed) = {
+            let mut shown = self.shown.lock().unwrap_or_else(|e| e.into_inner());
+            shown.entry(serial.to_owned()).or_default().sh(line)
+        };
+        if let Some(printed) = printed {
+            let running = self.running.lock().unwrap_or_else(|e| e.into_inner());
+            for app in running
+                .get(&(serial.to_owned(), PACKAGE.to_owned()))
+                .into_iter()
+                .flatten()
+            {
+                let _ = app.try_send(printed.clone());
+            }
+        }
+        Ok(out)
+    }
+}
 
 impl Apps {
+    pub(crate) fn with_phones() -> Self {
+        Self {
+            phones: true,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn devices(&self) -> Vec<Device> {
+        let mut all = devices();
+        if self.phones {
+            all.extend(phones());
+        }
+        all
+    }
+
     pub(crate) fn install_and_launch(&self, serial: &str) -> Launched {
         let (tx, rx) = mpsc::channel(16);
         let _ = tx.try_send("HelloRig started".to_owned());
-        let mut running = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        self.shown
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(serial);
+        let mut running = self.running.lock().unwrap_or_else(|e| e.into_inner());
         let senders = running
             .entry((serial.to_owned(), PACKAGE.to_owned()))
             .or_default();
@@ -193,7 +262,7 @@ impl Apps {
     }
 
     pub(crate) fn stop(&self, serial: &str, package: &str) {
-        let mut running = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut running = self.running.lock().unwrap_or_else(|e| e.into_inner());
         running.remove(&(serial.to_owned(), package.to_owned()));
     }
 }

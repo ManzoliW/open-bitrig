@@ -15,7 +15,7 @@
 
 use std::path::{Path, PathBuf};
 
-use rig_proto::methods::JobStatus;
+use rig_proto::methods::{JobStatus, UiAction, UiTree};
 use tokio::sync::{mpsc, oneshot};
 
 mod detach;
@@ -23,7 +23,11 @@ mod jdk;
 mod parse;
 mod real;
 mod replay;
+mod replay_screen;
 mod sdk;
+mod shell;
+mod ui;
+mod uidump;
 
 #[derive(Debug, thiserror::Error)]
 pub enum AndroidError {
@@ -46,6 +50,8 @@ pub enum AndroidError {
     },
     #[error("{tool} failed: {message}")]
     Tool { tool: &'static str, message: String },
+    #[error("{tool} gave no answer in {after_s} s{}", asleep(tool))]
+    Timeout { tool: &'static str, after_s: u64 },
     #[error("unexpected output from {tool}: {message}")]
     Parse { tool: &'static str, message: String },
     /// Bad or ambiguous device choice; the message lists the choices.
@@ -53,6 +59,15 @@ pub enum AndroidError {
     Choice(String),
     #[error(transparent)]
     Io(#[from] std::io::Error),
+}
+
+/// Why adb may not answer; other tools talk to no device.
+fn asleep(tool: &str) -> &'static str {
+    if tool == "adb" {
+        "; the device may be asleep, busy or disconnected"
+    } else {
+        ""
+    }
 }
 
 /// An Android target: a running emulator, an AVD that is not running yet,
@@ -79,6 +94,47 @@ pub struct Device {
 pub enum DeviceKind {
     Emulator,
     Physical,
+}
+
+impl Device {
+    /// Why nothing can be asked of it, and what to do about it. `None` for
+    /// a device that runs, is still booting, or is an AVD not started.
+    pub fn trouble(&self) -> Option<String> {
+        let what = if self.name == self.id {
+            self.id.clone()
+        } else {
+            format!("{} ({})", self.name, self.id)
+        };
+        trouble(&what, &self.state)
+    }
+}
+
+/// [`Device::trouble`] for a device called `what`, by rig's word for its
+/// state.
+pub(crate) fn trouble(what: &str, state: &str) -> Option<String> {
+    Some(match state {
+        "Booted" | "Booting" | "Shutdown" => return None,
+        "Unauthorized" => format!(
+            "{what} has not allowed this computer: unlock it and accept its \"Allow USB \
+             debugging?\" prompt (no prompt: unplug it and plug it in again, or turn USB \
+             debugging off and on in its Developer options)"
+        ),
+        "Authorizing" | "Connecting" => {
+            format!("{what} is still connecting; try again in a few seconds")
+        }
+        "Offline" => format!(
+            "{what} is offline: unplug it and plug it in again (over Wi-Fi, `adb connect` it \
+             again), or run `adb reconnect offline`"
+        ),
+        "NoPermissions" => format!(
+            "this user may not open {what} over USB: on Linux, install the udev rules for Android \
+             devices, then run `adb kill-server` and plug it in again"
+        ),
+        other => format!(
+            "{what} is in the state \"{}\"; start Android on it normally",
+            other.to_lowercase()
+        ),
+    })
 }
 
 /// What to build.
@@ -128,7 +184,7 @@ pub struct Launched {
 
 pub enum Android {
     /// The user's SDK at this root.
-    Real { sdk: PathBuf },
+    Real { sdk: PathBuf, screens: ui::Screens },
     /// Stand-in for tests; each one keeps its own running apps, so
     /// tests running in parallel do not stop each other's apps. Make one
     /// with [`Android::replay`].
@@ -141,20 +197,43 @@ impl Android {
         Android::Replay(replay::Apps::default())
     }
 
+    /// The same, with physical phones plugged in too: one ready, one that
+    /// has not allowed this computer, and one that is offline.
+    pub fn replay_with_phones() -> Android {
+        Android::Replay(replay::Apps::with_phones())
+    }
+
+    /// The SDK at this root.
+    pub fn real(sdk: PathBuf) -> Android {
+        Android::Real {
+            sdk,
+            screens: ui::Screens::default(),
+        }
+    }
+
     /// The SDK, found from `ANDROID_HOME`, then `ANDROID_SDK_ROOT`, then
     /// the default install folder for this OS (`%LOCALAPPDATA%\Android\Sdk`,
     /// `~/Library/Android/sdk`, `~/Android/Sdk`). `None` when none has
     /// `platform-tools/adb[.exe]`.
     pub fn system() -> Option<Android> {
-        sdk::find().map(|sdk| Android::Real { sdk })
+        sdk::find().map(Android::real)
     }
 
     /// Running devices (`adb devices -l`) plus AVDs that are not running
     /// (`emulator -list-avds`), emulators first, then physical devices.
     pub async fn devices(&self) -> Result<Vec<Device>, AndroidError> {
         match self {
-            Android::Real { sdk } => real::Sdk::new(sdk).devices().await,
-            Android::Replay(_) => Ok(replay::devices()),
+            Android::Real { sdk, .. } => real::Sdk::new(sdk).devices().await,
+            Android::Replay(apps) => Ok(apps.devices()),
+        }
+    }
+
+    /// The device with this adb serial, if adb sees it. Much quicker than
+    /// [`Android::devices`], which asks every device and lists the AVDs.
+    pub async fn device(&self, serial: &str) -> Result<Option<Device>, AndroidError> {
+        match self {
+            Android::Real { sdk, .. } => real::Sdk::new(sdk).device(serial).await,
+            Android::Replay(apps) => Ok(apps.devices().into_iter().find(|d| d.id == serial)),
         }
     }
 
@@ -217,7 +296,13 @@ impl Android {
             .or_else(|| devices.iter().find(|d| d.id.starts_with("avd:")))
             .cloned()
             .ok_or_else(|| {
-                AndroidError::Choice(format!("no Android device to run on; choices: {}", list()))
+                // One plugged in but not usable: say what it needs.
+                let trouble = devices.iter().find_map(Device::trouble);
+                AndroidError::Choice(
+                    trouble.unwrap_or_else(|| {
+                        format!("no Android device to run on; choices: {}", list())
+                    }),
+                )
             })
     }
 
@@ -232,7 +317,7 @@ impl Android {
         log: mpsc::UnboundedSender<String>,
     ) -> Result<Device, AndroidError> {
         match self {
-            Android::Real { sdk } => real::Sdk::new(sdk).boot(device, timeout, log).await,
+            Android::Real { sdk, .. } => real::Sdk::new(sdk).boot(device, timeout, log).await,
             Android::Replay(_) => replay::boot(device, &log),
         }
     }
@@ -247,7 +332,7 @@ impl Android {
         cancel: oneshot::Receiver<()>,
     ) -> Result<BuildOutcome, AndroidError> {
         match self {
-            Android::Real { sdk } => real::Sdk::new(sdk).build(request, log, cancel).await,
+            Android::Real { sdk, .. } => real::Sdk::new(sdk).build(request, log, cancel).await,
             Android::Replay(_) => replay::build(request, log, cancel).await,
         }
     }
@@ -255,7 +340,7 @@ impl Android {
     /// The package and launchable activity of an APK.
     pub async fn app_id(&self, apk: &Path) -> Result<AppId, AndroidError> {
         match self {
-            Android::Real { sdk } => real::Sdk::new(sdk).app_id(apk).await,
+            Android::Real { sdk, .. } => real::Sdk::new(sdk).app_id(apk).await,
             Android::Replay(_) => Ok(replay::app_id()),
         }
     }
@@ -268,7 +353,7 @@ impl Android {
         apk: &Path,
     ) -> Result<Launched, AndroidError> {
         match self {
-            Android::Real { sdk } => real::Sdk::new(sdk).install_and_launch(serial, apk).await,
+            Android::Real { sdk, .. } => real::Sdk::new(sdk).install_and_launch(serial, apk).await,
             Android::Replay(apps) => Ok(apps.install_and_launch(serial)),
         }
     }
@@ -276,7 +361,7 @@ impl Android {
     /// `am force-stop <package>`.
     pub async fn stop(&self, serial: &str, package: &str) -> Result<(), AndroidError> {
         match self {
-            Android::Real { sdk } => real::Sdk::new(sdk).stop(serial, package).await,
+            Android::Real { sdk, .. } => real::Sdk::new(sdk).stop(serial, package).await,
             Android::Replay(apps) => {
                 apps.stop(serial, package);
                 Ok(())
@@ -287,8 +372,30 @@ impl Android {
     /// One PNG of the screen (`adb exec-out screencap -p`).
     pub async fn screenshot(&self, serial: &str) -> Result<Vec<u8>, AndroidError> {
         match self {
-            Android::Real { sdk } => real::Sdk::new(sdk).screenshot(serial).await,
+            Android::Real { sdk, .. } => real::Sdk::new(sdk).screenshot(serial).await,
             Android::Replay(_) => Ok(replay::SCREEN_PNG.to_vec()),
+        }
+    }
+
+    /// The elements on the screen (`uiautomator dump`), whichever app's it
+    /// is. Refs name them in [`Android::ui_act`] until the next snapshot. A
+    /// screen that keeps moving is read again a few times when `patient`.
+    pub async fn ui_snapshot(&self, serial: &str, patient: bool) -> Result<UiTree, AndroidError> {
+        match self {
+            Android::Real { sdk, screens } => {
+                ui::snapshot(&real::Sdk::new(sdk), screens, serial, patient).await
+            }
+            Android::Replay(apps) => ui::snapshot(apps, &apps.screens, serial, patient).await,
+        }
+    }
+
+    /// Does `action` on the screen (`adb shell input`); says what was done.
+    pub async fn ui_act(&self, serial: &str, action: &UiAction) -> Result<String, AndroidError> {
+        match self {
+            Android::Real { sdk, screens } => {
+                ui::act(&real::Sdk::new(sdk), screens, serial, action).await
+            }
+            Android::Replay(apps) => ui::act(apps, &apps.screens, serial, action).await,
         }
     }
 }
@@ -340,6 +447,17 @@ mod tests {
             "Shutdown",
         )];
         assert_eq!(Android::choose(&stopped, None).unwrap().id, "avd:Pixel");
+        let locked = [device(
+            "R58M",
+            "Galaxy",
+            DeviceKind::Physical,
+            "Unauthorized",
+        )];
+        let err = Android::choose(&locked, None).unwrap_err().to_string();
+        assert!(
+            err.starts_with("Galaxy (R58M) has not allowed this computer"),
+            "{err}"
+        );
         assert!(matches!(
             Android::choose(&[], None),
             Err(AndroidError::Choice(_))
@@ -349,7 +467,7 @@ mod tests {
     #[test]
     fn system_finds_this_machines_sdk_or_none() {
         // Whatever the machine has, a found SDK has adb.
-        if let Some(Android::Real { sdk }) = Android::system() {
+        if let Some(Android::Real { sdk, .. }) = Android::system() {
             assert!(sdk::adb_in(&sdk).is_file());
         }
     }

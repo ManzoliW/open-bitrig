@@ -72,8 +72,8 @@ enum Command {
         node: Option<String>,
     },
     /// Print the running app's screen as accessibility elements, each with
-    /// a ref (`e4`) that `rig tap` and `rig fill` take. iOS simulators; the
-    /// app must have been started by `rig run`.
+    /// a ref (`e4`) that `rig tap` and `rig fill` take. On iOS the app must
+    /// have been started by `rig run`; on Android it is whatever is in front.
     Snapshot {
         #[command(flatten)]
         which: screen::Which,
@@ -89,7 +89,8 @@ enum Command {
         #[command(flatten)]
         which: screen::Which,
     },
-    /// Replace a text field's text, as typing over it would.
+    /// Replace a text field's text, as typing over it would (Android: one
+    /// line of ASCII).
     Fill {
         #[command(flatten)]
         target: screen::Target,
@@ -99,14 +100,15 @@ enum Command {
         #[command(flatten)]
         which: screen::Which,
     },
-    /// Type into the field that has the keyboard focus.
+    /// Type into the field that has the keyboard focus (Android: one line
+    /// of ASCII).
     Type {
         text: String,
         #[command(flatten)]
         which: screen::Which,
     },
     /// Press a key in the focused field: return, delete, tab, space, or
-    /// escape (hides the keyboard).
+    /// escape (hides the keyboard); on Android also back.
     Press {
         key: String,
         #[command(flatten)]

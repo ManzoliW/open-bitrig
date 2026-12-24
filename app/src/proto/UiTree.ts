@@ -7,6 +7,6 @@ import type { UiScreen } from "./UiScreen";
  */
 export type UiTree = { 
 /**
- * The app's bundle id.
+ * The app's bundle id or Android package.
  */
 app: string, screen: UiScreen, elements: Array<UiElement>, };
