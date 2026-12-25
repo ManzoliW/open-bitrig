@@ -1,26 +1,20 @@
 import { useEffect, useRef, useState } from "react";
-import { invoke, isTauri } from "@tauri-apps/api/core";
 import { ExternalLink, RefreshCw, Settings2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { findConnection } from "@/lib/connection";
 import { RigClient } from "@/lib/rpc";
 import { FeedbackSettings } from "./FeedbackSettings";
+import { detectProviders, openGuide, providers } from "./detection";
+import type { ProviderDetectResult } from "@/proto/ProviderDetectResult";
 
-type Provider = "codex" | "claude";
-type Availability = { codex: boolean; claude: boolean };
 type Status = "checking" | "ready" | "error";
-
-const providers: { id: Provider; name: string; url: string; description: string }[] = [
-  { id: "codex", name: "Codex", url: "https://developers.openai.com/codex/cli/", description: "Chat here using your Codex account." },
-  { id: "claude", name: "Claude Code", url: "https://code.claude.com/docs/en/setup", description: "Continue in a separate terminal using your Claude account." },
-];
 
 /** Check for the local CLIs without installing or starting either provider. */
 export function ProviderSetup({ onRefresh }: { onRefresh?: () => void }) {
   const [open, setOpen] = useState(false);
   const [status, setStatus] = useState<Status>("checking");
-  const [availability, setAvailability] = useState<Availability | null>(null);
+  const [availability, setAvailability] = useState<ProviderDetectResult | null>(null);
   const [linkError, setLinkError] = useState(false);
   const request = useRef(0);
 
@@ -32,8 +26,7 @@ export function ProviderSetup({ onRefresh }: { onRefresh?: () => void }) {
       const connection = await findConnection();
       if (!connection.token) throw new Error("No local connection");
       client = await RigClient.connect(connection.url, connection.token);
-      const result = await client.call("provider.detect", null);
-      if (!result || typeof result.codex !== "boolean" || typeof result.claude !== "boolean") throw new Error("Invalid provider status");
+      const result = await detectProviders(client);
       if (current === request.current) { setAvailability(result); setStatus("ready"); }
     } catch {
       if (current === request.current) { setAvailability(null); setStatus("error"); }
@@ -46,14 +39,6 @@ export function ProviderSetup({ onRefresh }: { onRefresh?: () => void }) {
     if (open) void check();
     return () => { request.current++; };
   }, [open]);
-
-  async function openGuide(provider: Provider, url: string) {
-    setLinkError(false);
-    try {
-      if (isTauri()) await invoke("open_provider_guide", { provider });
-      else window.open(url, "_blank", "noopener,noreferrer");
-    } catch { setLinkError(true); }
-  }
 
   return <Dialog open={open} onOpenChange={setOpen}>
     <DialogTrigger asChild><Button type="button" variant="ghost" size="sm"><Settings2 data-icon="inline-start" />Set up agents</Button></DialogTrigger>
@@ -69,7 +54,10 @@ export function ProviderSetup({ onRefresh }: { onRefresh?: () => void }) {
             <span className="text-xs text-muted-foreground">{provider.description}</span>
             <span className="text-xs text-muted-foreground" role="status">{status === "checking" ? "Checking installation…" : status === "error" ? "Installation status unavailable" : availability?.[provider.id] ? "Installed" : "Not detected"}</span>
           </div>
-          <Button type="button" size="sm" variant="outline" onClick={() => void openGuide(provider.id, provider.url)}>{status === "ready" && !availability?.[provider.id] ? "Install" : "Setup guide"}<ExternalLink data-icon="inline-end" /></Button>
+          <Button type="button" size="sm" variant="outline" onClick={() => {
+            setLinkError(false);
+            void openGuide(provider.id).catch(() => setLinkError(true));
+          }}>{status === "ready" && !availability?.[provider.id] ? "Install guide" : "Setup guide"}<ExternalLink data-icon="inline-end" /></Button>
         </div>)}
       </div>
       <p className="text-xs text-muted-foreground">Detection checks the app's executable search paths; other installations may not appear. Installation does not confirm sign-in or model access.</p>

@@ -55,6 +55,7 @@ import { useSchemes } from "./useSchemes";
 import "./toolbar.css";
 import { hasOpenModal } from "../../ui/modal";
 import { IconTooltip } from "../../components/ui/icon-tooltip";
+import { MacSettings } from "../onboarding/MacSettings";
 
 // The saved theme is applied in main.tsx, before the connection screen paints.
 
@@ -165,7 +166,11 @@ export function Toolbar({ paletteOpen, setPaletteOpen, sidebarOpen, previewOpen,
     const media = window.matchMedia("(prefers-color-scheme: light)");
     const update = () => setThemeState(currentTheme());
     media.addEventListener("change", update);
-    return () => media.removeEventListener("change", update);
+    window.addEventListener("rig:theme-changed", update);
+    return () => {
+      media.removeEventListener("change", update);
+      window.removeEventListener("rig:theme-changed", update);
+    };
   }, []);
   const palette = paletteOpen;
   const setPalette = setPaletteOpen;
@@ -427,6 +432,7 @@ export function Toolbar({ paletteOpen, setPaletteOpen, sidebarOpen, previewOpen,
       >
         {theme === "dark" ? <Sun size={ICON} /> : <Moon size={ICON} />}
       </button></IconTooltip>}
+      <MacSettings />
       <div id="preview-header-slot" className="preview-header-slot" role="region" aria-label="Preview controls" aria-controls="preview-pane" inert={!previewOpen} aria-hidden={!previewOpen} />
       <IconTooltip label={previewOpen ? "Hide preview" : "Show preview"}><button className="tb-button tb-icon panel-toggle preview-toggle" aria-label={previewOpen ? "Hide preview" : "Show preview"} aria-pressed={previewOpen} onClick={onTogglePreview}><PanelRight size={17} /></button></IconTooltip>
 

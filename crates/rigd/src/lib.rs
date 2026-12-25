@@ -656,7 +656,13 @@ async fn dispatch(state: &Arc<ServerState>, conn: &mut Connection, request: Requ
     }
     let result = match request.method.as_str() {
         NodeInfoMethod::NAME => to_value(state.node_info()),
-        ProviderDetect::NAME => to_value(providers::detect()),
+        // PATH entries and symlinks can lead to slow network volumes.
+        ProviderDetect::NAME => tokio::time::timeout(
+            Duration::from_secs(4),
+            blocking(|| to_value(providers::detect())),
+        )
+        .await
+        .unwrap_or_else(|_| Err(RpcError::failed("Provider detection timed out"))),
         Auth::NAME => Err(RpcError::invalid_request("already authenticated")),
         CodexStart::NAME => {
             if conn.codex.as_mut().is_some_and(|codex| !codex.running()) {

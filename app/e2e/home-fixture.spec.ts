@@ -229,6 +229,8 @@ test("creating a project carries the draft and model into its new chat", async (
   const rpcCalls: { method: string; params?: unknown }[] = [];
   const created = { name: "NewIdea", path: "/fixture/projects/NewIdea", selected_checkout: "/fixture/projects/NewIdea" };
   await page.addInitScript(() => {
+    // Exercise an upgrade with no saved projects and an earlier dismissal.
+    localStorage.setItem("rig.welcome.dismissed", "1");
     const calls: { command: string; args: unknown }[] = [];
     Object.assign(window, {
       isTauri: true,

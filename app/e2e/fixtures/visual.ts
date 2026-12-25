@@ -1,10 +1,56 @@
-const fixtureCalls: { method: string; params?: unknown }[] = [];
+import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
+import type { ProviderDetectResult } from "../../src/proto/ProviderDetectResult";
+
+export type DesktopFixture = {
+  existingProject?: boolean;
+  providers?: ProviderDetectResult;
+  failDetection?: boolean;
+  denySettings?: boolean;
+  denyTools?: boolean;
+  stallProjects?: boolean;
+  holdDetection?: boolean;
+};
+
+declare global {
+  interface Window {
+    fixtureDesktop?: DesktopFixture;
+    fixtureCalls: { method: string; params?: unknown }[];
+  }
+}
+
+const fixtureCalls: Window["fixtureCalls"] = [];
 const fixtureExtraModels = Math.min(40, Math.max(0, Number(new URLSearchParams(location.search).get("fixtureExtraModels")) || 0));
 const fixtureOs = new URLSearchParams(location.search).get("fixtureOs") ?? "macos";
 const fixtureNoDefault = new URLSearchParams(location.search).has("fixtureNoDefault");
 const fixtureResponsive = new URLSearchParams(location.search).has("fixtureResponsive");
 let fixtureTurn = 0;
 Object.assign(window, { fixtureCalls });
+
+// Opt in before the app boots. Leave browser fixtures on the normal web path.
+const desktop = window.fixtureDesktop;
+if (desktop) {
+  Object.assign(window, { isTauri: true });
+  mockWindows("main");
+  mockIPC((method, params) => {
+    fixtureCalls.push({ method, params });
+    switch (method) {
+      case "connection": return { running: true, url: "ws://127.0.0.1/rpc", token: "fixture-token" };
+      case "mac_setup_status":
+        if (desktop.denyTools) throw new Error("Permission denied");
+        return { git: true, xcode: null };
+      case "open_mac_settings":
+        if (desktop.denySettings) throw new Error("Could not open System Settings.");
+        return;
+      case "open_provider_guide":
+      case "haptic_feedback":
+      case "update_check": return null;
+      case "autostart":
+      case "plugin:notification|is_permission_granted": return false;
+      default: throw new Error(`Unexpected desktop call: ${method}`);
+    }
+  }, { shouldMockEvents: true });
+}
+
 // Visual-only in-browser RPC fixture. It does not contact rigd or any provider.
 class FixtureSocket extends EventTarget {
   binaryType = "arraybuffer";
@@ -15,11 +61,11 @@ class FixtureSocket extends EventTarget {
     fixtureCalls.push(request);
     const results: Record<string, unknown> = {
       auth: { protocol_version: 1 },
-      "project.list": [{ name: "OpenBitRig (fixture)", path: "/fixture/open-bitrig", selected_checkout: "/fixture/open-bitrig-feature" }],
+      "project.list": desktop && !desktop.existingProject ? [] : [{ name: "OpenBitRig (fixture)", path: "/fixture/open-bitrig", selected_checkout: "/fixture/open-bitrig-feature" }],
       "agent.list": [], "job.list": [],
       "node.info": { name: "fixture", version: "test", protocol_version: 1, os: fixtureOs, arch: "aarch64", uptime_ms: 0, targets: [] },
       "node.list": { paired: [], discovered: [] },
-      "provider.detect": { codex: true, claude: false },
+      "provider.detect": desktop ? desktop.providers ?? { codex: false, claude: false } : { codex: true, claude: false },
       "codex.capabilities": { plan: true },
       "codex.start": null, "codex.account": { authenticated: true, auth_mode: "chatgpt" },
       "codex.models": { models: [{ id: "fixture-model", display_name: "Fixture model" }, { id: "fixture-model-b", display_name: "Fixture model B", supported_reasoning_efforts: ["low", "high"], default_reasoning_effort: "low" }, ...Array.from({ length: fixtureExtraModels }, (_, index) => ({ id: `extra-model-${index + 1}`, display_name: `Extra model ${String(index + 1).padStart(2, "0")}` }))], default_model: fixtureNoDefault ? null : "fixture-model" },
@@ -34,6 +80,12 @@ class FixtureSocket extends EventTarget {
     };
     const respond = (data: unknown) => this.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(data) }));
     queueMicrotask(() => {
+      if (request.method === "project.list" && desktop?.stallProjects) return;
+      if (request.method === "provider.detect" && desktop?.holdDetection) return;
+      if (request.method === "provider.detect" && desktop?.failDetection) {
+        respond({ jsonrpc: "2.0", id: request.id, error: { code: -32000, message: "Detection failed" } });
+        return;
+      }
       respond({ jsonrpc: "2.0", id: request.id, result: results[request.method] ?? null });
       if (request.method === "codex.turn.start") {
         const params = { thread_id: "visual-thread", turn_id: turnId };

@@ -10,6 +10,7 @@ import { playFeedback } from "@/lib/feedback";
 import type { Project } from "../../proto/Project";
 import { ModelControls, type AvailableModel } from "../agents/ModelControls";
 import { ProviderSetup } from "../providers/ProviderSetup";
+import { useMacSetup } from "../onboarding/SetupGate";
 import { ProjectPicker } from "./ProjectPicker";
 import "./home.css";
 
@@ -38,7 +39,8 @@ export function Home({ projects, onStart, onCreate, busy = false, projectSelecti
   useEffect(() => { if (projectSelection) setSelected(projectSelection.path); }, [projectSelection]);
   const [platform, setPlatform] = useState("");
   const [models, setModels] = useState<AvailableModel[]>([]);
-  const [model, setModel] = useState("");
+  const agent = useMacSetup()?.agent;
+  const [model, setModel] = useState(agent === "claude" ? "claude:default" : "");
   const [effort, setEffort] = useState("");
   const [plan, setPlan] = useState(false);
   const [planAvailable, setPlanAvailable] = useState(false);
@@ -73,7 +75,27 @@ export function Home({ projects, onStart, onCreate, busy = false, projectSelecti
     } catch { if (mounted.current && modelRequest.current === request) setModelStatus("error"); }
     finally { client?.close(); if (modelSocket.current === client) modelSocket.current = null; if (modelRequest.current === request) modelLoading.current = false; }
   };
-  useEffect(() => { mounted.current = true; void loadModels(); return () => { mounted.current = false; modelRequest.current++; modelLoading.current = false; modelSocket.current?.close(); modelSocket.current = null; }; }, []);
+  useEffect(() => {
+    mounted.current = true;
+    // Keep preloading for existing profiles. Choosing an agent in setup is
+    // a preference, never consent to start a CLI or read an account.
+    if (agent === undefined) void loadModels();
+    else {
+      setModel(agent === "claude" ? "claude:default" : "");
+      setModelStatus("idle");
+      setModels([]);
+      setEffort("");
+      setPlan(false);
+      setPlanAvailable(false);
+    }
+    return () => {
+      mounted.current = false;
+      modelRequest.current++;
+      modelLoading.current = false;
+      modelSocket.current?.close();
+      modelSocket.current = null;
+    };
+  }, [agent]);
   const messageId = useId();
   const projectErrorId = useId();
 
@@ -115,8 +137,8 @@ export function Home({ projects, onStart, onCreate, busy = false, projectSelecti
         <div className="home-actions">
           <div className="home-models">
             <ModelControls models={models} model={model} effort={effort} plan={plan} planAvailable={planAvailable} onPlanChange={setPlan} onModelChange={value => { setModel(value); setEffort(""); }} onEffortChange={setEffort} />
-            <ProviderSetup onRefresh={() => void loadModels()} />
-            {!model.startsWith("claude:") && modelStatus !== "ready" && <button type="button" className="home-load-models" disabled={modelStatus === "loading"} onClick={() => void loadModels()}>{modelStatus === "loading" ? "Checking Codex…" : modelStatus === "idle" ? "Connect Codex" : "Retry Codex"}</button>}
+            <ProviderSetup onRefresh={agent === undefined ? () => void loadModels() : undefined} />
+            {modelStatus !== "ready" && <button type="button" className="home-load-models" disabled={modelStatus === "loading"} onClick={() => { setModel(""); void loadModels(); }}>{modelStatus === "loading" ? "Checking Codex…" : modelStatus === "idle" ? "Connect Codex" : "Retry Codex"}</button>}
             {model.startsWith("claude:") ? <span className="home-model-note">Claude Code opens in a terminal. Copy your message there to continue.</span> : <>
               {modelStatus === "login" && <span className="home-model-note" role="status">Sign in to Codex, then retry.</span>}
               {modelStatus === "error" && <span className="home-model-note" role="status">Could not connect to Codex. Check setup and try again.</span>}

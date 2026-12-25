@@ -77,11 +77,20 @@ async fn provider_detection_requires_auth_and_a_loopback_listener() {
     assert_eq!(replies[0]["error"]["code"], code::UNAUTHORIZED);
     let client = Client::connect(&server.url, &server.token).await.unwrap();
     let result = client.call::<ProviderDetect>(()).await.unwrap();
-    // The result intentionally contains only booleans, not local paths.
+    // The result can include short numeric version hints, never local paths.
     let value = serde_json::to_value(result).unwrap();
     assert!(value["codex"].is_boolean());
     assert!(value["claude"].is_boolean());
-    assert_eq!(value.as_object().unwrap().len(), 2);
+    let version = regex::Regex::new(r"^[0-9]{1,6}(\.[0-9]{1,6}){2}$").unwrap();
+    for (key, hint) in value.as_object().unwrap() {
+        match key.as_str() {
+            "codex" | "claude" => continue,
+            "codex_version" => assert_eq!(value["codex"], true),
+            "claude_version" => assert_eq!(value["claude"], true),
+            _ => panic!("unexpected provider field: {key}"),
+        }
+        assert!(version.is_match(hint.as_str().unwrap()));
+    }
     client.close().await;
 
     let public = common::start_with(|state| state.with_loopback_only(false)).await;

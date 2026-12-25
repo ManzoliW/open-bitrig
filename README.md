@@ -175,8 +175,13 @@ The window has a toolbar (project, source, scheme, device, Debug/Release,
 **Run**, **Build**, **Stop**), projects and their agents and builds on the
 left, agent terminals and builds in tabs in the middle with a drawer of
 issues and logs below, the running app's screen on the right, and this
-machine and the paired Macs in the status bar. A first-run card walks
-through pairing a Mac and adding a project.
+machine and the paired Macs in the status bar.
+
+On first launch, the macOS app checks for Git, Xcode and local agents.
+You can choose Codex for chat, Claude Code for a terminal, or **Set up later**.
+Official guides open in your browser. OpenBitRig never runs an installer.
+Use **Settings → Reopen setup** (⌘, opens Settings) to change your choice
+without closing projects. See [macOS setup and limits](docs/decisions/024-macos-first-launch.md).
 
 - **Projects:** add a git repository with the folder button (the desktop app
   opens a folder picker; in a browser, paste its path).
