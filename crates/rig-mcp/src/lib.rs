@@ -1095,7 +1095,7 @@ fn dark_share(png_bytes: &[u8]) -> Option<f64> {
             dark += 1;
         }
     }
-    (seen > 0).then(|| dark as f64 / seen as f64)
+    (seen > 0).then_some(dark as f64 / seen as f64)
 }
 
 /// The simulator a screen tool is for: the one named, or the Duo
