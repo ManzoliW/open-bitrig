@@ -140,7 +140,9 @@ projects hold scripts. So:
 - `rig member remove` and `rig machine remove` revoke tokens and close live
   sockets at once, with what they were relaying and the jobs the member had
   started on the hub. A new role closes the member's sockets too; clients
-  connect again with it.
+  connect again with it. Nothing a closed connection still sends is handled;
+  it is read and thrown away for two seconds at most, so that the reason for
+  closing arrives.
 
 ## Shared chat (`crates/rig-chat`)
 

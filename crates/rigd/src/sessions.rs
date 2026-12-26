@@ -76,6 +76,11 @@ impl Sessions {
         }
     }
 
+    /// Whether session `id` has not been ended.
+    pub fn is_open(&self, id: u64) -> bool {
+        lock(&self.live).contains_key(&id)
+    }
+
     /// Ends every session `which` picks, except the caller's own: that one
     /// still has to send its reply, and then ends itself.
     pub fn end(&self, except: Option<u64>, which: impl Fn(&Parties) -> bool) {

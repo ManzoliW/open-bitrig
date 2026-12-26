@@ -700,11 +700,15 @@ async fn other_sites_and_host_names_are_refused() {
 
 /// Reads until the socket closes; returns the close code, if it gave one.
 async fn close_code(socket: &mut Duplex) -> Option<u16> {
+    close_frame(socket).await.map(|(code, _)| code)
+}
+
+async fn close_frame(socket: &mut Duplex) -> Option<(u16, String)> {
     use futures_util::StreamExt;
     let read = async {
         loop {
             match socket.stream.next().await {
-                Some(Wire::Close(frame)) => return frame.map(|(code, _)| code),
+                Some(Wire::Close(frame)) => return frame,
                 None => return None,
                 Some(_) => {}
             }
@@ -754,6 +758,104 @@ async fn removing_a_member_closes_their_open_sockets() {
     // Nobody else noticed.
     assert!(!bea_client.is_closed());
     bea_client.call::<MemberList>(()).await.unwrap();
+}
+
+/// macOS drops what a reset connection had not read yet. Linux does not, but
+/// there too the sender sees the reset: its next messages fail.
+#[tokio::test]
+async fn a_removed_member_who_keeps_sending_still_reads_why_it_ended() {
+    use futures_util::SinkExt;
+    let hub = hub().await;
+    let ana = hub.member("Ana").await;
+    let mut page = hub.page().await;
+    auth(&mut page, &ana.token).await.unwrap();
+    let mut tls = hub.machine_socket().await;
+    auth(&mut tls, &ana.token).await.unwrap();
+    let request = Request::new(7, MemberList::NAME, serde_json::Value::Null);
+    let request = serde_json::to_string(&request).unwrap();
+
+    hub.remove(&ana.member.id).await;
+    for _ in 0..50 {
+        for socket in [&mut page, &mut tls] {
+            let sent = socket.sink.send(Wire::Text(request.clone())).await;
+            sent.expect("the connection is not reset");
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    for socket in [&mut page, &mut tls] {
+        let reason = (1008, "access removed".to_owned());
+        assert_eq!(close_frame(socket).await, Some(reason));
+    }
+}
+
+#[tokio::test]
+async fn a_removed_member_cannot_hold_the_connection() {
+    use futures_util::SinkExt;
+    let hub = hub().await;
+    let ana = hub.member("Ana").await;
+    let mut page = hub.page().await;
+    auth(&mut page, &ana.token).await.unwrap();
+    hub.remove(&ana.member.id).await;
+    // Never reads, so never answers the close frame.
+    let sending = async {
+        while page.sink.send(Wire::Text("{}".into())).await.is_ok() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    let ended = tokio::time::timeout(Duration::from_secs(4), sending).await;
+    ended.expect("the hub drops the socket");
+}
+
+#[tokio::test]
+async fn what_a_removed_member_still_sends_is_not_done() {
+    use futures_util::SinkExt;
+    let hub = hub().await;
+    let ana = hub.member("Ana").await;
+    let role = MemberRoleParams {
+        member: ana.member.id.clone(),
+        role: Role::Admin,
+    };
+    hub.local.call::<MemberSetRole>(role).await.unwrap();
+    let repos = tempfile::tempdir().unwrap();
+    let open = |name: &str| {
+        let path = repos.path().join(name);
+        std::fs::create_dir(&path).unwrap();
+        common::git(&path, &["init", "-q"]);
+        let params = serde_json::json!({ "path": path });
+        serde_json::to_string(&Request::new(8, ProjectOpen::NAME, params)).unwrap()
+    };
+    let mut page = hub.page().await;
+    auth(&mut page, &ana.token).await.unwrap();
+    let count = async || hub.local.call::<ProjectList>(()).await.unwrap().len();
+    // An admin may do this.
+    page.sink.send(Wire::Text(open("before"))).await.unwrap();
+    until("the project is open", async || {
+        (count().await == 1).then_some(())
+    })
+    .await;
+
+    hub.remove(&ana.member.id).await;
+    page.sink.send(Wire::Text(open("after"))).await.unwrap();
+    assert_eq!(close_code(&mut page).await, Some(1008));
+    assert_eq!(count().await, 1);
+}
+
+#[tokio::test]
+async fn a_refused_client_that_keeps_sending_still_reads_why() {
+    use futures_util::{SinkExt, StreamExt};
+    let hub = hub().await;
+    let mut socket = hub.machine_socket().await;
+    let wrong = serde_json::json!({ "token": "0".repeat(64) });
+    let request = serde_json::to_string(&Request::new(1, Auth::NAME, wrong)).unwrap();
+    for _ in 0..50 {
+        let sent = socket.sink.send(Wire::Text(request.clone())).await;
+        sent.expect("the connection is not reset");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let answer = tokio::time::timeout(WAIT, socket.stream.next()).await;
+    assert!(matches!(answer.unwrap(), Some(Wire::Text(_))));
+    let reason = (1008, "unauthorized".to_owned());
+    assert_eq!(close_frame(&mut socket).await, Some(reason));
 }
 
 #[tokio::test]

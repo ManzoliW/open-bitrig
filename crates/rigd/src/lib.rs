@@ -112,6 +112,9 @@ pub const AUTH_TIMEOUT: Duration = Duration::from_secs(10);
 /// WebSocket close code for a policy violation (RFC 6455 §7.4.1).
 const CLOSE_POLICY: u16 = 1008;
 
+/// What a client whose access ended is told.
+const REMOVED: &str = "access removed";
+
 /// Connections from other machines that may be authenticating at once; more
 /// wait. It bounds the memory strangers can make rigd use.
 const KNOCKING: usize = 128;
@@ -122,6 +125,10 @@ const MAX_MESSAGE: usize = 16 << 20;
 
 /// Time a connection that is ending has to take its last messages.
 const LINGER: Duration = Duration::from_secs(5);
+
+/// Time the other side has to take a close frame and answer it. What it
+/// sends until then is thrown away.
+const PARTING: Duration = Duration::from_secs(2);
 
 /// What every connection handler shares.
 pub struct ServerState {
@@ -590,11 +597,11 @@ async fn handle_socket(
     };
     let principal = match tokio::time::timeout(AUTH_TIMEOUT, entering).await {
         Ok(Some(principal)) => principal,
-        Ok(None) => return,
+        Ok(None) => return part(&mut socket.stream).await,
         Err(_) => {
             tracing::debug!("client did not authenticate in time");
-            let _ = tokio::time::timeout(LINGER, refuse(&mut socket, None)).await;
-            return;
+            let _ = tokio::time::timeout(PARTING, refuse(&mut socket, None)).await;
+            return part(&mut socket.stream).await;
         }
     };
     if let Some((_, gate)) = from {
@@ -609,6 +616,9 @@ async fn handle_socket(
             if hub::still_valid(&state, &principal) {
                 let socket = socket.ending_when_idle();
                 answer(socket, state, principal, Some(session), true).await;
+            } else {
+                drop(session);
+                dismiss(&mut socket).await;
             }
         }
         Principal::Agent(turn) => {
@@ -620,10 +630,28 @@ async fn handle_socket(
             // Ended since the token was checked?
             if hub::still_valid(&state, &principal) {
                 answer(socket, state, principal, Some(session), false).await;
+            } else {
+                drop(session);
+                dismiss(&mut socket).await;
             }
         }
         principal => answer(socket, state, principal, None, false).await,
     }
+}
+
+/// Closes the socket of a client whose access ended before it could use it.
+async fn dismiss(socket: &mut Duplex) {
+    let goodbye = Wire::Close(Some((CLOSE_POLICY, REMOVED.to_owned())));
+    let _ = tokio::time::timeout(PARTING, socket.sink.send(goodbye)).await;
+    part(&mut socket.stream).await;
+}
+
+/// Throws away what still comes in until the other side has closed too, for
+/// [`PARTING`] at most. Closing a socket with unread data resets it, and some
+/// systems (macOS) then drop what we sent last: the close frame with the reason.
+async fn part(stream: &mut (impl futures_util::Stream<Item = Wire> + Unpin)) {
+    let rest = async { while stream.next().await.is_some() {} };
+    let _ = tokio::time::timeout(PARTING, rest).await;
 }
 
 /// Answers an authenticated client until it leaves, or until its `session`
@@ -635,10 +663,9 @@ async fn answer(
     session: Option<Session>,
     ping: bool,
 ) {
-    let Duplex {
-        mut sink,
-        mut stream,
-    } = socket;
+    let Duplex { mut sink, stream } = socket;
+    // It is read once more after its end.
+    let mut stream = stream.fuse();
     let (out, mut outbox) = mpsc::unbounded_channel::<String>();
     let (codex_out, mut codex_box) = mpsc::channel::<String>(8);
     let (frames, mut frame_box) = mpsc::channel::<Vec<u8>>(FRAME_BACKLOG);
@@ -651,7 +678,7 @@ async fn answer(
                 // Text first: replies and logs matter more than images.
                 biased;
                 Ok(()) = &mut is_cut => {
-                    goodbye = Some((CLOSE_POLICY, "access removed".to_owned()));
+                    goodbye = Some((CLOSE_POLICY, REMOVED.to_owned()));
                     break;
                 }
                 text = outbox.recv() => match text {
@@ -735,6 +762,10 @@ async fn answer(
 
     let serving = async {
         while let Some(message) = stream.next().await {
+            // Removed while this was on its way: `ended` takes over.
+            if conn.session.is_some_and(|id| !state.sessions.is_open(id)) {
+                std::future::pending::<()>().await;
+            }
             let text = match message {
                 Wire::Text(text) => text,
                 Wire::Close(_) => return false,
@@ -785,6 +816,7 @@ async fn answer(
     };
     // This also ends a request in the middle.
     let removed = tokio::select! {
+        biased;
         removed = ended => removed,
         removed = serving => removed,
         () = lost.notified() => false,
@@ -802,10 +834,15 @@ async fn answer(
         }
         let _ = cut.send(());
     }
+    // From here on nothing it sends is handled.
     drop(conn);
-    if tokio::time::timeout(LINGER, &mut writer).await.is_err() {
-        writer.abort();
-    }
+    let limit = if removed { PARTING } else { LINGER };
+    let writing = async {
+        if tokio::time::timeout(limit, &mut writer).await.is_err() {
+            writer.abort();
+        }
+    };
+    tokio::join!(writing, part(&mut stream));
 }
 
 /// The member a connection's work is for, if any: on the hub and on joined
