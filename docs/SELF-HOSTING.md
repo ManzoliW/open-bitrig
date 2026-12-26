@@ -41,9 +41,13 @@ Any VPS with 2 GB of memory (more for builds and several agents) and Ubuntu
 22.04, Debian 12 or newer, or another Linux with systemd and glibc 2.35.
 
 Point a domain at it: an `A` record, such as `rig.example.com`, with the
-server's address. Browsers need it for HTTPS, and invites name it. (Without a
-domain, machines can still join: set `node_address = "<the server's IP>:7421"`
-under `[hub]` in the settings.)
+server's address. Browsers need it for HTTPS, and invites name it.
+
+Without a domain the hub runs, and other computers can join it, but no browser
+elsewhere can open it. Leave out `--url` (with Docker: run the image without
+`RIG_PUBLIC_URL`, publishing 7421), then set
+`node_address = "<the server's IP>:7421"` under `[hub]` in the settings and
+restart it. The comments there say what to add when you have a domain.
 
 Then pick **A** or **B**.
 

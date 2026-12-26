@@ -61,7 +61,7 @@ impl PublicUrl {
         Some(Self { https, host, port })
     }
 
-    fn is_loopback(&self) -> bool {
+    pub fn is_loopback(&self) -> bool {
         matches!(&*self.host, "localhost" | "[::1]")
             || self
                 .host
@@ -291,6 +291,18 @@ mod tests {
             .is_err()
         );
         assert!(check(&config("localhost", None, false)).is_err());
+    }
+
+    #[test]
+    fn the_settings_rig_writes_are_accepted() {
+        for url in [None, Some("https://rig.example.com")] {
+            for container in [false, true] {
+                let text = rig_core::service::hub::config(url, container, true);
+                let config = rig_core::config::Config::parse(&text).unwrap();
+                let checked = check(&config.hub);
+                assert!(checked.is_ok(), "{url:?} {container}: {checked:?}");
+            }
+        }
     }
 
     #[test]

@@ -20,6 +20,7 @@ pub const DATA: &str = "/var/lib/rig";
 
 /// Where people's browsers are served, for a reverse proxy (decision 025).
 pub const PEOPLE_PORT: u16 = 7422;
+const NODE_PORT: u16 = rig_proto::DEFAULT_NODE_PORT;
 
 /// The system unit.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -184,17 +185,22 @@ pub fn public_url(text: &str) -> Option<String> {
 
 /// The first `config.toml` of a hub.
 ///
-/// `container`: a proxy in another container must reach it. `known`: this
+/// `container`: a proxy in another container must reach it, once there is
+/// an address; rigd does not listen beyond loopback without one. `known`: this
 /// rig has the `[hub]` settings; without, they are written as comments, as
 /// rigd refuses names it does not know.
 pub fn config(url: Option<&str>, container: bool, known: bool) -> String {
-    let ip = if container { "0.0.0.0" } else { "127.0.0.1" };
+    let proxied = container && url.is_some();
+    let ip = if proxied { "0.0.0.0" } else { "127.0.0.1" };
     let mut hub = format!("[hub]\nenabled = true\nlisten = \"{ip}:{PEOPLE_PORT}\"\n");
-    if container {
+    if proxied {
         hub.push_str("behind_proxy = true\n");
     }
-    if let Some(url) = url {
-        let _ = writeln!(hub, "public_url = \"{url}\"");
+    match url {
+        Some(url) => {
+            let _ = writeln!(hub, "public_url = \"{url}\"");
+        }
+        None => hub.push_str(&without_a_domain(container)),
     }
     if !known {
         hub = hub.lines().fold(
@@ -213,6 +219,28 @@ discovery = false
     )
 }
 
+/// What to change by hand, as comments.
+fn without_a_domain(container: bool) -> String {
+    let listen = if container {
+        format!(
+            "#   listen = \"0.0.0.0:{PEOPLE_PORT}\"     (instead of the line above)
+#   behind_proxy = true         (only the proxy may reach that port)\n"
+        )
+    } else {
+        String::new()
+    };
+    format!(
+        "#
+# There is no domain yet, so browsers cannot open this hub from elsewhere.
+# When a reverse proxy serves one with HTTPS, set:
+{listen}#   public_url = \"https://rig.example.com\"
+#
+# Until then other computers can join with `rig join`, once invites name an
+# address of this server that they can reach:
+#   node_address = \"203.0.113.7:{NODE_PORT}\"\n"
+    )
+}
+
 /// The public address in `text`, if it is a config that rig wrote and nobody
 /// changed; such a file may be written again.
 pub fn untouched(text: &str) -> Option<Option<String>> {
@@ -224,10 +252,12 @@ pub fn untouched(text: &str) -> Option<Option<String>> {
                 .strip_suffix('"')
         })
         .map(str::to_owned);
-    [true, false]
-        .into_iter()
-        .any(|known| config(url.as_deref(), false, known) == text)
-        .then_some(url)
+    // Without one, the comments have an example.
+    [url, None].into_iter().find(|url| {
+        [true, false]
+            .into_iter()
+            .any(|known| config(url.as_deref(), false, known) == text)
+    })
 }
 
 #[cfg(test)]
@@ -310,6 +340,15 @@ mod tests {
             let table: toml::Table = config(url, container, true).parse().unwrap();
             assert_eq!(table["hub"]["public_url"].as_str(), url);
             assert_eq!(table["hub"].get("behind_proxy").is_some(), container);
+        }
+        // Without an address, rigd refuses to listen beyond loopback.
+        for container in [false, true] {
+            let text = config(None, container, true);
+            let table: toml::Table = text.parse().unwrap();
+            assert_eq!(table["hub"]["listen"].as_str(), Some("127.0.0.1:7422"));
+            assert_eq!(table["hub"].as_table().unwrap().len(), 2, "{text}");
+            assert!(text.contains("#   public_url = ") && text.contains("#   node_address = "));
+            assert_eq!(text.contains("#   behind_proxy = true"), container);
         }
         for known in [true, false] {
             for url in [None, Some("https://a.example")] {
