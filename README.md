@@ -14,28 +14,34 @@ with the simulator streamed back. See [docs/PRD.md](docs/PRD.md) for the plan.
 
 rig has two programs: `rigd`, the daemon (one on every machine), and `rig`,
 the command line and MCP server. Install both on the computer you code on
-and on the Mac. From the [latest release](https://github.com/ManzoliW/open-bitrig/releases/latest)
-(until v0.1.0 is out there is only the release candidate: install it as
-[docs/TESTERS.md](docs/TESTERS.md) shows):
+and on the Mac:
 
 ```sh
 # macOS and Linux
-curl -LsSf https://github.com/ManzoliW/open-bitrig/releases/latest/download/rigd-installer.sh | sh
-curl -LsSf https://github.com/ManzoliW/open-bitrig/releases/latest/download/rig-cli-installer.sh | sh
+curl -fsSL https://raw.githubusercontent.com/ManzoliW/open-bitrig/main/scripts/install.sh | sh
 ```
 
 ```powershell
 # Windows (PowerShell)
-irm https://github.com/ManzoliW/open-bitrig/releases/latest/download/rigd-installer.ps1 | iex
-irm https://github.com/ManzoliW/open-bitrig/releases/latest/download/rig-cli-installer.ps1 | iex
+irm https://raw.githubusercontent.com/ManzoliW/open-bitrig/main/scripts/install.ps1 | iex
 ```
 
-They go to `~/.cargo/bin` (on Windows `%USERPROFILE%\.cargo\bin`); the
-release page also has plain archives. The desktop app has its own installers
-there (`-setup.exe` on Windows, `.dmg` on macOS, `.deb`, `.rpm` or
+The script takes the newest release (a release candidate until v0.1.0 is
+out), checks its checksums, and says where the programs went: where they were
+before, else `~/.local/bin`, on Windows `%LOCALAPPDATA%\Programs\rig`. **Run
+it again to upgrade**; your settings stay. For a certain version or folder, see
+`sh -s -- --help` in place of `sh`; the
+[releases](https://github.com/ManzoliW/open-bitrig/releases) also have plain
+archives.
+
+The desktop app has its own installers on the release page
+(`-setup.exe` on Windows, `.dmg` on macOS, `.deb`, `.rpm` or
 `.AppImage` on Linux) with `rigd` inside: it starts `rigd` when none is
 running and leaves it running when you quit, so agents keep working
 (docs/decisions/011-packaging.md).
+
+**On a server, for you and your friends:** [docs/SELF-HOSTING.md](docs/SELF-HOSTING.md)
+goes from an empty VPS to a hub, with or without Docker.
 
 The Mac needs Xcode (rig uses yours; it never downloads Xcode, SDKs or
 simulators) and, to run apps, the iOS platform: Xcode › Settings ›
@@ -61,6 +67,7 @@ install it with `--keep-awake`.
 rig service install                # at every login, and now if none is running
 rig service install --keep-awake   # a Mac build node: it does not sleep by itself
 rig service status                 # whether it is set up and running, and its log
+rig service install --at-boot      # Linux: also before you log in
 rig service restart                # after an upgrade; stops its agents
 rig service uninstall              # stops it, with its agents, and removes it
 ```
@@ -74,6 +81,16 @@ terminal's `PATH` and Android, Java and Xcode variables, so run it again
 while another has the port. The log is `~/.rig/logs/rigd-service.log`. It is
 new, and not yet tried on real logins: see
 [docs/decisions/021-start-at-login.md](docs/decisions/021-start-at-login.md).
+
+### Back up
+
+```sh
+rig backup                         # settings, pairing, tokens and chats, in one file here
+rig restore rig-backup-<time>.tar.zst   # while rigd is stopped
+```
+
+It works while `rigd` runs. The file holds this machine's keys: keep it
+private. Projects and agents' worktrees are not in it.
 
 Testing the release candidate: see [docs/TESTERS.md](docs/TESTERS.md) (install, pair, try HelloRig and the agent tools, report problems).
 

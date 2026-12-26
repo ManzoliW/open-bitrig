@@ -1,0 +1,16 @@
+*
+!.cargo
+!Cargo.toml
+!Cargo.lock
+!crates
+!deploy
+!examples
+!skills
+!scripts/install.sh
+!app
+**/node_modules
+**/target
+**/.git
+app/dist
+app/src-tauri
+app/test-results

@@ -12,7 +12,9 @@ use rig_proto::methods::NodeInfoMethod;
 
 mod agent;
 mod audit;
+mod backup;
 mod build;
+mod hub;
 mod new;
 mod node;
 mod org;
@@ -198,6 +200,30 @@ enum Command {
     /// Start rigd at login.
     #[command(subcommand)]
     Service(service::ServiceCommand),
+    /// Run this Linux server as your organization's hub: a system service
+    /// with a user of its own.
+    #[command(subcommand)]
+    Hub(hub::HubCommand),
+    /// Back up the rig home: settings, pairing, tokens, chats and members.
+    ///
+    /// Safe while rigd runs. Left out: agents' worktrees, synced copies of
+    /// projects, and logs. The file holds this machine's keys and tokens:
+    /// keep it as safe as a password. On a hub: `rig hub backup`.
+    Backup {
+        /// The file to write, or `-` for standard output [default:
+        /// rig-backup-<time>.tar.zst in this folder].
+        #[arg(short, long, value_name = "FILE")]
+        output: Option<PathBuf>,
+    },
+    /// Put a backup back into the rig home, while rigd is stopped.
+    ///
+    /// Checks the whole file first. What it replaces moves to a
+    /// `before-restore-<time>` folder in the rig home. On a hub:
+    /// `rig hub restore`.
+    Restore {
+        /// A file made by `rig backup`, or `-` for standard input.
+        file: PathBuf,
+    },
     /// Run the MCP server on stdio, for coding agents.
     Mcp,
     /// Create a minimal app that builds and runs with rig.
@@ -485,6 +511,9 @@ async fn main() -> anyhow::Result<()> {
         }
         Command::Ui { print } => ui(&config, print).await,
         Command::Service(command) => service::run(command, &config, cli.config.as_deref()),
+        Command::Hub(command) => hub::run(command),
+        Command::Backup { output } => backup::backup(output.as_deref(), cli.config.as_deref()),
+        Command::Restore { file } => backup::restore(&file, config.daemon.port),
         Command::Build(args) => {
             let client = connect_local(&config).await?;
             let result = build::build(&client, &args.path, args.node.clone(), args.options()).await;

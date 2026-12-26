@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 
 use crate::config::RIG_HOME_ENV;
 
+pub mod hub;
 pub mod launchd;
 pub mod systemd;
 pub mod windows;

@@ -35,6 +35,11 @@ pub enum ServiceCommand {
         /// The rigd to start [default: the one next to rig, else on PATH].
         #[arg(long, value_name = "PATH")]
         rigd: Option<PathBuf>,
+        /// Linux: start it at boot, before you log in, and keep it running
+        /// after you log out (`loginctl enable-linger`, which is for all
+        /// your user services).
+        #[arg(long)]
+        at_boot: bool,
     },
     /// Stop the rigd started at login, with its agents, and start it no
     /// more. Your settings, pairing and logs are kept.
@@ -63,9 +68,13 @@ pub fn run(
             keep_awake,
             env,
             rigd,
+            at_boot,
         } => {
             if keep_awake && manager.os != Os::Mac {
                 bail!("--keep-awake is only for macOS; use this system's power settings");
+            }
+            if at_boot && manager.os != Os::Linux {
+                bail!("--at-boot is only for Linux; elsewhere rigd starts when you log in");
             }
             let rigd = find_rigd(rigd)?;
             check_version(manager.system, &rigd)?;
@@ -75,7 +84,7 @@ pub fn run(
             let env = service::environment(std::env::consts::OS, |n| std::env::var_os(n), &env)?;
             let config_path = config_path.map(std::path::absolute).transpose()?;
             let def = Definition::new(&rigd, &home, config_path.as_deref(), env, keep_awake)?;
-            manager.install(&def, &rigd.with_file_name(windows::LAUNCHER))?
+            manager.install(&def, &rigd.with_file_name(windows::LAUNCHER), at_boot)?
         }
         ServiceCommand::Uninstall => manager.uninstall()?,
         ServiceCommand::Restart => manager.restart()?,
@@ -88,7 +97,7 @@ pub fn run(
 }
 
 /// Calls to the operating system.
-trait System {
+pub(crate) trait System {
     /// Runs a program to its end.
     fn run(&self, program: &str, args: &[&str]) -> io::Result<Ran>;
     fn port_answers(&self, port: u16) -> bool;
@@ -99,15 +108,15 @@ trait System {
 
 /// What [`System::run`] saw.
 #[derive(Debug, Clone, Default)]
-struct Ran {
-    ok: bool,
-    stdout: String,
-    stderr: String,
+pub(crate) struct Ran {
+    pub ok: bool,
+    pub stdout: String,
+    pub stderr: String,
 }
 
 impl Ran {
     /// What went wrong, in the program's words.
-    fn complaint(&self) -> &str {
+    pub fn complaint(&self) -> &str {
         match self.stderr.trim() {
             "" => self.stdout.trim(),
             stderr => stderr,
@@ -117,7 +126,7 @@ impl Ran {
 
 const POWERSHELL: &str = "powershell";
 
-struct Real;
+pub(crate) struct Real;
 
 impl System for Real {
     fn run(&self, program: &str, args: &[&str]) -> io::Result<Ran> {
@@ -218,7 +227,7 @@ fn pick_rigd(next_to_rig: Option<&Path>, on_path: &[PathBuf]) -> Option<PathBuf>
 }
 
 /// An older rigd would not know `--service` and fail at every login.
-fn check_version(system: &dyn System, rigd: &Path) -> anyhow::Result<()> {
+pub(crate) fn check_version(system: &dyn System, rigd: &Path) -> anyhow::Result<()> {
     let ran = system
         .run(&rigd.to_string_lossy(), &["--version"])
         .with_context(|| format!("cannot run {}", rigd.display()))?;
@@ -244,8 +253,8 @@ struct Manager<'a> {
 }
 
 /// Longer than launchd and systemd give a program to stop, and rigd to start.
-const PATIENCE: Duration = Duration::from_secs(25);
-const STEP: Duration = Duration::from_millis(250);
+pub(crate) const PATIENCE: Duration = Duration::from_secs(25);
+pub(crate) const STEP: Duration = Duration::from_millis(250);
 
 type Lines = Vec<String>;
 
@@ -301,7 +310,7 @@ impl Manager<'_> {
         Ok(Some(text))
     }
 
-    fn install(&self, def: &Definition, launcher: &Path) -> anyhow::Result<Lines> {
+    fn install(&self, def: &Definition, launcher: &Path, at_boot: bool) -> anyhow::Result<Lines> {
         if self.os == Os::Linux {
             self.require_systemd(def)?;
             systemd::check_program(def)?;
@@ -351,10 +360,21 @@ impl Manager<'_> {
         } else {
             lines.push(self.start()?);
         }
-        if self.os == Os::Linux {
+        if at_boot {
+            // Without a name it is for the user who asks, and needs no root.
+            self.must("loginctl", &["enable-linger"]).context(
+                "it is set up, but not to start at boot; as root: `loginctl enable-linger <you>`",
+            )?;
             lines.push(
-                "It runs while you are logged in. To keep it running after you log out, and \
-                 start it at boot: `loginctl enable-linger` (rig does not do this for you)."
+                "It also starts at boot and keeps running after you log out; \
+                 `loginctl disable-linger` undoes that."
+                    .to_owned(),
+            );
+        } else if self.os == Os::Linux {
+            lines.push(
+                "It runs while you are logged in. To start it at boot and keep it running after \
+                 you log out, add `--at-boot` (`loginctl enable-linger`). For a server that \
+                 others use too: `sudo rig hub install`."
                     .to_owned(),
             );
         }
@@ -800,7 +820,7 @@ fn powershell_quote(text: &str) -> String {
 
 /// Replaces `file` in one step. Only the user may read it: `--env` can put
 /// anything in.
-fn write_private(file: &Path, text: &str) -> io::Result<()> {
+pub(crate) fn write_private(file: &Path, text: &str) -> io::Result<()> {
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -818,7 +838,7 @@ fn write_private(file: &Path, text: &str) -> io::Result<()> {
 }
 
 /// Deletes a file that may not exist.
-fn remove(file: &Path) -> io::Result<()> {
+pub(crate) fn remove(file: &Path) -> io::Result<()> {
     match std::fs::remove_file(file) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => Err(io::Error::new(
             e.kind(),
@@ -908,7 +928,7 @@ mod tests {
                 }
                 ["--user", "is-active", _] if !self.running.get() => failed("inactive"),
                 ["--user", "is-enabled", _] if !self.enabled.get() => failed("disabled"),
-                ["--user", ..] => ok(""),
+                ["--user", ..] | ["enable-linger"] => ok(""),
                 ["query", ..] => match &*self.run_value.borrow() {
                     Some(value) => ok(&format!("    rigd    REG_SZ    {value}\r\n")),
                     None => failed("ERROR: The system was unable to find it"),
@@ -992,7 +1012,7 @@ mod tests {
         }
 
         fn install(&self) -> anyhow::Result<String> {
-            let lines = self.manager().install(&self.def(), &self.launcher)?;
+            let lines = self.manager().install(&self.def(), &self.launcher, false)?;
             Ok(lines.join("\n"))
         }
 
@@ -1202,6 +1222,17 @@ mod tests {
     fn linger_is_mentioned_on_linux_only() {
         assert!(Setup::new(Os::Linux).install().unwrap().contains("linger"));
         assert!(!Setup::new(Os::Mac).install().unwrap().contains("linger"));
+    }
+
+    #[cfg(not(windows))] // As in `ALL`.
+    #[test]
+    fn starting_at_boot_is_only_turned_on_when_asked() {
+        let s = Setup::new(Os::Linux);
+        s.install().unwrap();
+        assert_eq!(s.calls("loginctl"), 0);
+        let said = s.manager().install(&s.def(), &s.launcher, true).unwrap();
+        assert!(said.join("\n").contains("starts at boot"));
+        assert_eq!(s.calls("loginctl enable-linger"), 1);
     }
 
     #[test]
