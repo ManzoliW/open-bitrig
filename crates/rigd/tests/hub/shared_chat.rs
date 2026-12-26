@@ -2,6 +2,7 @@
 //! the agents, and what those agents may do with the members' machines.
 
 use std::collections::HashMap;
+#[cfg(unix)]
 use std::path::PathBuf;
 use std::sync::Arc;
 
