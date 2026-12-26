@@ -496,7 +496,8 @@ impl Manager<'_> {
                 hub::PEOPLE_PORT
             )),
             None => notes.push(
-                "No public address yet, for browsers: `sudo rig hub install --url https://...`."
+                "No public address yet, which browsers and invites need: \
+                 `sudo rig hub install --url https://...`."
                     .to_owned(),
             ),
         }

@@ -24,21 +24,26 @@ whoever you invite can, on the hub:
   that it can reach.
 
 They cannot become root, or read or change files outside `/var/lib/rig` that
-are closed to ordinary users (with Docker: outside the container). They do not
-get into your own computer either: a joined machine is `private` until its
-owner shares it.
+are closed to ordinary users (with Docker: outside the container).
 
-So: **invite only people you would give an SSH login. Use a server with
-nothing else on it,** and accounts and API keys with a spending limit.
+**Computers that joined depend on the hub too.** A joined machine is `private`
+until its owner shares it, and checks that itself. But it takes the hub's word
+for *who* is asking. Someone who took the hub over can claim to be the owner,
+and so run code on a joined machine, private or not.
+
+So: **invite only people you would give an SSH login, to the hub and to your
+own computer.** Join only a hub whose members you trust that much. Use a server
+with nothing else on it, and accounts and API keys with a spending limit.
 
 ## 1. The server
 
 Any VPS with 2 GB of memory (more for builds and several agents) and Ubuntu
 22.04, Debian 12 or newer, or another Linux with systemd and glibc 2.35.
 
-For people to use it in a browser, point a domain at it: an `A` record, such
-as `rig.example.com`, with the server's address. Without a domain, machines
-can still join.
+Point a domain at it: an `A` record, such as `rig.example.com`, with the
+server's address. Browsers need it for HTTPS, and invites name it. (Without a
+domain, machines can still join: set `node_address = "<the server's IP>:7421"`
+under `[hub]` in the settings.)
 
 Then pick **A** or **B**.
 
@@ -110,27 +115,32 @@ wants TCP 80, to redirect and to get certificates; it works without.
 ## 4. The organization, and you
 
 ```sh
-sudo rig hub exec org create "Acme"     # you are its owner
-sudo rig hub exec invite --role owner   # a code for your own computer
+sudo rig hub exec org create "Acme" --owner Ana   # your name; you are its owner
 ```
 
-On your computer, with rig installed ([README](../README.md#install)):
+It prints a code for your own computer. There, with rig installed
+([README](../README.md#install)) and `rigd` running:
 
 ```sh
 rig join <code>
 ```
 
+For another computer or browser of yours: `rig invite --device`.
+
 ## 5. A friend
 
 ```sh
-sudo rig hub exec invite                # one code, for one person, for 24 hours
+rig invite                # one code, for one person, for 24 hours
 ```
+
+It works on your computer, which has joined, and on the server as
+`sudo rig hub exec invite`.
 
 Send it privately: whoever has the code can join. Your friend installs rig and
 runs `rig join <code>`, or opens `https://rig.example.com/join#<code>` in a
 browser. Their computer stays private until they share it themselves.
 
-To end it, `rig member remove` cuts them off at once. It cannot undo what they
+To end it, `rig member remove <name>` cuts them off at once. It cannot undo what they
 did as the hub's user: if you no longer trust them, also change the API keys
 used on the hub, and set up a new hub.
 
