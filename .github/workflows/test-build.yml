@@ -1,0 +1,62 @@
+# Programs to try a branch on real machines. Pushing feat/hub-preview builds
+# them; nothing is released. They are kept for a week.
+name: Test build
+
+on:
+  push:
+    branches: [feat/hub-preview]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: x86_64-apple-darwin, os: macos-latest }
+          - { target: aarch64-apple-darwin, os: macos-latest }
+          - { target: x86_64-pc-windows-msvc, os: windows-latest }
+          - { target: x86_64-unknown-linux-gnu, os: ubuntu-22.04 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - name: Build the web UI
+        working-directory: app
+        run: npm ci && npm run build
+        shell: bash
+      - name: Build rig and rigd
+        shell: bash
+        run: |
+          dir="$PWD/app/dist"
+          # Windows bash says /d/a/...; Rust needs D:\a\...
+          if command -v cygpath >/dev/null; then dir="$(cygpath -w "$dir")"; fi
+          RIG_EMBED_UI="$dir" cargo build --release --locked -p rigd -p rig-cli --target ${{ matrix.target }}
+          mkdir out
+          cd "target/${{ matrix.target }}/release"
+          for f in rig rigd rig.exe rigd.exe; do
+            if [ -f "$f" ]; then cp "$f" "$GITHUB_WORKSPACE/out/"; fi
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rig-${{ matrix.target }}
+          path: out
+          if-no-files-found: error
+          retention-days: 7
