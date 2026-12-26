@@ -26,6 +26,7 @@ gethostname = "1"
 ignore = "0.4"
 mdns-sd = "0.22"
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "aws_lc_rs"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12", "logging"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12", "logging"] }
 zstd = "0.14"
