@@ -167,5 +167,5 @@ Android ships to them:
 
 ## Not now
 
-Android devices on a paired node (the link would need `adb.*` methods like
-`simctl.*`), `screenrecord` video instead of screenshots, iOS devices.
+(Android devices on a paired node came with decision 026, which also changed
+which machine a call goes to.) `screenrecord` video instead of screenshots, iOS devices.

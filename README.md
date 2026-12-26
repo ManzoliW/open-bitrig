@@ -243,10 +243,18 @@ Synced copies live on the Mac in `~/.rig/sync/<pc>/<project>/tree`. Files
 ignored by `.gitignore` or `.rigignore` stay on the PC. Through Tailscale,
 use the Mac's Tailscale name or IP as the host.
 
+Any machine can be the other end: pair one with an Android SDK and its
+emulators run your app too. A Mac with Xcode builds its own projects with
+nothing paired. rig uses the only machine that can do the work; when several
+can, name one with `--node` (this one by its own name). Each machine does one
+Apple and one Android build at a time and the others wait their turn. See
+[docs/decisions/026-android-on-other-machines.md](docs/decisions/026-android-on-other-machines.md).
+
 ## Building on the Mac
 
-With a Mac paired, build from the PC (the folder holds the `.xcodeproj`,
-`.xcworkspace` or `Package.swift`, inside a git repository):
+On the Mac, or from the PC with a Mac paired (the folder holds the
+`.xcodeproj`, `.xcworkspace` or `Package.swift`, and from a PC is inside a
+git repository):
 
 ```sh
 rig project schemes examples/HelloRig    # xcodebuild -list, on the Mac
@@ -270,7 +278,7 @@ the CLI or by agents show up in the list too.
 ## Running on a simulator
 
 ```sh
-rig sim list                            # the Mac's iOS simulators
+rig sim list                            # simulators and emulators, and whose they are
 rig run examples/HelloRig               # build, install, launch; stream its output
 rig run . -d "iPhone 17" --detach       # pick a simulator; return once it launches
 rig shot -o screen.png                  # PNG of the running simulator
@@ -336,7 +344,7 @@ yet; please report what you see. What differs:
 - Typing takes one line of plain ASCII: `José` or an emoji is refused.
 - A snapshot takes a second or more, and fails while an animation plays.
 
-`ui_control = false` under `[node]` on this machine turns it off. See
+`ui_control = false` under `[node]` on the machine they are on turns it off. See
 [docs/decisions/020-android-ui-control.md](docs/decisions/020-android-ui-control.md).
 
 ### iPhone Duo layouts, on any Mac
@@ -481,6 +489,8 @@ port = 7421
 discovery = true     # mDNS: advertise this node, find others
 cpu_preview = false  # Mac node: draw the app on the CPU for the preview (old GPUs)
 ui_control = true    # let rig read and drive the app on this machine's simulators and Android devices
+apple_builds = 1     # Apple builds at a time; others wait their turn
+android_builds = 1   # the same for Android builds
 
 [log]
 level = "info"       # RUST_LOG overrides this

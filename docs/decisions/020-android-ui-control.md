@@ -104,7 +104,7 @@ on the way, all without a phone to check on:
   WebView's or a game's content is there only as far as the app describes
   it to accessibility.
 - `logcat --pid` and exit codes over adb need Android 7 or newer.
-- Not on a paired machine's devices (as in 008).
+- On a paired machine's devices since decision 026.
 
 ## Not chosen
 
