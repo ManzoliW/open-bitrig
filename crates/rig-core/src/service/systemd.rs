@@ -69,7 +69,7 @@ pub fn parse(unit: &str) -> Option<Definition> {
 
 /// One word in systemd's syntax: double quotes with C-style escapes, and
 /// `%` doubled because it starts a specifier.
-fn quote(word: &str) -> String {
+pub(super) fn quote(word: &str) -> String {
     let escaped = word
         .replace('\\', "\\\\")
         .replace('"', "\\\"")

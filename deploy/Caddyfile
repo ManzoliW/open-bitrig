@@ -1,0 +1,11 @@
+# HTTPS for the people's side of the hub. Caddy gets and renews the
+# certificate by itself, over port 443 (TLS-ALPN), so port 80 stays closed.
+{
+	auto_https disable_redirects
+}
+
+{$RIG_DOMAIN} {
+	# WebSockets work as they are, and the Host header is passed on, which
+	# rigd checks against its public address.
+	reverse_proxy hub:7422
+}

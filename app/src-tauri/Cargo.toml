@@ -5,7 +5,7 @@ description = "rig desktop app: the web UI in a Tauri window"
 # app's version from here, since tauri.conf.json sets none.
 version = "0.1.0-rc.5"
 edition = "2024"
-license = "MIT OR Apache-2.0"
+license = "AGPL-3.0-only"
 publish = false
 
 # Its own workspace: Tauri needs WebView system libraries and the built UI

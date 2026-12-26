@@ -33,8 +33,9 @@ tested on every OS; the calls to `launchctl`, `systemctl` and `reg` are in
   you code on should sleep.
 - **Linux.** Without a systemd user session (containers, WSL without
   systemd, other init systems), `install` writes nothing, says so and prints
-  the command to put in the desktop's own startup settings. It mentions
-  `loginctl enable-linger` and never runs it. systemd refuses a program whose
+  the command to put in the desktop's own startup settings. `--at-boot` runs
+  `loginctl enable-linger`; without it, `install` only mentions that. (A server
+  gets a system service instead: decision 029.) systemd refuses a program whose
   path has a quote or a backslash, however it is escaped, so `install` does
   too; `--rigd` can name a link elsewhere.
 - **Windows.** A task at logon can need administrator rights and shows a

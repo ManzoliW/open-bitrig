@@ -203,13 +203,10 @@ async fn a_failed_build_on_a_node_points_at_this_machines_files() {
         diagnostic.file.as_deref(),
         Some("android/app/src/main/java/dev/rig/hellorig/MainActivity.kt")
     );
-    let expected = ["app", "src", "main", "java", "dev", "rig", "hellorig"]
-        .iter()
-        .fold(repo.path().join("android"), |p, part| p.join(part))
-        .join("MainActivity.kt");
-    assert_eq!(
+    common::assert_path_in(
         diagnostic.path.as_deref(),
-        Some(&*expected.to_string_lossy())
+        repo.path(),
+        "android/app/src/main/java/dev/rig/hellorig/MainActivity.kt",
     );
 }
 

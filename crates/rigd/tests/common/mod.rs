@@ -178,3 +178,15 @@ pub fn test_repo() -> tempfile::TempDir {
     git(dir.path(), &["commit", "-q", "-m", "init"]);
     dir
 }
+
+/// Fails unless `path` is `inside` (with `/`) of `root`. The file need not
+/// exist, and Windows may spell the temp folder in its short form.
+pub fn assert_path_in(path: Option<&str>, root: &Path, inside: &str) {
+    let path = Path::new(path.expect("a path"));
+    assert!(path.ends_with(inside), "{}", path.display());
+    let folder = path.ancestors().nth(inside.split('/').count()).unwrap();
+    assert_eq!(
+        dunce::canonicalize(folder).unwrap(),
+        dunce::canonicalize(root).unwrap()
+    );
+}
