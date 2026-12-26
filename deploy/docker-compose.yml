@@ -1,0 +1,50 @@
+# A hub with HTTPS (docs/SELF-HOSTING.md). From this folder:
+#
+#   cp .env.example .env      # and put your domain in it
+#   docker compose up -d --build
+#
+# Only two ports are published: 443 (people, through Caddy) and 7421
+# (members' machines, TLS by rigd itself). Docker opens published ports
+# itself: ufw and firewalld do not stop them.
+
+services:
+  hub:
+    build: ..
+    image: open-bitrig:local
+    # A released image instead, once there is one; then remove `build:`.
+    # image: ghcr.io/manzoliw/open-bitrig:0.1.0
+    restart: unless-stopped
+    environment:
+      # Only for the first start: it is written to /data/.rig/config.toml.
+      RIG_PUBLIC_URL: "https://${RIG_DOMAIN:?set RIG_DOMAIN in .env}"
+    ports:
+      - "7421:7421"
+    volumes:
+      - hub-data:/data
+    # Agents are stopped first, and may take a moment.
+    stop_grace_period: 30s
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    # Never mount /var/run/docker.sock here: every member could then take
+    # over the server.
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    depends_on: [hub]
+    environment:
+      RIG_DOMAIN: "${RIG_DOMAIN:?set RIG_DOMAIN in .env}"
+    ports:
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: ["no-new-privileges:true"]
+
+volumes:
+  hub-data:
+  caddy-data:
+  caddy-config:
