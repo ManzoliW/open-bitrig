@@ -13,7 +13,7 @@ use futures_util::stream::FuturesUnordered;
 use rig_proto::chat::{ChatToolStatus, ChatTurnError};
 use serde_json::{Value, json};
 
-use super::{Ask, End, Provider, ToolUpdate, Turn, TurnIo, Update, pretty, text};
+use super::{Ask, End, Provider, ToolUpdate, Tools, Turn, TurnIo, Update, pretty, text};
 use crate::process::JsonProcess;
 
 /// The user's own, unmodified `claude`.
@@ -50,6 +50,10 @@ fn args(turn: &Turn) -> Vec<String> {
     ]
     .map(str::to_owned)
     .into();
+    if let Some(tools) = &turn.tools {
+        args.extend(["--mcp-config".to_owned(), mcp_config(tools)]);
+        args.extend(["--allowedTools".to_owned(), "mcp__rig".to_owned()]);
+    }
     if let Some(model) = &turn.model {
         args.extend(["--model".to_owned(), model.clone()]);
     }
@@ -59,9 +63,20 @@ fn args(turn: &Turn) -> Vec<String> {
     args
 }
 
+/// Names the variables only; the CLI fills them in.
+fn mcp_config(tools: &Tools) -> String {
+    let env: serde_json::Map<String, Value> = tools
+        .env
+        .iter()
+        .map(|(name, _)| (name.clone(), json!(format!("${{{name}}}"))))
+        .collect();
+    json!({"mcpServers":{"rig":{"type":"stdio","command":tools.program,"args":tools.args,"env":env}}})
+        .to_string()
+}
+
 impl Provider for ClaudeCode {
     fn run(&self, turn: Turn, io: TurnIo) -> BoxFuture<'static, End> {
-        let mut cmd = turn.home.command(&self.program);
+        let mut cmd = turn.command(&self.program);
         cmd.args(args(&turn)).current_dir(&turn.cwd);
         Box::pin(async move {
             // A missing folder also reads as "not found".
@@ -353,6 +368,29 @@ fn ask(request: &Value) -> Ask {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_command_line_names_the_tools_variables_but_not_their_values() {
+        let turn = Turn {
+            cwd: PathBuf::new(),
+            prompt: String::new(),
+            model: None,
+            session: None,
+            home: crate::Home::default(),
+            tools: Some(Tools {
+                program: "/bin/rig".into(),
+                args: vec!["mcp".into()],
+                env: vec![("RIG_MCP_TOKEN".into(), "s3cret".into())],
+                secrets: Vec::new(),
+            }),
+        };
+        let line = args(&turn).join(" ");
+        assert!(
+            line.contains(r#""RIG_MCP_TOKEN":"${RIG_MCP_TOKEN}""#),
+            "{line}"
+        );
+        assert!(!line.contains("s3cret"), "{line}");
+    }
 
     #[test]
     fn asks_show_the_whole_input() {

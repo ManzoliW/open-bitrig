@@ -14,7 +14,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
 use crate::credentials::Credentials;
-use crate::provider::Provider;
+use crate::provider::{Ask, Provider};
 use crate::store::{NewThread, Store, StoreError, new_id};
 use crate::{Access, Host, turn};
 
@@ -62,6 +62,8 @@ struct Here {
 
 /// The turn that runs now.
 pub(crate) struct Running {
+    pub turn: String,
+    pub author: ChatMember,
     pub stop: watch::Sender<bool>,
     pub stopped_by: Option<ChatMember>,
     /// The agent's open questions, by approval id.
@@ -128,6 +130,7 @@ impl From<StoreError> for RpcError {
     fn from(error: StoreError) -> Self {
         match error {
             StoreError::NoThread | StoreError::NoApproval => RpcError::not_found(error.to_string()),
+            StoreError::NotYours(_) => RpcError::forbidden(error.to_string()),
             StoreError::NotQueued | StoreError::NotAuthor | StoreError::QueueFull => {
                 RpcError::failed(error.to_string())
             }
@@ -189,20 +192,83 @@ impl Chat {
         }
     }
 
+    /// All threads, whoever may see them.
+    pub fn threads(&self) -> Result<Vec<ChatThread>, RpcError> {
+        Ok(self.inner.store.threads()?)
+    }
+
+    /// Asks the members of `thread` something while `turn` runs, and waits
+    /// for the answer. With `only`, no other member may allow it.
+    pub async fn ask(
+        &self,
+        thread: &str,
+        turn: &str,
+        ask: Ask,
+        only: Option<ChatMember>,
+    ) -> Result<bool, RpcError> {
+        let ended = || RpcError::failed("the turn has ended");
+        let live = self.inner.live(thread);
+        let id = new_id();
+        // Held over both, so that the turn's end finds the request.
+        let answer = live.running(|running| {
+            let running = running
+                .as_mut()
+                .filter(|running| running.turn == turn)
+                .ok_or_else(ended)?;
+            let approval = ChatApproval {
+                id: id.clone(),
+                turn: turn.to_owned(),
+                title: ask.title,
+                detail: ask.detail,
+                reason: ask.reason,
+                state: ChatApprovalState::Pending,
+                only,
+                by: None,
+            };
+            self.inner.store.ask(thread, approval)?;
+            let (answer, answered) = oneshot::channel();
+            running.asked.insert(id, answer);
+            Ok::<_, RpcError>(answered)
+        })?;
+        live.announce();
+        answer.await.map_err(|_| ended())
+    }
+
     /// Stops all running turns and waits until they have ended, at most as
     /// long as an agent gets to stop. For an orderly shutdown.
     pub async fn shut_down(&self) {
-        let live: Vec<_> = lock(&self.inner.live).values().cloned().collect();
-        for one in &live {
+        self.stop_turns(|_, _| true).await;
+    }
+
+    /// Stops the running turns that `which` picks by their thread and their
+    /// author, and waits as [`Chat::shut_down`] does. For access that was
+    /// taken away.
+    pub async fn stop_turns(&self, which: impl Fn(&ChatThread, &ChatMember) -> bool) {
+        let live = lock(&self.inner.live).clone();
+        let mut stopping = Vec::new();
+        for (id, one) in live {
+            let running = one.running(|running| {
+                let running = running.as_ref()?;
+                Some((running.turn.clone(), running.author.clone()))
+            });
+            let Some((turn, author)) = running else {
+                continue;
+            };
+            // One that cannot be read is stopped too.
+            let thread = self.inner.store.thread(&id);
+            if thread.is_ok_and(|thread| !which(&thread, &author)) {
+                continue;
+            }
             one.running(|running| {
-                if let Some(running) = running {
+                if let Some(running) = running.as_ref().filter(|r| r.turn == turn) {
                     running.stop.send_replace(true);
                 }
             });
+            stopping.push((one, turn));
         }
         let ended = async {
-            for one in &live {
-                while one.running(|running| running.is_some()) {
+            for (one, turn) in &stopping {
+                while one.running(|r| r.as_ref().is_some_and(|r| r.turn == *turn)) {
                     tokio::time::sleep(Duration::from_millis(50)).await;
                 }
             }

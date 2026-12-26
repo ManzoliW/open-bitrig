@@ -241,6 +241,75 @@ impl CredentialHomes {
         }
     }
 
+    /// Deletes a member's login, but not the agent's records of their
+    /// threads. The CLI does it, as it knows where it put it; what is left
+    /// after that is deleted here.
+    pub async fn sign_out(&self, member: &str, provider: ChatProvider) -> io::Result<()> {
+        let dir = self.dir(member, provider);
+        if !dir.is_dir() {
+            return Ok(());
+        }
+        let args: &[&str] = match provider {
+            ChatProvider::Codex => &["logout", "-c", "cli_auth_credentials_store=\"file\""],
+            ChatProvider::Claude => &["auth", "logout"],
+        };
+        let logout = self
+            .home(member, provider)?
+            .command(self.program(provider))
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .status();
+        let _ = tokio::time::timeout(CLI_TIMEOUT, logout).await;
+        let files: &[&str] = match provider {
+            ChatProvider::Codex => &["auth.json"],
+            ChatProvider::Claude => &[CLAUDE_KEY_FILE, ".credentials.json"],
+        };
+        for file in files {
+            match std::fs::remove_file(dir.join(file)) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+                _ => {}
+            }
+        }
+        self.refresh(member, provider);
+        match self.login(member, provider).await {
+            ChatLogin::None => Ok(()),
+            _ => Err(io::Error::other("the CLI is still signed in")),
+        }
+    }
+
+    /// Deletes the homes of everyone but `members`: of those who were
+    /// removed while the hub could not finish deleting theirs.
+    pub fn keep_only<'a>(&self, members: impl IntoIterator<Item = &'a str>) -> io::Result<()> {
+        let keep: Vec<PathBuf> = members.into_iter().map(|m| self.member_dir(m)).collect();
+        let entries = match std::fs::read_dir(&self.root) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            entries => entries?,
+        };
+        for entry in entries {
+            let path = entry?.path();
+            if !keep.contains(&path) {
+                std::fs::remove_dir_all(path)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether the provider's CLI is there to run.
+    pub fn installed(&self, provider: ChatProvider) -> bool {
+        let program = self.program(provider);
+        if program.is_absolute() {
+            return program.is_file();
+        }
+        std::env::var_os("PATH").is_some_and(|path| {
+            std::env::split_paths(&path)
+                .map(|dir| dir.join(program))
+                .any(|p| p.is_file() || (cfg!(windows) && p.with_extension("exe").is_file()))
+        })
+    }
+
     /// Deletes a member's logins and the agents' own records of their
     /// threads, for `rig member remove`.
     pub fn forget(&self, member: &str) -> io::Result<()> {

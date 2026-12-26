@@ -118,6 +118,74 @@ chat_method!(
     ()
 );
 
+chat_method!(
+    /// The projects a thread can be made for: those open on the hub, which
+    /// are not those of a machine that joined it.
+    ChatProjects,
+    "chat.projects",
+    (),
+    Vec<ChatProject>
+);
+chat_method!(
+    /// What the caller's own agents on the hub are signed in with.
+    ChatLoginList,
+    "chat.login.list",
+    (),
+    Vec<ChatLoginState>
+);
+chat_method!(
+    /// Stores the caller's API key. No call returns it.
+    ChatLoginKey,
+    "chat.login.key",
+    ChatLoginKeyParams,
+    ()
+);
+chat_method!(
+    /// Runs the provider's own sign-in command on the hub, in a terminal
+    /// that only this connection sees ([`ChatLoginOutput`]). It ends with
+    /// [`ChatLoginDone`], or with the connection.
+    ChatLoginStart,
+    "chat.login.start",
+    ChatLoginStartParams,
+    ()
+);
+chat_method!(
+    /// Types into that terminal.
+    ChatLoginInput,
+    "chat.login.input",
+    ChatLoginInputParams,
+    ()
+);
+chat_method!(
+    /// Ends that command.
+    ChatLoginCancel,
+    "chat.login.cancel",
+    (),
+    ()
+);
+chat_method!(
+    /// Deletes the caller's key or sign-in from the hub, and stops the turns
+    /// that use it.
+    ChatLoginClear,
+    "chat.login.clear",
+    ChatLoginClearParams,
+    ()
+);
+
+/// `chat.login.output`: what the sign-in command printed.
+pub struct ChatLoginOutput;
+impl NotificationMethod for ChatLoginOutput {
+    const NAME: &'static str = "chat.login.output";
+    type Params = ChatLoginOutputParams;
+}
+
+/// `chat.login.done`: the sign-in command ended.
+pub struct ChatLoginDone;
+impl NotificationMethod for ChatLoginDone {
+    const NAME: &'static str = "chat.login.done";
+    type Params = ChatLoginDoneParams;
+}
+
 /// `chat.event`: news of a thread this connection has open.
 pub struct ChatEventMsg;
 impl NotificationMethod for ChatEventMsg {
@@ -147,6 +215,82 @@ pub enum ChatLogin {
     /// A personal subscription. Only the owner may send, so the
     /// subscription is not shared.
     Subscription,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ChatProject {
+    pub name: String,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ChatLoginState {
+    pub provider: ChatProvider,
+    /// Whether the hub has the provider's CLI.
+    pub installed: bool,
+    pub login: ChatLogin,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ChatLoginKeyParams {
+    pub provider: ChatProvider,
+    pub key: String,
+}
+
+impl std::fmt::Debug for ChatLoginKeyParams {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Without the key: this may end up in a log.
+        f.debug_struct("ChatLoginKeyParams")
+            .field("provider", &self.provider)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ChatLoginStartParams {
+    pub provider: ChatProvider,
+    pub cols: u16,
+    pub rows: u16,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ChatLoginInputParams {
+    /// Base64.
+    pub data: String,
+}
+
+impl std::fmt::Debug for ChatLoginInputParams {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ChatLoginInputParams")
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ChatLoginClearParams {
+    pub provider: ChatProvider,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ChatLoginOutputParams {
+    pub provider: ChatProvider,
+    /// Base64.
+    pub data: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ChatLoginDoneParams {
+    pub provider: ChatProvider,
+    /// What the caller is signed in with now.
+    pub login: ChatLogin,
 }
 
 /// A member as shown next to what they did. The name is the one they had
@@ -428,6 +572,11 @@ pub struct ChatApproval {
     #[ts(optional)]
     pub reason: Option<String>,
     pub state: ChatApprovalState,
+    /// The only member who may allow it, because it uses their access. Anyone
+    /// may still deny it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub only: Option<ChatMember>,
     /// Who answered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -461,6 +610,9 @@ pub enum ChatTurnError {
     UsageLimit,
     /// The message is not the owner's and the login is a subscription.
     OwnerOnly,
+    /// Whoever wrote the message, or whose login the thread uses, no longer
+    /// has access.
+    AccessRemoved,
     /// The agent's own record of the conversation is gone. The next message
     /// starts a new one in the same worktree.
     SessionLost,

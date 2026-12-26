@@ -4,4 +4,4 @@
  * Why a turn failed. A fixed list: provider errors can hold credentials, so
  * their text is not passed on.
  */
-export type ChatTurnError = "not_installed" | "not_signed_in" | "usage_limit" | "owner_only" | "session_lost" | "provider";
+export type ChatTurnError = "not_installed" | "not_signed_in" | "usage_limit" | "owner_only" | "access_removed" | "session_lost" | "provider";

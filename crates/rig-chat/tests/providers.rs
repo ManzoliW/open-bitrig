@@ -64,6 +64,7 @@ impl Cli {
                 env: vec![("MEMBER_HOME".into(), "ann".into())],
                 ..Home::default()
             },
+            tools: None,
         }
     }
 }

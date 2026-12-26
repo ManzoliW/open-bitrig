@@ -19,6 +19,11 @@ detail: string,
  */
 reason?: string, state: ChatApprovalState, 
 /**
+ * The only member who may allow it, because it uses their access. Anyone
+ * may still deny it.
+ */
+only?: ChatMember, 
+/**
  * Who answered.
  */
 by?: ChatMember, };

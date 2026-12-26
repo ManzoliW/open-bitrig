@@ -7,7 +7,7 @@ pub mod fake;
 pub use claude::ClaudeCode;
 pub use codex::Codex;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use futures_util::future::BoxFuture;
 use rig_proto::chat::{ChatToolStatus, ChatTurnError};
@@ -37,6 +37,40 @@ pub struct Turn {
     pub session: Option<String>,
     /// The login of the thread's owner.
     pub home: Home,
+    pub tools: Option<Tools>,
+}
+
+/// An MCP server for the agent, on its stdio. It is called `rig`, and the
+/// agent may use it without asking: the server asks when it has to.
+#[derive(Clone)]
+pub struct Tools {
+    pub program: PathBuf,
+    pub args: Vec<String>,
+    /// Reaches the server through the agent's environment, never through a
+    /// command line, which other users of the machine can read.
+    pub env: Vec<(String, String)>,
+    /// Values of `env` that must not show up in a thread.
+    pub secrets: Vec<String>,
+}
+
+impl std::fmt::Debug for Tools {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Tools")
+            .field("program", &self.program)
+            .field("args", &self.args)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Turn {
+    /// The agent's command: the owner's login, and what the tools need.
+    fn command(&self, program: &Path) -> tokio::process::Command {
+        let mut cmd = self.home.command(program);
+        if let Some(tools) = &self.tools {
+            cmd.envs(tools.env.iter().map(|(name, value)| (name, value)));
+        }
+        cmd
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

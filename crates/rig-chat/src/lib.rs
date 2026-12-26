@@ -14,12 +14,13 @@ mod turn;
 
 pub use chat::{Chat, Connection};
 pub use credentials::{CredentialHomes, Credentials, ENV_DENYLIST, Home, LoginCommand, Programs};
+pub use provider::{Ask, Tools};
 pub use store::{Store, StoreError};
 
 use std::path::PathBuf;
 
 use futures_util::future::BoxFuture;
-use rig_proto::chat::ChatMember;
+use rig_proto::chat::{ChatMember, ChatThread};
 use rig_proto::rpc::RpcError;
 
 /// What a member wants to do with the threads of a project.
@@ -39,6 +40,15 @@ pub struct Worktree {
     pub branch: String,
 }
 
+/// A turn, for the host.
+#[derive(Debug, Clone)]
+pub struct TurnInfo {
+    pub id: String,
+    pub thread: ChatThread,
+    /// Whose message it answers.
+    pub author: ChatMember,
+}
+
 /// What the host decides and does for the chat.
 pub trait Host: Send + Sync + 'static {
     /// Asked on every call, and again before each batch of events goes out,
@@ -52,4 +62,14 @@ pub trait Host: Send + Sync + 'static {
         member: &'a ChatMember,
         project: &'a str,
     ) -> BoxFuture<'a, Result<Worktree, RpcError>>;
+
+    /// Tools the agent gets for this turn, besides its own. They act for the
+    /// turn's author, and must stop working at [`Host::turn_ended`].
+    fn tools(&self, _turn: &TurnInfo) -> Option<Tools> {
+        None
+    }
+
+    /// Called once for each turn that `tools` was asked for, however it
+    /// ended.
+    fn turn_ended(&self, _turn: &str) {}
 }

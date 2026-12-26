@@ -14,6 +14,7 @@ use crate::credentials::Home;
 use crate::provider::{End, Turn, TurnIo, Update};
 use crate::redact::{Redactor, Stream};
 use crate::store::{StartedTurn, StoreError, new_id};
+use crate::{Access, Host, TurnInfo};
 
 /// How long an agent gets to stop by itself before it is killed.
 pub(crate) const STOP_GRACE: Duration = Duration::from_secs(10);
@@ -62,6 +63,7 @@ pub(crate) fn advance(inner: &Arc<Inner>, thread: &str) -> Result<(), StoreError
 
 fn start(inner: &Arc<Inner>, live: &Arc<Live>, thread: &str, started: StartedTurn) -> Running {
     let (stop, stopped) = watch::channel(false);
+    let (turn, author) = (started.id.clone(), started.author.clone());
     let (inner, live, thread) = (Arc::clone(inner), Arc::clone(live), thread.to_owned());
     tokio::spawn(async move {
         let id = started.id.clone();
@@ -75,6 +77,8 @@ fn start(inner: &Arc<Inner>, live: &Arc<Live>, thread: &str, started: StartedTur
         finish(&inner, &live, &thread, id, end);
     });
     Running {
+        turn,
+        author,
         stop,
         stopped_by: None,
         asked: HashMap::new(),
@@ -144,6 +148,14 @@ impl<'a> Runner<'a> {
 
     /// The thread owner's login, if this message may use it.
     async fn home(&self, thread: &ChatThread, author: &ChatMember) -> Result<Home, ChatTurnError> {
+        // Either may have been removed while the message waited.
+        let host = &self.inner.host;
+        if ![author, &thread.owner]
+            .iter()
+            .all(|member| host.allows(member, &thread.project, Access::Write))
+        {
+            return Err(ChatTurnError::AccessRemoved);
+        }
         let credentials = &self.inner.credentials;
         if author.id != thread.owner.id {
             // Asked again: it may have changed while the message waited.
@@ -174,7 +186,19 @@ impl<'a> Runner<'a> {
             Ok(home) => home,
             Err(error) => return Ok(End::Failed(error)),
         };
-        self.redactor = Redactor::new(home.secrets.clone());
+        if *stop.borrow() {
+            return Ok(End::Stopped);
+        }
+        let info = TurnInfo {
+            id: self.turn.to_owned(),
+            thread: thread.clone(),
+            author: started.author.clone(),
+        };
+        let _ended = TellEnded(&*self.inner.host, self.turn);
+        let tools = self.inner.host.tools(&info);
+        let mut secrets = home.secrets.clone();
+        secrets.extend(tools.iter().flat_map(|tools| tools.secrets.clone()));
+        self.redactor = Redactor::new(secrets);
         let (updates, mut inbox) = mpsc::channel(256);
         // A task of its own, so that a panic in it ends the turn and not the
         // thread.
@@ -185,6 +209,7 @@ impl<'a> Runner<'a> {
                 model: thread.model.clone(),
                 session: self.inner.store.session(self.thread)?,
                 home,
+                tools,
             },
             TurnIo {
                 updates,
@@ -292,6 +317,7 @@ impl<'a> Runner<'a> {
                     detail: self.clean(&ask.detail, MAX_DETAIL),
                     reason: ask.reason.map(|reason| self.clean(&reason, MAX_TITLE)),
                     state: ChatApprovalState::Pending,
+                    only: None,
                     by: None,
                 };
                 let key = approval.id.clone();
@@ -360,6 +386,14 @@ impl<'a> Runner<'a> {
             }
         }
         Ok(())
+    }
+}
+
+struct TellEnded<'a>(&'a dyn Host, &'a str);
+
+impl Drop for TellEnded<'_> {
+    fn drop(&mut self) {
+        self.0.turn_ended(self.1);
     }
 }
 

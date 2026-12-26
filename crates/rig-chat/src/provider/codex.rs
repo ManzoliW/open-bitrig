@@ -12,7 +12,7 @@ use futures_util::stream::FuturesUnordered;
 use rig_proto::chat::{ChatToolStatus, ChatTurnError};
 use serde_json::{Value, json};
 
-use super::{Ask, End, Provider, ToolUpdate, Turn, TurnIo, Update, pretty, text};
+use super::{Ask, End, Provider, ToolUpdate, Tools, Turn, TurnIo, Update, pretty, text};
 use crate::process::JsonProcess;
 
 const CALL_TIMEOUT: Duration = Duration::from_secs(60);
@@ -33,7 +33,7 @@ impl Codex {
 
 impl Provider for Codex {
     fn run(&self, turn: Turn, mut io: TurnIo) -> BoxFuture<'static, End> {
-        let mut cmd = turn.home.command(&self.program);
+        let mut cmd = turn.command(&self.program);
         cmd.args([
             "app-server",
             "--listen",
@@ -42,6 +42,7 @@ impl Provider for Codex {
             "-c",
             "cli_auth_credentials_store=\"file\"",
         ])
+        .args(turn.tools.iter().flat_map(mcp_config))
         .current_dir(&turn.cwd);
         Box::pin(async move {
             // A missing folder also reads as "not found".
@@ -69,6 +70,23 @@ impl Provider for Codex {
             end
         })
     }
+}
+
+/// Names the variables only; the CLI passes them on.
+fn mcp_config(tools: &Tools) -> Vec<String> {
+    let names: Vec<&String> = tools.env.iter().map(|(name, _)| name).collect();
+    // A JSON string or list of strings is also one in TOML.
+    [
+        ("command", json!(tools.program)),
+        ("args", json!(tools.args)),
+        ("env_vars", json!(names)),
+        // The server asks the members itself, and that can take a while.
+        ("default_tools_approval_mode", json!("approve")),
+        ("tool_timeout_sec", json!(3600)),
+    ]
+    .into_iter()
+    .flat_map(|(key, value)| ["-c".to_owned(), format!("mcp_servers.rig.{key}={value}")])
+    .collect()
 }
 
 /// Signs on and opens the conversation; returns its id.
@@ -364,7 +382,7 @@ impl State {
             Some("mcpToolCall") => (
                 text(&item["server"]).unwrap_or_default(),
                 text(&item["tool"]).unwrap_or_default(),
-                None,
+                mcp_output(item),
             ),
             Some("webSearch") => (
                 "web search".to_owned(),
@@ -386,6 +404,17 @@ impl State {
             output: output.filter(|text| !text.is_empty()),
         }))
     }
+}
+
+fn mcp_output(item: &Value) -> Option<String> {
+    if let Some(error) = item["error"]["message"].as_str() {
+        return Some(error.to_owned());
+    }
+    let parts = item["result"]["content"].as_array()?;
+    let texts = parts
+        .iter()
+        .map(|part| part["text"].as_str().unwrap_or("[not text]"));
+    Some(texts.collect::<Vec<_>>().join("\n"))
 }
 
 fn end(turn: &Value) -> End {

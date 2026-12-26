@@ -7,11 +7,13 @@ host brings those. Protocol types are in `crates/rig-proto/src/chat.rs`.
 
 ## Plugging it into rigd
 
+`crates/rigd/src/chat.rs` does all of this; here is why.
+
 Once, at start, inside the Tokio runtime and only on a hub:
 
 ```rust,ignore
 let homes = Arc::new(
-    CredentialHomes::new(rig_dir.join("chat-homes"), Programs { codex, claude })
+    CredentialHomes::new(rig_dir.join("chat-logins"), Programs { codex, claude })
         .remove_env(agent_env_denylist),
 );
 let chat = Chat::new(
@@ -66,14 +68,24 @@ if Connection::handles(&request.method) {
 
 ### Signing in
 
-There is no `chat.*` method for it yet; the hub has to offer one of:
+The host offers these as `chat.login.*`, for the calling member only:
 
 - `homes.login_command(member, provider)`: the CLI's own sign-in, to be run
   in a terminal only that member sees, then `homes.refresh(..)`.
 - `homes.set_api_key(member, provider, key)`: takes the key and gives it to
   no one but that member's agents. Do not log the request.
+- `homes.sign_out(member, provider)`.
 
-`homes.forget(member)` belongs in `rig member remove`.
+When a member is removed: `chat.stop_turns(..)` for their turns and threads, then
+`homes.forget(member)`.
+
+### Tools
+
+`Host::tools` may give a turn an MCP server: a program, and environment
+variables for it. The providers name the variables in the CLI's settings and
+never put their values in arguments. `Host::turn_ended` says when to take the
+access back. `Chat::ask` puts a question of the host's into the thread, which
+one named member alone may allow.
 
 ## What it does not protect against
 

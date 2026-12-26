@@ -29,9 +29,17 @@ import type { ChatApproveParams } from "./ChatApproveParams";
 import type { ChatApproveResult } from "./ChatApproveResult";
 import type { ChatCreateParams } from "./ChatCreateParams";
 import type { ChatEventParams } from "./ChatEventParams";
+import type { ChatLoginClearParams } from "./ChatLoginClearParams";
+import type { ChatLoginDoneParams } from "./ChatLoginDoneParams";
+import type { ChatLoginInputParams } from "./ChatLoginInputParams";
+import type { ChatLoginKeyParams } from "./ChatLoginKeyParams";
+import type { ChatLoginOutputParams } from "./ChatLoginOutputParams";
+import type { ChatLoginStartParams } from "./ChatLoginStartParams";
+import type { ChatLoginState } from "./ChatLoginState";
 import type { ChatOpenParams } from "./ChatOpenParams";
 import type { ChatOpenResult } from "./ChatOpenResult";
 import type { ChatPresenceParams } from "./ChatPresenceParams";
+import type { ChatProject } from "./ChatProject";
 import type { ChatQueueEditParams } from "./ChatQueueEditParams";
 import type { ChatQueueItemParams } from "./ChatQueueItemParams";
 import type { ChatSendParams } from "./ChatSendParams";
@@ -244,6 +252,13 @@ export type Methods = {
   "chat.stop": { params: ChatThreadParams; result: null };
   "chat.approve": { params: ChatApproveParams; result: ChatApproveResult };
   "chat.presence": { params: ChatPresenceParams; result: null };
+  "chat.projects": { params: null; result: Array<ChatProject> };
+  "chat.login.list": { params: null; result: Array<ChatLoginState> };
+  "chat.login.key": { params: ChatLoginKeyParams; result: null };
+  "chat.login.start": { params: ChatLoginStartParams; result: null };
+  "chat.login.input": { params: ChatLoginInputParams; result: null };
+  "chat.login.cancel": { params: null; result: null };
+  "chat.login.clear": { params: ChatLoginClearParams; result: null };
 };
 
 /** Every notification rigd pushes: its params. */
@@ -264,4 +279,6 @@ export type Notifications = {
   "link.changed": LinkState;
   "link.machines": LinkMachinesParams;
   "chat.event": ChatEventParams;
+  "chat.login.output": ChatLoginOutputParams;
+  "chat.login.done": ChatLoginDoneParams;
 };

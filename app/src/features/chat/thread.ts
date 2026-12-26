@@ -94,6 +94,7 @@ const failures: Record<ChatTurnError, string> = {
   not_signed_in: "The owner of this thread is not signed in to the agent on the hub.",
   usage_limit: "The owner's plan or API key has no usage left for now.",
   owner_only: "This message was not run: the thread uses its owner's personal subscription.",
+  access_removed: "This message was not run: its author or the thread's owner no longer has access to the project.",
   session_lost: "The agent lost its memory of this conversation. The next message starts it anew in the same worktree.",
   provider: "The agent failed. Try again, or check it on the hub.",
 };

@@ -174,6 +174,13 @@ pub(crate) fn render(cfg: &Config) -> String {
         method::<ChatStop>(cfg, &mut imports),
         method::<ChatApprove>(cfg, &mut imports),
         method::<ChatPresenceSet>(cfg, &mut imports),
+        method::<ChatProjects>(cfg, &mut imports),
+        method::<ChatLoginList>(cfg, &mut imports),
+        method::<ChatLoginKey>(cfg, &mut imports),
+        method::<ChatLoginStart>(cfg, &mut imports),
+        method::<ChatLoginInput>(cfg, &mut imports),
+        method::<ChatLoginCancel>(cfg, &mut imports),
+        method::<ChatLoginClear>(cfg, &mut imports),
     ]
     .concat();
     let notifications = [
@@ -193,6 +200,8 @@ pub(crate) fn render(cfg: &Config) -> String {
         notification::<LinkChanged>(cfg, &mut imports),
         notification::<LinkMachines>(cfg, &mut imports),
         notification::<ChatEventMsg>(cfg, &mut imports),
+        notification::<ChatLoginOutput>(cfg, &mut imports),
+        notification::<ChatLoginDone>(cfg, &mut imports),
     ]
     .concat();
 

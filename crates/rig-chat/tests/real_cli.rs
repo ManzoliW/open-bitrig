@@ -261,6 +261,7 @@ async fn claude_code() {
         model: None,
         session: None,
         home: homes.home("ann", ChatProvider::Claude).unwrap(),
+        tools: None,
     };
     let model = OsString::from(fake_model().await);
     let extra = [
@@ -308,6 +309,7 @@ async fn codex() {
         model: Some("fake-model".into()),
         session: None,
         home: home.clone(),
+        tools: None,
     };
     assert_eq!(
         homes.login("ann", ChatProvider::Codex).await,

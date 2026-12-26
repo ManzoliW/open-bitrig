@@ -769,3 +769,79 @@ async fn bad_input_is_refused() {
     assert!(!Connection::handles("codex.start"));
     assert!(world.agent.turns().is_empty());
 }
+
+#[tokio::test]
+async fn a_removed_members_turn_stops_and_their_waiting_message_does_not_run() {
+    let world = World::new([vec![Step::UntilStopped]]);
+    let (mut ann, bea) = (world.client("ann"), world.client("bea"));
+    let thread = ann.create().await;
+    ann.open(&thread, 0).await;
+    bea.send(&thread, "work").await;
+    bea.send(&thread, "more").await;
+    while world.agent.turns().is_empty() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    world.host.revoked.lock().unwrap().push("bea".into());
+    world.chat.stop_turns(|_, author| author.id == "bea").await;
+    let ended = ann.until_turns_ended(1).await;
+    assert_eq!(ended[0].state, ChatTurnState::Stopped);
+    // The queue waits; whoever lets it go on does not run it for Bea.
+    ann.ok("chat.queue.resume", json!({"thread":thread})).await;
+    let ended = ann.until_turns_ended(2).await;
+    assert_eq!(ended[1].error, Some(ChatTurnError::AccessRemoved));
+    assert_eq!(world.agent.turns().len(), 1);
+}
+
+#[tokio::test]
+async fn a_request_for_one_members_access_is_theirs_to_allow() {
+    let world = World::new([vec![Step::UntilStopped]]);
+    let (mut ann, bea) = (world.client("ann"), world.client("bea"));
+    let thread = ann.create().await;
+    ann.open(&thread, 0).await;
+    ann.send(&thread, "run it").await;
+    let turn = ann
+        .until(|c| {
+            c.events.iter().find_map(|e| match &e.body {
+                ChatEventBody::Turn { turn } => Some(turn.id.clone()),
+                _ => None,
+            })
+        })
+        .await;
+    let only = ChatMember {
+        id: "ann".into(),
+        name: "Ann".into(),
+    };
+    let ask = || ask("x").1;
+    let first = {
+        let (chat, thread, turn, only) = (
+            world.chat.clone(),
+            thread.clone(),
+            turn.clone(),
+            only.clone(),
+        );
+        let ask = ask();
+        tokio::spawn(async move { chat.ask(&thread, &turn, ask, Some(only)).await })
+    };
+    let asked = ann.until_asked().await;
+    assert_eq!(asked.only.as_ref(), Some(&only));
+    let answer = |allow| json!({"thread":thread,"approval":asked.id,"allow":allow});
+    let refused = bea.call("chat.approve", answer(true)).await.unwrap_err();
+    assert!(refused.message.contains("only Ann"), "{refused:?}");
+    ann.ok("chat.approve", answer(true)).await;
+    assert!(first.await.unwrap().unwrap());
+
+    // Asked while the turn ends: the answer is an error, not a yes.
+    let (chat, thread2, turn2, ask2) = (world.chat.clone(), thread.clone(), turn.clone(), ask());
+    let second = tokio::spawn(async move { chat.ask(&thread2, &turn2, ask2, None).await });
+    ann.until(|c| {
+        let open = c.events.iter().filter(|e| {
+            matches!(&e.body, ChatEventBody::Approval { approval }
+                if approval.state == ChatApprovalState::Pending)
+        });
+        (open.count() == 2).then_some(())
+    })
+    .await;
+    ann.ok("chat.stop", json!({"thread":thread})).await;
+    assert!(second.await.unwrap().is_err());
+    assert!(world.chat.ask(&thread, &turn, ask(), None).await.is_err());
+}

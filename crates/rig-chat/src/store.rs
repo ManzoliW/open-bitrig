@@ -19,7 +19,8 @@ use rig_proto::chat::{
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 
 /// Applied in order, each once. Only ever add to the end.
-const MIGRATIONS: &[&str] = &["
+const MIGRATIONS: &[&str] = &[
+    "
 CREATE TABLE chat_threads (
     id TEXT PRIMARY KEY,
     project TEXT NOT NULL,
@@ -81,7 +82,12 @@ CREATE TABLE chat_events (
     body TEXT NOT NULL,
     PRIMARY KEY (thread, seq)
 ) WITHOUT ROWID;
-"];
+",
+    "
+ALTER TABLE chat_approvals ADD COLUMN only_id TEXT;
+ALTER TABLE chat_approvals ADD COLUMN only_name TEXT;
+",
+];
 
 /// The most one [`Store::events_after`] returns.
 const BATCH_EVENTS: usize = 256;
@@ -106,6 +112,8 @@ pub enum StoreError {
     QueueFull,
     #[error("no such approval request")]
     NoApproval,
+    #[error("only {0} may allow this: it uses their access")]
+    NotYours(String),
 }
 
 type Result<T> = std::result::Result<T, StoreError>;
@@ -439,8 +447,9 @@ impl Store {
     pub fn ask(&self, thread: &str, approval: ChatApproval) -> Result<()> {
         self.write(|tx| {
             tx.execute(
-                "INSERT INTO chat_approvals (id, thread, turn, title, detail, reason, state, asked_ms)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pending', ?7)",
+                "INSERT INTO chat_approvals
+                     (id, thread, turn, title, detail, reason, state, asked_ms, only_id, only_name)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pending', ?7, ?8, ?9)",
                 params![
                     approval.id,
                     thread,
@@ -448,7 +457,9 @@ impl Store {
                     approval.title,
                     approval.detail,
                     approval.reason,
-                    now_ms()
+                    now_ms(),
+                    approval.only.as_ref().map(|m| &m.id),
+                    approval.only.as_ref().map(|m| &m.name),
                 ],
             )?;
             append(tx, thread, &ChatEventBody::Approval { approval })?;
@@ -457,7 +468,8 @@ impl Store {
     }
 
     /// Records an answer if nobody has answered yet. Returns the request as
-    /// it now stands and whether this answer counted.
+    /// it now stands and whether this answer counted. Only the member it is
+    /// for may allow it, when it is for one.
     pub fn answer(
         &self,
         thread: &str,
@@ -466,6 +478,21 @@ impl Store {
         by: Option<&ChatMember>,
     ) -> Result<(ChatApproval, bool)> {
         self.write(|tx| {
+            if state == ChatApprovalState::Allowed {
+                let only: Option<(Option<String>, Option<String>)> = tx
+                    .query_row(
+                        "SELECT only_id, only_name FROM chat_approvals
+                         WHERE id = ?1 AND thread = ?2",
+                        params![id, thread],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .optional()?;
+                if let Some((Some(only), name)) = only
+                    && by.is_none_or(|by| by.id != only)
+                {
+                    return Err(StoreError::NotYours(name.unwrap_or(only)));
+                }
+            }
             let won = tx.execute(
                 "UPDATE chat_approvals SET state = ?3, by_id = ?4, by_name = ?5, answered_ms = ?6
                  WHERE id = ?1 AND thread = ?2 AND state = 'pending'",
@@ -721,13 +748,17 @@ fn approvals(
     values: impl rusqlite::Params,
 ) -> Result<Vec<ChatApproval>> {
     let mut statement = tx.prepare(&format!(
-        "SELECT id, turn, title, detail, reason, state, by_id, by_name FROM chat_approvals
+        "SELECT id, turn, title, detail, reason, state, by_id, by_name, only_id, only_name
+         FROM chat_approvals
          WHERE {filter} ORDER BY asked_ms, id"
     ))?;
     let mut rows = statement.query(values)?;
     let mut found = Vec::new();
     while let Some(r) = rows.next()? {
-        let by: (Option<String>, Option<String>) = (r.get(6)?, r.get(7)?);
+        let member = |id: usize| -> rusqlite::Result<Option<ChatMember>> {
+            let (id, name): (Option<String>, Option<String>) = (r.get(id)?, r.get(id + 1)?);
+            Ok(id.zip(name).map(|(id, name)| ChatMember { id, name }))
+        };
         found.push(ChatApproval {
             id: r.get(0)?,
             turn: r.get(1)?,
@@ -735,7 +766,8 @@ fn approvals(
             detail: r.get(3)?,
             reason: r.get(4)?,
             state: from_word(r.get(5)?)?,
-            by: by.0.zip(by.1).map(|(id, name)| ChatMember { id, name }),
+            by: member(6)?,
+            only: member(8)?,
         });
     }
     Ok(found)
@@ -965,6 +997,7 @@ mod tests {
                     detail: "ls".into(),
                     reason: None,
                     state: ChatApprovalState::Pending,
+                    only: None,
                     by: None,
                 },
             )
