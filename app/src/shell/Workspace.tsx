@@ -21,6 +21,7 @@ import { PreviewPane } from "../features/preview/PreviewPane";
 import { BottomDrawer } from "../features/drawer/BottomDrawer";
 import { StatusBar } from "../features/statusbar/StatusBar";
 import { Home } from "../features/home/Home";
+import { SetupGate, useMacSetup } from "../features/onboarding/SetupGate";
 import { ProjectDialog } from "../features/projects/ProjectDialog";
 import { addProject } from "../features/sidebar/folders";
 import { NewAgentDialog } from "./lazy";
@@ -33,7 +34,7 @@ import { Toaster } from "../components/ui/sonner";
 export function Workspace({ client }: { client: RigClient }) {
   return (
     <WorkspaceProvider client={client}>
-      <Layout />
+      <SetupGate><Layout /></SetupGate>
     </WorkspaceProvider>
   );
 }
@@ -41,6 +42,7 @@ export function Workspace({ client }: { client: RigClient }) {
 function Layout() {
   useEffect(() => () => clearErrorNotifications(), []);
   const ws = useWorkspace();
+  const defaultModel = useMacSetup()?.agent === "claude" ? "claude:default" : "";
   const wsRef = useRef(ws);
   const returnToChatRef = useRef<() => void>(() => {});
   wsRef.current = ws;
@@ -79,12 +81,17 @@ function Layout() {
     void import("@tauri-apps/api/event").then(({ listen }) => listen<string>("rig://menu", ({ payload }) => {
       if (hasOpenModal()) return;
       if (payload === "new-chat") { returnToChatRef.current(); setProjectSelection(old => ({ path: "", request: old.request + 1 })); wsRef.current.setActive(null); }
-      else if (payload === "new-project") { setPendingDraft(""); setPendingModel(""); setPendingEffort(""); setPendingPlan(false); setDialog("create"); }
-      else if (payload === "clone-github") { setPendingDraft(""); setPendingModel(""); setPendingEffort(""); setPendingPlan(false); setDialog("clone"); }
+      else if (payload === "new-project" || payload === "clone-github") {
+        setPendingDraft("");
+        setPendingModel(defaultModel);
+        setPendingEffort("");
+        setPendingPlan(false);
+        setDialog(payload === "new-project" ? "create" : "clone");
+      }
       else if (payload === "open-project") void addProject(wsRef.current.openProject).catch(wsRef.current.report);
     })).then((off) => { if (disposed) off(); else unlisten = off; }).catch(wsRef.current.report);
     return () => { disposed = true; unlisten?.(); };
-  }, []);
+  }, [defaultModel]);
   const openChat = (project: Project, draft = "", model = "", effort = "", plan = false) => {
     if (model.startsWith("claude:")) { setClaudeSource({ repo: project.path, checkout: project.selected_checkout ?? project.path, model: model.slice(7), draft }); return; }
     const id = `chat:${encodeURIComponent(project.path)}:${encodeURIComponent(project.selected_checkout ?? project.path)}:${crypto.randomUUID()}`;
@@ -231,7 +238,7 @@ function Layout() {
   const previewWidthCss = useMotionTemplate`${previewWidth}px`;
   return (
     <motion.div ref={workspaceRef} data-workspace-mode={mode} data-chat-room={chatRoom} data-compact-view={compactPanel ?? "chat"} onPointerDownCapture={event => { if (!(event.target instanceof Element)) return; if (event.target.closest('#preview-header-slot, .splitter-x[data-side="1"]')) lastPanel.current = "preview"; else if (event.target.closest('.splitter-x[data-side="-1"]')) lastPanel.current = "sidebar"; }} onFocusCapture={event => { if (!(event.target instanceof Element)) return; if (event.target.closest('#preview-header-slot, .splitter-x[data-side="1"]')) lastPanel.current = "preview"; else if (event.target.closest('.splitter-x[data-side="-1"]')) lastPanel.current = "sidebar"; }} className={`workspace ${sidebarOpen ? "workspace-sidebar-open" : ""} ${previewOpen ? "workspace-preview-open" : ""} ${ws.active ? "workspace-has-status" : ""}`} style={{ "--sidebar-width": sidebarWidthCss, "--preview-width": previewWidthCss } as React.CSSProperties}>
-      <Toolbar paletteOpen={paletteOpen} setPaletteOpen={setPaletteOpen} sidebarOpen={sidebarOpen} sidebarWidth={sidebar} previewOpen={previewOpen} onToggleSidebar={() => togglePanel("sidebar")} onTogglePreview={() => togglePanel("preview")} onNewChat={() => { if (mode === "compact") returnToChat(); newChat(); }} onNewProject={() => create("", "")} />
+      <Toolbar paletteOpen={paletteOpen} setPaletteOpen={setPaletteOpen} sidebarOpen={sidebarOpen} sidebarWidth={sidebar} previewOpen={previewOpen} onToggleSidebar={() => togglePanel("sidebar")} onTogglePreview={() => togglePanel("preview")} onNewChat={() => { if (mode === "compact") returnToChat(); newChat(); }} onNewProject={() => create("", defaultModel)} />
       <div className="workspace-body">
         {mode === "compact" && compactPanel && <button type="button" className="workspace-back-to-chat" aria-label="Back to chat" onClick={returnToChat}><ArrowLeft size={16} aria-hidden="true" /> Back to chat</button>}
         <motion.div className="workspace-side-panel workspace-side-panel--sidebar" style={{ width: sidebarWidth, flex: "none", overflow: "hidden", visibility: sidebarVisible ? "visible" : "hidden" }} aria-hidden={!sidebarOpen} inert={!sidebarOpen} onPointerDownCapture={() => { lastPanel.current = "sidebar"; }} onFocusCapture={() => { lastPanel.current = "sidebar"; }}>

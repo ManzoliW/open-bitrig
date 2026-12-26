@@ -12,6 +12,7 @@ mod feedback;
 #[cfg(target_os = "macos")]
 mod mac_daemon;
 mod project_menu;
+mod setup;
 mod update;
 
 use rig_core::client::local_url;
@@ -93,10 +94,14 @@ fn open_codex_login(url: String) -> Result<(), String> {
 
 /// Opens only a fixed vendor guide; this does not download or run an installer.
 #[tauri::command]
-fn open_provider_guide(provider: &str) -> Result<(), String> {
-    let url = provider_guide_url(provider).ok_or("Unknown provider.")?;
+async fn open_provider_guide(provider: String) -> Result<(), String> {
+    let url = provider_guide_url(&provider).ok_or("Unknown installation guide.")?;
     #[cfg(target_os = "macos")]
-    let mut command = std::process::Command::new("/usr/bin/open");
+    {
+        setup::open_url(url)
+            .await
+            .map_err(|_| "Could not open the installation guide.".into())
+    }
     #[cfg(target_os = "linux")]
     let mut command = std::process::Command::new("xdg-open");
     #[cfg(target_os = "windows")]
@@ -105,7 +110,7 @@ fn open_provider_guide(provider: &str) -> Result<(), String> {
         cmd.arg("url.dll,FileProtocolHandler");
         cmd
     };
-    #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
     {
         command
             .arg(url)
@@ -124,6 +129,8 @@ fn provider_guide_url(provider: &str) -> Option<&'static str> {
     match provider {
         "codex" => Some("https://developers.openai.com/codex/cli/"),
         "claude" => Some("https://code.claude.com/docs/en/setup"),
+        "git" => Some("https://git-scm.com/install/mac"),
+        "xcode" => Some("https://developer.apple.com/xcode/"),
         _ => None,
     }
 }
@@ -238,6 +245,8 @@ fn main() {
             open_codex_login,
             feedback::haptic_feedback,
             open_provider_guide,
+            setup::mac_setup_status,
+            setup::open_mac_settings,
             project_menu::clone_github,
             project_menu::create_project,
             update::update_check,
@@ -261,7 +270,7 @@ fn main() {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn installation_guides_are_fixed_to_known_providers() {
+    fn installation_guides_are_fixed_to_known_tools() {
         assert_eq!(
             super::provider_guide_url("codex"),
             Some("https://developers.openai.com/codex/cli/")
@@ -269,6 +278,14 @@ mod tests {
         assert_eq!(
             super::provider_guide_url("claude"),
             Some("https://code.claude.com/docs/en/setup")
+        );
+        assert_eq!(
+            super::provider_guide_url("git"),
+            Some("https://git-scm.com/install/mac")
+        );
+        assert_eq!(
+            super::provider_guide_url("xcode"),
+            Some("https://developer.apple.com/xcode/")
         );
         assert_eq!(super::provider_guide_url("https://example.com"), None);
     }

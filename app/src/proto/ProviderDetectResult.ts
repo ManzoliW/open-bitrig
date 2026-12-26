@@ -2,5 +2,6 @@
 
 /**
  * Executable presence in the daemon's environment, independent of sign-in.
+ * Versions are hints from recognized install layouts. Omitted when unknown.
  */
-export type ProviderDetectResult = { codex: boolean, claude: boolean, };
+export type ProviderDetectResult = { codex: boolean, claude: boolean, codex_version?: string, claude_version?: string, };

@@ -40,11 +40,18 @@ pub struct AuthResult {
 }
 
 /// Executable presence in the daemon's environment, independent of sign-in.
+/// Versions are hints from recognized install layouts. Omitted when unknown.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct ProviderDetectResult {
     pub codex: bool,
     pub claude: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub codex_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub claude_version: Option<String>,
 }
 
 pub struct ProviderDetect;
