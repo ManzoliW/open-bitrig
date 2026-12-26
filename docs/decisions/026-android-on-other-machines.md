@@ -29,6 +29,17 @@ machine, then the connected nodes.
   now. It takes its name, a run on it, or target `android-device`, which
   also finds the one machine that has a phone plugged in.
 
+**Phones are private.** With the hub, a machine is used by people its owner
+may hardly know, and a phone holds a whole life. So for another machine a
+physical device does not exist unless `share_phones = true` is set under
+`[node]`: it is not listed, a run on it does not lead there, and naming it,
+even by its exact serial, is refused with what the owner can change. The
+machine that has the phone checks this, on every `android.*` call and on the
+device a run ends up with; the caller's `rigd` is not trusted with it. An
+emulator is known by its adb serial (`emulator-…`); everything else,
+Genymotion and `adb connect` included, counts as a phone. `ui_control = false`
+holds for other machines as it does here. Local use is unchanged.
+
 Xcode counts when its developer folder has `xcodebuild`; a Mac with only the
 command line tools no longer offers `ios-sim`.
 
@@ -62,6 +73,14 @@ rest wait in order (`rigd/src/queue.rs`).
   change under another build of the same project. It is given back when the
   build ends: a running app holds nobody up.
 - A cancel, a failed sync or a dropped link gives the place up.
+- A place that is **first in line but idle** is given up after
+  `queue_idle_secs` (120): no build came for it, and no upload is going on.
+  Every 64 KiB received starts the time again, so that a trickle does not
+  hold a lane, and the time this machine spends on the sync itself does not
+  count. A build that comes later than that waits at the end of the line.
+- One machine may have `queue_places` (5) builds **waiting**, both lanes
+  together; one more is refused, with the reason. What is being built does
+  not count, nor do this machine's own jobs.
 - `JobInfo.queued` is how many builds are ahead, and `job.queued` says when
   it changes. `status` stays `running`: a new status would have broken every
   older client's parser.
@@ -70,6 +89,11 @@ rest wait in order (`rigd/src/queue.rs`).
 
 - **Not run on real hardware yet.** The tests pair two `rigd`s with replayed
   SDKs (`tests/android_nodes.rs`, `tests/local_ios.rs`).
+- A machine that keeps uploading at more than a trickle and never builds
+  keeps its place. That takes a paired machine that means harm; unpair it.
+- `queue_idle_secs` also covers the caller's own scan of the project, which
+  the node cannot see. A first scan that takes longer costs the place, not
+  the build.
 - Files git ignores are not synced: a `google-services.json` or keystore kept
   out of git has to be put into the node's copy by hand. A `local.properties`
   that *is* in git names the wrong SDK there.

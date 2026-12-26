@@ -105,9 +105,64 @@ fn to_device(simulator: Simulator) -> Device {
     }
 }
 
-async fn devices(android: &Android) -> Result<Vec<Device>, RpcError> {
-    android.devices().await.map_err(failed)
+/// Whom a call is for. A phone is somebody's own, so other machines get to
+/// see and use this one's only with `share_phones`; every way to a device
+/// goes through [`Known`] or [`named`], which see to that.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Asker {
+    /// A client of this machine: the app, the CLI, an agent.
+    Client,
+    /// Another machine, through the `android.*` methods.
+    Peer,
 }
+
+impl Asker {
+    fn may_use(self, state: &ServerState, device: &Device) -> bool {
+        self == Asker::Client
+            || state.node_config.share_phones
+            || device.kind != DeviceKind::Physical
+    }
+}
+
+/// This machine's devices, as far as the asker may know of them.
+struct Known {
+    devices: Vec<Device>,
+    /// Phones that are not for the asker.
+    private: Vec<Device>,
+}
+
+impl Known {
+    async fn ask(state: &ServerState, android: &Android, asker: Asker) -> Result<Self, RpcError> {
+        let all = android.devices().await.map_err(failed)?;
+        let (devices, private) = all.into_iter().partition(|d| asker.may_use(state, d));
+        Ok(Self { devices, private })
+    }
+
+    /// The device `wanted` names; says so when it is a private one.
+    fn find(&self, wanted: &str) -> Result<Device, RpcError> {
+        let name = wanted.strip_prefix("avd:").unwrap_or(wanted);
+        find(&self.devices, wanted).map_err(|e| {
+            let meant =
+                |d: &Device| d.id.eq_ignore_ascii_case(wanted) || d.name.eq_ignore_ascii_case(name);
+            if self.private.iter().any(meant) {
+                private_phone(wanted)
+            } else {
+                e
+            }
+        })
+    }
+}
+
+fn private_phone(wanted: &str) -> RpcError {
+    RpcError::failed(format!(
+        "{wanted} is a phone that its machine keeps to itself; its owner can share it with \
+         `share_phones = true` under [node] in that machine's rig config, then restart rigd"
+    ))
+}
+
+/// Added when a phone was looked for on another machine and not found.
+pub(crate) const PHONES_ARE_PRIVATE: &str = "another machine's phones show up only with \
+     `share_phones = true` under [node] in its rig config";
 
 /// The device `wanted` names. `avd:<name>` also finds that emulator once
 /// it runs, under its serial.
@@ -122,20 +177,30 @@ fn find(devices: &[Device], wanted: &str) -> Result<Device, RpcError> {
 
 /// [`find`], asking only that device when `wanted` is its serial, as it is
 /// for a click on the preview: listing them all takes a second or more.
-async fn named(android: &Android, wanted: &str) -> Result<Device, RpcError> {
+async fn named(
+    state: &ServerState,
+    android: &Android,
+    asker: Asker,
+    wanted: &str,
+) -> Result<Device, RpcError> {
     if !is_avd_id(wanted)
         && let Ok(Some(device)) = android.device(wanted).await
     {
-        return Ok(device);
+        return if asker.may_use(state, &device) {
+            Ok(device)
+        } else {
+            Err(private_phone(wanted))
+        };
     }
-    find(&devices(android).await?, wanted)
+    Known::ask(state, android, asker).await?.find(wanted)
 }
 
 /// This machine's emulators and devices.
-pub(crate) async fn list(state: &ServerState) -> Result<Vec<Simulator>, RpcError> {
+pub(crate) async fn list(state: &ServerState, asker: Asker) -> Result<Vec<Simulator>, RpcError> {
     let android = sdk(state)?;
-    Ok(devices(&android)
+    Ok(Known::ask(state, &android, asker)
         .await?
+        .devices
         .into_iter()
         .map(to_simulator)
         .collect())
@@ -143,12 +208,16 @@ pub(crate) async fn list(state: &ServerState) -> Result<Vec<Simulator>, RpcError
 
 /// Starts the emulator named, else the one a run would use, and waits
 /// until it is ready.
-pub(crate) async fn boot(state: &ServerState, wanted: Option<&str>) -> Result<Simulator, RpcError> {
+pub(crate) async fn boot(
+    state: &ServerState,
+    asker: Asker,
+    wanted: Option<&str>,
+) -> Result<Simulator, RpcError> {
     let android = sdk(state)?;
-    let devices = devices(&android).await?;
+    let known = Known::ask(state, &android, asker).await?;
     let device = match wanted {
-        Some(wanted) => find(&devices, wanted)?,
-        None => choose_for_run(&devices, None, TARGET_ANDROID_EMU)?,
+        Some(wanted) => known.find(wanted)?,
+        None => choose_for_run(&known.devices, None, TARGET_ANDROID_EMU)?,
     };
     if has_serial(&device) && device.state == "Booted" {
         return Ok(to_simulator(device));
@@ -165,10 +234,15 @@ pub(crate) async fn boot(state: &ServerState, wanted: Option<&str>) -> Result<Si
 }
 
 /// The device to look at: the one named, else a booted emulator.
-async fn looked_at(android: &Android, wanted: Option<&str>) -> Result<Device, RpcError> {
+async fn looked_at(
+    state: &ServerState,
+    android: &Android,
+    asker: Asker,
+    wanted: Option<&str>,
+) -> Result<Device, RpcError> {
     let device = match wanted {
-        Some(wanted) => named(android, wanted).await?,
-        None => choose_booted(&devices(android).await?)?,
+        Some(wanted) => named(state, android, asker, wanted).await?,
+        None => choose_booted(&Known::ask(state, android, asker).await?.devices)?,
     };
     match device.trouble() {
         Some(trouble) => Err(RpcError::failed(trouble)),
@@ -234,6 +308,7 @@ fn not_running(device: &Device) -> RpcError {
 /// emulator.
 pub(crate) async fn ui_device(
     state: &ServerState,
+    asker: Asker,
     wanted: Option<&str>,
 ) -> Result<(Arc<Android>, Simulator), RpcError> {
     if !state.node_config.ui_control {
@@ -243,7 +318,7 @@ pub(crate) async fn ui_device(
         ));
     }
     let android = sdk(state)?;
-    let device = looked_at(&android, wanted).await?;
+    let device = looked_at(state, &android, asker, wanted).await?;
     if !has_serial(&device) {
         return Err(not_running(&device));
     }
@@ -254,10 +329,11 @@ pub(crate) async fn ui_device(
 /// that keeps moving.
 pub(crate) async fn snapshot(
     state: &ServerState,
+    asker: Asker,
     wanted: Option<&str>,
     patient: bool,
 ) -> Result<UiSnapshot, RpcError> {
-    let (android, simulator) = ui_device(state, wanted).await?;
+    let (android, simulator) = ui_device(state, asker, wanted).await?;
     let tree = android
         .ui_snapshot(&simulator.udid, patient)
         .await
@@ -267,9 +343,10 @@ pub(crate) async fn snapshot(
 
 pub(crate) async fn act(
     state: &ServerState,
+    asker: Asker,
     params: AndroidActParams,
 ) -> Result<UiActed, RpcError> {
-    let (android, simulator) = ui_device(state, params.device.as_deref()).await?;
+    let (android, simulator) = ui_device(state, asker, params.device.as_deref()).await?;
     let done = android
         .ui_act(&simulator.udid, &params.action)
         .await
@@ -280,10 +357,11 @@ pub(crate) async fn act(
 /// A device's screen: a PNG, base64.
 pub(crate) async fn screenshot(
     state: &ServerState,
+    asker: Asker,
     wanted: Option<&str>,
 ) -> Result<Screenshot, RpcError> {
     let android = sdk(state)?;
-    let device = looked_at(&android, wanted).await?;
+    let device = looked_at(state, &android, asker, wanted).await?;
     if !has_serial(&device) {
         return Err(not_running(&device));
     }
@@ -294,16 +372,17 @@ pub(crate) async fn screenshot(
     })
 }
 
-/// A device's screen as PNG frames, tagged `stream`, while the returned task runs. An emulator still
-/// starting is fine: the stream waits for it.
+/// A device's screen as PNG frames, tagged `stream`, while the returned
+/// task runs. An emulator still starting is fine: the stream waits for it.
 pub(crate) async fn stream_start(
     state: &ServerState,
+    asker: Asker,
     wanted: Option<&str>,
     frames: mpsc::Sender<Vec<u8>>,
     stream: u32,
 ) -> Result<(Simulator, JoinHandle<()>), RpcError> {
     let android = sdk(state)?;
-    let device = looked_at(&android, wanted).await?;
+    let device = looked_at(state, &android, asker, wanted).await?;
     let name = device.name.clone();
     let serial = Arc::new(Mutex::new(has_serial(&device).then(|| device.id.clone())));
     let task = sim::screen_loop(frames, stream, device.id.clone(), move || {
@@ -314,12 +393,13 @@ pub(crate) async fn stream_start(
             let known = serial.lock().unwrap_or_else(|p| p.into_inner()).clone();
             let id = match known {
                 Some(id) => id,
-                // Started from its AVD: find its serial once it runs.
+                // Started from its AVD: find its serial once it runs. A
+                // phone may go by the same name.
                 None => {
                     let devices = android.devices().await.map_err(|e| e.to_string())?;
                     let running = devices
                         .into_iter()
-                        .find(|d| d.name == name && has_serial(d))
+                        .find(|d| d.kind == DeviceKind::Emulator && d.name == name && has_serial(d))
                         .ok_or_else(|| format!("{name} is not running yet"))?;
                     *serial.lock().unwrap_or_else(|p| p.into_inner()) = Some(running.id.clone());
                     running.id
@@ -385,7 +465,14 @@ pub(crate) async fn run_start(
         .into_iter()
         .map(to_device)
         .collect();
-    let device = choose_for_run(&devices, params.simulator.as_deref(), target)?;
+    let device =
+        choose_for_run(&devices, params.simulator.as_deref(), target).map_err(|mut e| {
+            let phone = params.simulator.is_some() || target == TARGET_ANDROID_DEVICE;
+            if phone && machine.link().is_some() {
+                e.message = format!("{} ({PHONES_ARE_PRIVATE})", e.message);
+            }
+            e
+        })?;
     // Now, not after minutes of Gradle.
     if let Some(trouble) = device.trouble() {
         return Err(RpcError::failed(trouble));
@@ -427,7 +514,8 @@ pub(crate) fn node_run(
 ) -> Result<oneshot::Sender<()>, RpcError> {
     let folders = build::synced(state, peer, &params.project, &params.dir)?;
     let out = JobOut::new(state, out, params.job_id);
-    run_in(state, out, peer, folders, params.device, params.build)
+    let (device, build) = (params.device, params.build);
+    run_in(state, out, Asker::Peer, peer, folders, device, build)
 }
 
 /// Builds in `folders` when the job's turn comes, then launches on
@@ -436,15 +524,16 @@ pub(crate) fn node_run(
 pub(crate) fn run_in(
     state: &Arc<ServerState>,
     out: JobOut,
+    asker: Asker,
     peer: &str,
     folders: Folders,
     device: String,
     options: BuildOptions,
 ) -> Result<oneshot::Sender<()>, RpcError> {
     let android = sdk(state)?;
-    let slots = queue::slots(state, Lane::Android);
+    let limits = queue::limits(state, Lane::Android);
     let queue = &state.node_builds.queue;
-    let mut ticket = queue.take(peer, &out.id, Lane::Android, slots);
+    let mut ticket = queue.take(peer, &out.id, Lane::Android, limits)?;
     let (cancel, mut cancelled) = oneshot::channel();
     tracing::info!(job = out.id, peer, root = %folders.root.display(), device, "run started");
     let state = Arc::clone(state);
@@ -457,7 +546,9 @@ pub(crate) fn run_in(
         let mut counts = (0, 0);
         let result = async {
             let guard = build::claim(&state, &folders.root, Lane::Android)?;
-            let device = named(&android, &device).await.map_err(|e| e.message)?;
+            let device = named(&state, &android, asker, &device)
+                .await
+                .map_err(|e| e.message)?;
             let built = build_and_boot(
                 &android,
                 &out,
@@ -797,7 +888,15 @@ mod tests {
         let (tx, mut notes) = mpsc::unbounded_channel();
         let out = JobOut::new(&state, tx, "1".into());
         let device = "emulator-5554".to_owned();
-        let handle = run_in(&state, out, "pc", folders, device, BuildOptions::default());
+        let handle = run_in(
+            &state,
+            out,
+            Asker::Peer,
+            "pc",
+            folders,
+            device,
+            BuildOptions::default(),
+        );
         let mut handle = Some(handle.unwrap());
         let mut heard = String::new();
         while let Some(note) = notes.recv().await {

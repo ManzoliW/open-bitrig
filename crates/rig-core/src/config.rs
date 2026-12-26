@@ -67,6 +67,15 @@ pub struct NodeConfig {
     pub apple_builds: usize,
     /// The same for Android builds, which have a queue of their own.
     pub android_builds: usize,
+    /// How many builds one other machine may have waiting here, of both
+    /// kinds together. With 0 it builds only when nothing is ahead.
+    pub queue_places: usize,
+    /// Seconds another machine may be first in line without building or
+    /// uploading before it loses the place.
+    pub queue_idle_secs: u64,
+    /// Lets other machines see and use the phones plugged into this one,
+    /// with everything on them. Emulators are always shared.
+    pub share_phones: bool,
 }
 
 impl Default for NodeConfig {
@@ -79,6 +88,9 @@ impl Default for NodeConfig {
             ui_control: true,
             apple_builds: 1,
             android_builds: 1,
+            queue_places: 5,
+            queue_idle_secs: 120,
+            share_phones: false,
         }
     }
 }
@@ -207,6 +219,7 @@ mod tests {
             (config.node.apple_builds, config.node.android_builds),
             (1, 1)
         );
+        assert!(!config.node.share_phones, "phones are private unless set");
     }
 
     #[test]

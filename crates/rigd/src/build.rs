@@ -28,6 +28,7 @@ use rig_proto::methods::{
 use rig_proto::rpc::{Notification, RpcError};
 use tokio::sync::{mpsc, oneshot};
 
+use crate::android::Asker;
 use crate::machines::{self, Machine, Platform};
 use crate::queue::{self, Lane, Queue, Ticket};
 use crate::{ServerState, android, notification, sim, sync};
@@ -327,7 +328,7 @@ async fn work_here(
             build,
         } => sim::run_in(state, out, "", folders, udid, displays, build),
         What::RunAndroid { device, build } => {
-            android::run_in(state, out, "", folders, device, build)
+            android::run_in(state, out, Asker::Client, "", folders, device, build)
         }
     }
     .map_err(|e| e.message)?;
@@ -861,9 +862,9 @@ fn build_in(
     options: BuildOptions,
 ) -> Result<oneshot::Sender<()>, RpcError> {
     let xcode = xcode(state)?.clone();
-    let slots = queue::slots(state, Lane::Apple);
+    let limits = queue::limits(state, Lane::Apple);
     let queue = &state.node_builds.queue;
-    let mut ticket = queue.take(peer, &out.id, Lane::Apple, slots);
+    let mut ticket = queue.take(peer, &out.id, Lane::Apple, limits)?;
     let (cancel, mut cancelled) = oneshot::channel();
     tracing::info!(job = out.id, peer, root = %folders.root.display(), "build started");
     let state = Arc::clone(state);

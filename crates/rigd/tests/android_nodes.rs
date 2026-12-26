@@ -10,15 +10,20 @@ use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use common::{Server, android_repo, job_until, node_config, pair, start_with};
+use common::{Server, android_repo, as_peer, job_until, node_config, pair, start_with};
 use rig_android::Android;
 use rig_core::client::Client;
-use rig_proto::frame::{FrameKind, decode_frame};
+use rig_core::config::NodeConfig;
+use rig_proto::frame::{FrameHeader, FrameKind, decode_frame, encode_frame};
 use rig_proto::methods::{
-    JobGet, JobIdParams, JobInfo, JobQueued, JobQueuedParams, JobStatus, LAUNCH_MARK, NodeParams,
-    NotificationMethod, RunStart, RunStartParams, RunStop, SimAct, SimActParams, SimBoot, SimList,
+    AndroidAct, AndroidActParams, AndroidBoot, AndroidDeviceParams, AndroidList, AndroidRun,
+    AndroidRunParams, AndroidScreenshot, AndroidSnapshot, AndroidStreamParams, AndroidStreamStart,
+    BuildOptions, JobDone, JobDoneParams, JobGet, JobIdParams, JobInfo, JobQueued, JobQueuedParams,
+    JobStatus, LAUNCH_MARK, Method, NodeParams, NotificationMethod, PLATFORM_ANDROID, QueueEnter,
+    QueueEnterParams, RunStart, RunStartParams, RunStop, SimAct, SimActParams, SimBoot, SimList,
     SimParams, SimScreenshot, SimSnapshot, SimStreamStart, SimStreamStop, SimWait, SimWaitParams,
-    StreamParams, TARGET_ANDROID_DEVICE, TARGET_ANDROID_EMU, TARGET_IOS_SIM, UiAction, UiTarget,
+    StreamParams, SyncBegin, SyncFilesParams, SyncRun, SyncRunParams, TARGET_ANDROID_DEVICE,
+    TARGET_ANDROID_EMU, TARGET_IOS_SIM, UiAction, UiTarget,
 };
 use tokio::runtime::{Builder, Runtime};
 
@@ -26,9 +31,13 @@ const PNG_MAGIC: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
 
 /// A rigd called `name` with this SDK, ready to pair.
 async fn machine(name: &'static str, android: Option<Android>) -> Server {
+    machine_with(name, android, node_config()).await
+}
+
+async fn machine_with(name: &'static str, android: Option<Android>, config: NodeConfig) -> Server {
     start_with(move |s| {
         s.with_name(name)
-            .with_node_config(node_config())
+            .with_node_config(config)
             .with_xcode(None)
             .with_android(android)
     })
@@ -357,7 +366,11 @@ async fn several_machines_with_an_sdk_have_to_be_named() {
 
 #[tokio::test]
 async fn a_phone_on_a_node_is_used_only_when_asked_for() {
-    let node = machine("box", Some(Android::replay_with_phones())).await;
+    let shares = NodeConfig {
+        share_phones: true,
+        ..node_config()
+    };
+    let node = machine_with("box", Some(Android::replay_with_phones()), shares).await;
     let pc_server = machine("pc", Some(Android::replay())).await;
     let pc = pc_server.client().await;
     pair(&pc, &node).await;
@@ -393,6 +406,249 @@ async fn a_phone_on_a_node_is_used_only_when_asked_for() {
     let locked = pc.call::<SimScreenshot>(on(None, Some("ZY22LOCKED"))).await;
     let locked = locked.unwrap_err().to_string();
     assert!(locked.contains("Allow USB debugging?"), "{locked}");
+}
+
+/// The error of a call that has to fail.
+async fn refused<M: Method>(client: &Client, params: M::Params) -> String {
+    match client.call::<M>(params).await {
+        Ok(_) => panic!("{} was not refused", M::NAME),
+        Err(e) => e.to_string(),
+    }
+}
+
+#[tokio::test]
+async fn phones_are_private_to_their_machine() {
+    const PHONE: &str = "R58M123ABC";
+    let node = machine("box", Some(Android::replay_with_phones())).await;
+    let pc_server = machine("pc", None).await;
+    let pc = pc_server.client().await;
+    pair(&pc, &node).await;
+    let own = node.client().await;
+    let repo = android_repo();
+
+    // Its owner runs an app on the phone.
+    let params = RunStartParams {
+        simulator: Some(PHONE.into()),
+        ..run_params(repo.path())
+    };
+    let job = own.call::<RunStart>(params).await.unwrap();
+    assert!(job.simulator.unwrap().physical);
+    job_until(&own, &job.id, |j| j.log.contains("HelloRig started")).await;
+    let seen = own.call::<SimSnapshot>(SimParams::default()).await.unwrap();
+    assert_eq!(seen.simulator.udid, PHONE);
+
+    // Others do not see it, and that run does not lead them to it.
+    let sims = pc.call::<SimList>(NodeParams::default()).await.unwrap();
+    assert_eq!(sims.len(), 2, "{sims:?}");
+    let seen = pc.call::<SimSnapshot>(SimParams::default()).await.unwrap();
+    assert!(!seen.simulator.physical);
+    let error = refused::<SimScreenshot>(&pc, on(None, Some(PHONE))).await;
+    assert!(error.contains("share_phones"), "{error}");
+    for (simulator, target) in [(Some(PHONE), None), (None, Some(TARGET_ANDROID_DEVICE))] {
+        let params = RunStartParams {
+            simulator: simulator.map(str::to_owned),
+            target: target.map(str::to_owned),
+            ..run_params(repo.path())
+        };
+        let error = refused::<RunStart>(&pc, params).await;
+        assert!(error.contains("share_phones"), "{error}");
+    }
+
+    // The machine itself refuses, whatever the caller's rigd lets through.
+    let peer = as_peer(&pc_server).await;
+    assert!(
+        peer.call::<AndroidList>(())
+            .await
+            .unwrap()
+            .iter()
+            .all(|s| !s.physical)
+    );
+    let path = repo.path().to_string_lossy().into_owned();
+    let synced = pc.call::<SyncRun>(SyncRunParams { path, node: None });
+    let project = synced.await.unwrap().project;
+    let mut notes = peer.take_notifications().unwrap();
+    // By serial, in any case, by name, and one that is locked.
+    for wanted in [
+        PHONE,
+        "r58m123abc",
+        "Replay S21",
+        "avd:Replay S21",
+        "ZY22LOCKED",
+    ] {
+        let device = || AndroidDeviceParams {
+            device: Some(wanted.into()),
+            quick: true,
+        };
+        let stream = AndroidStreamParams {
+            device: Some(wanted.into()),
+            stream: 7,
+        };
+        let act = AndroidActParams {
+            device: Some(wanted.into()),
+            action: UiAction::Tap {
+                target: UiTarget::by_ref("e2"),
+            },
+        };
+        for error in [
+            refused::<AndroidBoot>(&peer, device()).await,
+            refused::<AndroidScreenshot>(&peer, device()).await,
+            refused::<AndroidSnapshot>(&peer, device()).await,
+            refused::<AndroidAct>(&peer, act).await,
+            refused::<AndroidStreamStart>(&peer, stream).await,
+        ] {
+            assert!(error.contains("keeps to itself"), "{error}");
+        }
+        peer.call::<AndroidRun>(AndroidRunParams {
+            job_id: wanted.into(),
+            project: project.clone(),
+            dir: "android".into(),
+            device: wanted.into(),
+            build: BuildOptions::default(),
+        })
+        .await
+        .unwrap();
+        let mut log = String::new();
+        let done: JobDoneParams = loop {
+            let note = tokio::time::timeout(Duration::from_secs(10), notes.recv());
+            let note = note.await.expect("the run ends").unwrap();
+            log.push_str(&note.params.to_string());
+            if note.method == JobDone::NAME {
+                break serde_json::from_value(note.params).unwrap();
+            }
+        };
+        assert_eq!(done.status, JobStatus::Failed);
+        assert!(log.contains("keeps to itself"), "{log}");
+        assert!(!log.contains("Task :app"), "nothing was built: {log}");
+    }
+    let still = own.call::<JobGet>(JobIdParams { job_id: job.id }).await;
+    assert_eq!(still.unwrap().info.status, JobStatus::Running);
+}
+
+fn enter(job: &str) -> QueueEnterParams {
+    QueueEnterParams {
+        job_id: job.into(),
+        platform: PLATFORM_ANDROID.into(),
+    }
+}
+
+/// A `box` whose places in line are lost after a second of nothing.
+async fn impatient_box() -> Server {
+    let config = NodeConfig {
+        queue_idle_secs: 1,
+        queue_places: 2,
+        ..node_config()
+    };
+    machine_with("box", Some(Android::replay()), config).await
+}
+
+async fn paired_pc(name: &'static str, node: &Server) -> (Server, Client) {
+    let server = machine(name, None).await;
+    let client = server.client().await;
+    pair(&client, node).await;
+    (server, client)
+}
+
+#[tokio::test]
+async fn a_stalled_place_goes_to_the_next_machine() {
+    let node = impatient_box().await;
+    let (stalling, _pc) = paired_pc("pc", &node).await;
+    let (_laptop_server, laptop) = paired_pc("laptop", &node).await;
+    let peer = as_peer(&stalling).await;
+    peer.call::<QueueEnter>(enter("stalled")).await.unwrap();
+
+    // The link stays up and nothing comes.
+    let repo = android_repo();
+    let job = run(&laptop, repo.path()).await;
+    job_until(&laptop, &job.id, |j| j.info.queued == Some(1)).await;
+    job_until(&laptop, &job.id, |j| j.log.contains("HelloRig started")).await;
+    assert!(!peer.is_closed());
+}
+
+#[tokio::test]
+async fn an_upload_that_goes_on_keeps_the_place() {
+    let node = impatient_box().await;
+    let (uploading, _pc) = paired_pc("pc", &node).await;
+    let (_laptop_server, laptop) = paired_pc("laptop", &node).await;
+    let peer = as_peer(&uploading).await;
+
+    // Noise, so that it stays big when compressed.
+    let big = android_repo();
+    let mut seed = 1_u64;
+    let noise: Vec<u8> = std::iter::repeat_with(|| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed.to_le_bytes()
+    })
+    .take(300_000)
+    .flatten()
+    .collect();
+    std::fs::write(big.path().join("noise.bin"), noise).unwrap();
+    let cache = uploading.home.path().join("scan.json");
+    let files = rig_core::sync::scan(big.path(), &cache).unwrap().files;
+    let mut chunks = Vec::new();
+    rig_core::sync::encode_upload(big.path(), &files.iter().collect::<Vec<_>>(), |chunk| {
+        chunks.push(chunk);
+        Ok(())
+    })
+    .unwrap();
+    assert!(chunks.len() >= 8, "{} chunks", chunks.len());
+
+    peer.call::<QueueEnter>(enter("big")).await.unwrap();
+    let repo = android_repo();
+    let job = run(&laptop, repo.path()).await;
+    job_until(&laptop, &job.id, |j| j.info.queued == Some(1)).await;
+    let begin = SyncFilesParams {
+        project: "big".into(),
+        files,
+    };
+    let stream = peer.call::<SyncBegin>(begin).await.unwrap().stream;
+    let started = tokio::time::Instant::now();
+    for (sequence, chunk) in (0..).zip(&chunks) {
+        let header = FrameHeader {
+            kind: FrameKind::FileChunk,
+            stream_id: stream,
+            sequence,
+        };
+        peer.send_frame(encode_frame(&header, chunk)).unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+    assert!(started.elapsed() > Duration::from_secs(2));
+    let job_id = job.id.clone();
+    let waiting = laptop.call::<JobGet>(JobIdParams { job_id }).await;
+    assert_eq!(waiting.unwrap().info.queued, Some(1));
+    // It stops there, and loses the place after all.
+    job_until(&laptop, &job.id, |j| j.log.contains("HelloRig started")).await;
+}
+
+#[tokio::test]
+async fn one_machine_has_only_so_many_places() {
+    let config = NodeConfig {
+        queue_places: 2,
+        ..node_config()
+    };
+    let node = machine_with("box", Some(Android::replay()), config).await;
+    let (_pc_server, pc) = paired_pc("pc", &node).await;
+    let (_laptop_server, laptop) = paired_pc("laptop", &node).await;
+    let repos: Vec<_> = (0..5).map(|_| android_repo()).collect();
+    hold(repos[0].path());
+    let first = run(&pc, repos[0].path()).await;
+    job_until(&pc, &first.id, |j| j.log.contains("compileDebugKotlin")).await;
+    for (repo, ahead) in repos[1..3].iter().zip([1, 2]) {
+        let job = run(&pc, repo.path()).await;
+        job_until(&pc, &job.id, |j| j.info.queued == Some(ahead)).await;
+    }
+    let one_more = run(&pc, repos[3].path()).await;
+    let ended = job_until(&pc, &one_more.id, |j| j.info.status.is_finished()).await;
+    assert_eq!(ended.info.status, JobStatus::Failed);
+    assert!(
+        ended.log.contains("too many builds waiting"),
+        "{}",
+        ended.log
+    );
+    // Another machine has places of its own.
+    let other = run(&laptop, repos[4].path()).await;
+    job_until(&laptop, &other.id, |j| j.info.queued == Some(3)).await;
 }
 
 #[tokio::test]
@@ -437,22 +693,34 @@ async fn machines_that_cannot_say_why() {
 
 #[tokio::test]
 async fn a_node_may_refuse_ui_control() {
-    let node = start_with(|s| {
-        s.with_name("box")
-            .with_node_config(rig_core::config::NodeConfig {
-                ui_control: false,
-                ..node_config()
-            })
-            .with_xcode(None)
-            .with_android(Some(Android::replay()))
-    })
-    .await;
-    let pc_server = machine("pc", None).await;
-    let pc = pc_server.client().await;
-    pair(&pc, &node).await;
-    let error = pc.call::<SimSnapshot>(SimParams::default()).await;
-    let error = error.unwrap_err().to_string();
+    let config = NodeConfig {
+        ui_control: false,
+        ..node_config()
+    };
+    let node = machine_with("box", Some(Android::replay()), config).await;
+    let (pc_server, pc) = paired_pc("pc", &node).await;
+    let error = refused::<SimSnapshot>(&pc, SimParams::default()).await;
     assert!(error.contains("UI control is off"), "{error}");
+    // Asked directly, with the device named or not.
+    let peer = as_peer(&pc_server).await;
+    for device in [None, Some("emulator-5554".to_owned())] {
+        let look = AndroidDeviceParams {
+            device: device.clone(),
+            quick: false,
+        };
+        let act = AndroidActParams {
+            device,
+            action: UiAction::Tap {
+                target: UiTarget::by_ref("e2"),
+            },
+        };
+        for error in [
+            refused::<AndroidSnapshot>(&peer, look).await,
+            refused::<AndroidAct>(&peer, act).await,
+        ] {
+            assert!(error.contains("UI control is off"), "{error}");
+        }
+    }
     let jobs = pc.call::<JobGet>(JobIdParams { job_id: "1".into() }).await;
     assert!(jobs.is_err(), "looking starts no job");
 }

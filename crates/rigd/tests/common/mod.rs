@@ -9,6 +9,7 @@ use std::time::Duration;
 use rig_core::auth::{self, TokenStore};
 use rig_core::client::Client;
 use rig_core::config::NodeConfig;
+use rig_core::tls::Pin;
 use rig_proto::methods::{
     JobDetail, JobGet, JobIdParams, NodeAdd, NodeAddParams, NodeLink, NodeList, PairStart,
 };
@@ -75,6 +76,20 @@ impl Server {
     pub async fn client(&self) -> Client {
         Client::connect(&self.url, &self.token).await.unwrap()
     }
+}
+
+/// A connection to the one node `pc` is paired with, as `pc`'s rigd makes
+/// it, for calls that rigd would not make.
+pub async fn as_peer(pc: &Server) -> Client {
+    let nodes = std::fs::read_to_string(pc.home.path().join("nodes.toml")).unwrap();
+    let nodes: toml::Table = toml::from_str(&nodes).unwrap();
+    let node = &nodes["node"][0];
+    let text = |key: &str| node[key].as_str().unwrap().to_owned();
+    let port = node["port"].as_integer().unwrap().try_into().unwrap();
+    let pin = Arc::new(Pin::Exact(text("fingerprint")));
+    let mut client = Client::connect_node("127.0.0.1", port, pin).await.unwrap();
+    client.authenticate(&text("token")).await.unwrap();
+    client
 }
 
 /// Pairs `pc` with the rigd `node` and waits for the link.

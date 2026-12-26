@@ -338,7 +338,9 @@ with nothing added to the app. This is new and has not run on a real device
 yet; please report what you see. What differs:
 
 - It reads and drives whatever is in front, other apps and system dialogs
-  included. A phone is only picked by itself when a run is going on it.
+  included. A phone is only picked by itself when a run is going on it, and
+  other machines can't see or use one unless the machine it is plugged into
+  sets `share_phones = true` under `[node]`.
 - `--id` is the view's resource id (`save` for `R.id.save`), `--at` is in
   pixels, as in `rig shot`, and `rig press back` goes back.
 - Typing takes one line of plain ASCII: `José` or an emoji is refused.
@@ -491,6 +493,9 @@ cpu_preview = false  # Mac node: draw the app on the CPU for the preview (old GP
 ui_control = true    # let rig read and drive the app on this machine's simulators and Android devices
 apple_builds = 1     # Apple builds at a time; others wait their turn
 android_builds = 1   # the same for Android builds
+queue_places = 5     # builds one other machine may have waiting here
+queue_idle_secs = 120 # another machine first in line loses its place after this long doing nothing
+share_phones = false # let other machines use phones plugged into this one; emulators always are shared
 
 [log]
 level = "info"       # RUST_LOG overrides this

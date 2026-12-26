@@ -83,6 +83,7 @@ mod worktree_files;
 mod worktree_search;
 
 use agents::Agents;
+use android::Asker;
 use discovery::Discovery;
 use events::Events;
 use jobs::Jobs;
@@ -376,6 +377,8 @@ struct Connection {
     /// Name of the token the client used: `local`, or `node:<name>`.
     peer: String,
     uploads: HashMap<u32, UploadSlot>,
+    /// How those get on; a peer's places in the build queue depend on it.
+    progress: Arc<queue::Progress>,
     next_stream: u32,
     /// Builds this peer started here, by job id; dropping one cancels it.
     builds: HashMap<String, tokio::sync::oneshot::Sender<()>>,
@@ -474,6 +477,7 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<ServerState>, origin: O
         origin,
         peer,
         uploads: HashMap::new(),
+        progress: Arc::default(),
         next_stream: 1,
         builds: HashMap::new(),
         forwards: Vec::new(),
@@ -1090,31 +1094,37 @@ async fn dispatch(state: &Arc<ServerState>, conn: &mut Connection, request: Requ
         QueueEnter::NAME => parse_params::<QueueEnterParams>(&request).and_then(|p| {
             conn.builds.retain(|_, cancel| !cancel.is_closed());
             let key = queue::place_key(&p.job_id);
-            let leave = queue::node_enter(state, conn.out.clone(), &conn.peer, p)?;
+            let leave = queue::node_enter(
+                state,
+                conn.out.clone(),
+                &conn.peer,
+                Arc::clone(&conn.progress),
+                p,
+            )?;
             conn.builds.insert(key, leave);
             to_value(())
         }),
-        AndroidList::NAME => android::list(state).await.and_then(to_value),
+        AndroidList::NAME => android::list(state, Asker::Peer).await.and_then(to_value),
         AndroidBoot::NAME => match parse_params::<AndroidDeviceParams>(&request) {
-            Ok(p) => android::boot(state, p.device.as_deref())
+            Ok(p) => android::boot(state, Asker::Peer, p.device.as_deref())
                 .await
                 .and_then(to_value),
             Err(e) => Err(e),
         },
         AndroidScreenshot::NAME => match parse_params::<AndroidDeviceParams>(&request) {
-            Ok(p) => android::screenshot(state, p.device.as_deref())
+            Ok(p) => android::screenshot(state, Asker::Peer, p.device.as_deref())
                 .await
                 .and_then(to_value),
             Err(e) => Err(e),
         },
         AndroidSnapshot::NAME => match parse_params::<AndroidDeviceParams>(&request) {
-            Ok(p) => android::snapshot(state, p.device.as_deref(), !p.quick)
+            Ok(p) => android::snapshot(state, Asker::Peer, p.device.as_deref(), !p.quick)
                 .await
                 .and_then(to_value),
             Err(e) => Err(e),
         },
         AndroidAct::NAME => match parse_params::<AndroidActParams>(&request) {
-            Ok(p) => android::act(state, p).await.and_then(to_value),
+            Ok(p) => android::act(state, Asker::Peer, p).await.and_then(to_value),
             Err(e) => Err(e),
         },
         AndroidStreamStart::NAME => match parse_params::<AndroidStreamParams>(&request) {
@@ -1127,7 +1137,14 @@ async fn dispatch(state: &Arc<ServerState>, conn: &mut Connection, request: Requ
                     )))
                 } else {
                     let frames = conn.frames.clone();
-                    match android::stream_start(state, p.device.as_deref(), frames, p.stream).await
+                    match android::stream_start(
+                        state,
+                        Asker::Peer,
+                        p.device.as_deref(),
+                        frames,
+                        p.stream,
+                    )
+                    .await
                     {
                         Ok((simulator, task)) => {
                             conn.streams.insert(p.stream, task);
@@ -1372,6 +1389,7 @@ async fn sync_manifest(
     conn: &Connection,
     p: SyncFilesParams,
 ) -> Result<SyncManifestResult, RpcError> {
+    let _working = conn.progress.working();
     let store = state.sync_store.clone();
     let peer = rig_core::sync::peer_folder(&conn.peer);
     blocking(move || {
@@ -1388,6 +1406,7 @@ async fn sync_begin(
     conn: &mut Connection,
     p: SyncFilesParams,
 ) -> Result<SyncBeginResult, RpcError> {
+    let _working = conn.progress.working();
     let store = state.sync_store.clone();
     let peer = rig_core::sync::peer_folder(&conn.peer);
     let upload =
@@ -1403,6 +1422,7 @@ async fn sync_commit(
     conn: &mut Connection,
     p: SyncCommitParams,
 ) -> Result<SyncCommitResult, RpcError> {
+    let _working = conn.progress.working();
     let peer = rig_core::sync::peer_folder(&conn.peer);
     let upload = match p.stream {
         None => None,
@@ -1449,10 +1469,11 @@ fn receive_frame(conn: &mut Connection, bytes: &[u8]) {
         tracing::debug!(stream = header.stream_id, "ignoring a chunk for no upload");
         return;
     };
-    if let UploadSlot::Open(upload) = slot
-        && let Err(e) = upload.write(payload)
-    {
-        *slot = UploadSlot::Failed(e.to_string());
+    if let UploadSlot::Open(upload) = slot {
+        match upload.write(payload) {
+            Ok(()) => conn.progress.received(payload.len()),
+            Err(e) => *slot = UploadSlot::Failed(e.to_string()),
+        }
     }
 }
 

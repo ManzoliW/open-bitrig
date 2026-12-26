@@ -37,6 +37,7 @@ use rig_proto::rpc::RpcError;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
+use crate::android::Asker;
 use crate::build::{self, Folders, JobOut, What, Work};
 use crate::machines::{self, Machine, Place, Platform};
 use crate::nodes::Nodes;
@@ -83,7 +84,7 @@ pub(crate) async fn sims_on(
     let sims = match (platform, machine.link()) {
         (Platform::Ios, None) => node_list(state).await?,
         (Platform::Ios, Some(client)) => machines::call::<SimctlList>(node, client, ()).await?,
-        (Platform::Android, None) => android::list(state).await?,
+        (Platform::Android, None) => android::list(state, Asker::Client).await?,
         (Platform::Android, Some(client)) => {
             machines::call::<AndroidList>(node, client, ()).await?
         }
@@ -144,7 +145,7 @@ pub async fn boot(state: &ServerState, params: SimParams) -> Result<Simulator, R
     let node = &machine.name;
     if platform == Platform::Android {
         let booted = match machine.link() {
-            None => android::boot(state, wanted.as_deref()).await?,
+            None => android::boot(state, Asker::Client, wanted.as_deref()).await?,
             Some(client) => machines::call::<AndroidBoot>(node, client, device(wanted)).await?,
         };
         return Ok(machine.tag(booted));
@@ -183,7 +184,7 @@ pub async fn screenshot(state: &ServerState, params: SimParams) -> Result<Screen
     let node = &machine.name;
     if platform == Platform::Android {
         let shot = match machine.link() {
-            None => android::screenshot(state, wanted.as_deref()).await?,
+            None => android::screenshot(state, Asker::Client, wanted.as_deref()).await?,
             Some(client) => {
                 machines::call::<AndroidScreenshot>(node, client, device(wanted)).await?
             }
@@ -253,7 +254,11 @@ impl UiOn {
             return Ok(self);
         };
         let device = match self.machine.link() {
-            None => android::ui_device(state, wanted.as_deref()).await?.1,
+            None => {
+                android::ui_device(state, Asker::Client, wanted.as_deref())
+                    .await?
+                    .1
+            }
             Some(_) => {
                 let sims = sims_on(state, Platform::Android, &self.machine).await?;
                 android::choose_to_look_at(sims, wanted.as_deref())?
@@ -285,7 +290,9 @@ impl UiOn {
             }
             (Screen::Android(wanted), link) => {
                 let seen = match link {
-                    None => android::snapshot(state, wanted.as_deref(), patient).await?,
+                    None => {
+                        android::snapshot(state, Asker::Client, wanted.as_deref(), patient).await?
+                    }
                     Some(client) => {
                         let params = AndroidDeviceParams {
                             device: wanted.clone(),
@@ -319,7 +326,7 @@ impl UiOn {
             (Screen::Android(device), link) => {
                 let params = AndroidActParams { device, action };
                 let acted = match link {
-                    None => android::act(state, params).await?,
+                    None => android::act(state, Asker::Client, params).await?,
                     Some(client) => machines::call::<AndroidAct>(node, client, params).await?,
                 };
                 Ok(UiActed {
@@ -439,7 +446,9 @@ pub async fn stream_start(
             };
             (simulator, node_stream(state, frames, params)?)
         }
-        (None, None) => android::stream_start(state, wanted.as_deref(), frames, local_id).await?,
+        (None, None) => {
+            android::stream_start(state, Asker::Client, wanted.as_deref(), frames, local_id).await?
+        }
         (Some(client), ios) => {
             let node = &machine.name;
             let stream = NODE_STREAMS.fetch_add(1, Ordering::Relaxed);
@@ -880,9 +889,9 @@ pub(crate) fn run_in(
     mut options: BuildOptions,
 ) -> Result<oneshot::Sender<()>, RpcError> {
     let xcode = build::xcode(state)?.clone();
-    let slots = queue::slots(state, Lane::Apple);
+    let limits = queue::limits(state, Lane::Apple);
     let queue = &state.node_builds.queue;
-    let mut ticket = queue.take(peer, &out.id, Lane::Apple, slots);
+    let mut ticket = queue.take(peer, &out.id, Lane::Apple, limits)?;
     let targets = run_targets(&udid, displays);
     options.destination = Some(sim::destination(&udid));
     let launch = LaunchRequest {

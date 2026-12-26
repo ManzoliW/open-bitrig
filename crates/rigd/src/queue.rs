@@ -5,10 +5,13 @@
 //! A place in line is a [`Ticket`]; dropping it leaves. The machine's own
 //! jobs hold theirs directly. A paired machine takes one with `queue.enter`
 //! before it syncs, and it is kept here until the job's build picks it up,
-//! the job is cancelled, or the link drops.
+//! the job is cancelled, the link drops, or it is first in line for too
+//! long with nothing going on ([`Progress`]). How many builds one machine
+//! may have waiting is limited too.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use rig_proto::methods::{
     JobQueued, JobQueuedParams, PLATFORM_ANDROID, PLATFORM_IOS, QueueEnterParams,
@@ -25,8 +28,23 @@ pub(crate) enum Lane {
     Android,
 }
 
+/// What an upload has to bring to count as going on: enough that a
+/// trickle does not keep a place, little enough for a slow line.
+const PROGRESS_BYTES: usize = 64 * 1024;
+
+/// A lane's rules, from the machine's config.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Limits {
+    /// Builds at a time.
+    slots: usize,
+    /// Builds one other machine may have waiting, in both lanes.
+    places: usize,
+}
+
 struct Waiting {
     id: u64,
+    /// The machine that asked, empty for this one.
+    peer: String,
     ahead: watch::Sender<u32>,
 }
 
@@ -98,49 +116,159 @@ pub(crate) struct Queue {
 }
 
 impl Queue {
-    pub(crate) fn enter(&self, lane: Lane, slots: usize) -> Ticket {
-        let slots = slots.max(1);
+    /// A place at the end, unless `peer` has too many waiting. This
+    /// machine's own jobs (no peer) always get one.
+    pub(crate) fn enter(&self, peer: &str, lane: Lane, limits: Limits) -> Result<Ticket, RpcError> {
+        let slots = limits.slots.max(1);
         let (tx, ahead) = watch::channel(0);
         let mut lines = lock(&self.lines);
+        let would_wait = lines.lanes.get(&lane).is_some_and(|l| l.len() >= slots);
+        if would_wait && !peer.is_empty() {
+            let waiting = lines
+                .lanes
+                .values()
+                .flatten()
+                .filter(|w| w.peer == peer && *w.ahead.borrow() > 0)
+                .count();
+            if waiting >= limits.places {
+                return Err(RpcError::failed(format!(
+                    "too many builds waiting: this machine lets another one have {} in line \
+                     (`queue_places` under [node] in its rig config); wait for one to start, or \
+                     cancel one",
+                    limits.places
+                )));
+            }
+        }
         let id = lines.next;
         lines.next += 1;
         let line = lines.lanes.entry(lane).or_default();
-        line.push(Waiting { id, ahead: tx });
+        line.push(Waiting {
+            id,
+            peer: peer.to_owned(),
+            ahead: tx,
+        });
         count(line, slots);
         drop(lines);
-        Ticket {
+        Ok(Ticket {
             lines: Arc::clone(&self.lines),
             lane,
             slots,
             id,
             ahead,
-        }
+        })
     }
 
     /// The place `peer` holds for `job`, or a new one at the end.
-    pub(crate) fn take(&self, peer: &str, job: &str, lane: Lane, slots: usize) -> Ticket {
+    pub(crate) fn take(
+        &self,
+        peer: &str,
+        job: &str,
+        lane: Lane,
+        limits: Limits,
+    ) -> Result<Ticket, RpcError> {
         let held = lock(&self.held).remove(&(peer.to_owned(), job.to_owned()));
-        held.filter(|ticket| ticket.lane == lane)
-            .unwrap_or_else(|| self.enter(lane, slots))
+        match held.filter(|ticket| ticket.lane == lane) {
+            Some(ticket) => Ok(ticket),
+            None => self.enter(peer, lane, limits),
+        }
     }
 
     /// Gives up the place `peer` holds for `job`, unless it is not `id`
-    /// any more: a reconnected machine may have taken a new one.
-    fn leave(&self, key: &(String, String), id: u64) {
+    /// any more: a reconnected machine may have taken a new one. Whether
+    /// there was one to give up.
+    fn leave(&self, key: &(String, String), id: u64) -> bool {
         let mut held = lock(&self.held);
         let ticket = held
             .get(key)
             .is_some_and(|t| t.id == id)
             .then(|| held.remove(key));
         drop(held);
-        drop(ticket);
+        ticket.is_some()
     }
 }
 
-pub(crate) fn slots(state: &ServerState, lane: Lane) -> usize {
-    match lane {
-        Lane::Apple => state.node_config.apple_builds,
-        Lane::Android => state.node_config.android_builds,
+pub(crate) fn limits(state: &ServerState, lane: Lane) -> Limits {
+    let config = &state.node_config;
+    Limits {
+        slots: match lane {
+            Lane::Apple => config.apple_builds,
+            Lane::Android => config.android_builds,
+        },
+        places: config.queue_places,
+    }
+}
+
+/// How a connection's uploads are getting on, for the places it holds: a
+/// clock that stands still while this machine works on its sync, and what
+/// it showed when the last [`PROGRESS_BYTES`] came in.
+pub(crate) struct Progress {
+    started: Instant,
+    seen: Mutex<Seen>,
+}
+
+#[derive(Default)]
+struct Seen {
+    worked: Duration,
+    working_since: Option<Instant>,
+    bytes: usize,
+    last: Duration,
+}
+
+impl Default for Progress {
+    fn default() -> Self {
+        Self {
+            started: Instant::now(),
+            seen: Mutex::default(),
+        }
+    }
+}
+
+impl Progress {
+    fn clock(&self, seen: &Seen) -> Duration {
+        let now = seen.working_since.unwrap_or_else(Instant::now);
+        now.saturating_duration_since(self.started)
+            .saturating_sub(seen.worked)
+    }
+
+    pub(crate) fn received(&self, bytes: usize) {
+        let mut seen = lock(&self.seen);
+        seen.bytes += bytes;
+        if seen.bytes >= PROGRESS_BYTES {
+            seen.bytes = 0;
+            seen.last = self.clock(&seen);
+        }
+    }
+
+    /// This machine is busy with the sync until the guard is dropped.
+    pub(crate) fn working(self: &Arc<Self>) -> Working {
+        lock(&self.seen).working_since = Some(Instant::now());
+        Working(Arc::clone(self))
+    }
+
+    /// Returns once nothing has come in for `limit` from now on.
+    async fn stalled(&self, limit: Duration) {
+        let from = self.clock(&lock(&self.seen));
+        loop {
+            let idle = {
+                let seen = lock(&self.seen);
+                self.clock(&seen).saturating_sub(from.max(seen.last))
+            };
+            let Some(left) = limit.checked_sub(idle).filter(|left| !left.is_zero()) else {
+                return;
+            };
+            tokio::time::sleep(left.max(Duration::from_millis(10))).await;
+        }
+    }
+}
+
+pub(crate) struct Working(Arc<Progress>);
+
+impl Drop for Working {
+    fn drop(&mut self) {
+        let mut seen = lock(&self.0.seen);
+        if let Some(since) = seen.working_since.take() {
+            seen.worked += since.elapsed();
+        }
     }
 }
 
@@ -151,11 +279,14 @@ pub(crate) fn place_key(job: &str) -> String {
 }
 
 /// `queue.enter` on the node. Firing the returned handle, or dropping it
-/// (the link did), gives the place up while no build has picked it up.
+/// (the link did), gives the place up while no build has picked it up; so
+/// does being first with no `progress` for `queue_idle_secs`. A build that
+/// comes after that waits at the end of the line.
 pub(crate) fn node_enter(
     state: &Arc<ServerState>,
     out: mpsc::UnboundedSender<String>,
     peer: &str,
+    progress: Arc<Progress>,
     params: QueueEnterParams,
 ) -> Result<oneshot::Sender<()>, RpcError> {
     let lane = match params.platform.as_str() {
@@ -167,12 +298,15 @@ pub(crate) fn node_enter(
             )));
         }
     };
-    let ticket = state.node_builds.queue.enter(lane, slots(state, lane));
-    let (id, mut ahead) = (ticket.id, ticket.ahead.clone());
+    let queue = &state.node_builds.queue;
     let key = (peer.to_owned(), params.job_id.clone());
     // One it held under that name, from a link that dropped, goes.
-    let old = lock(&state.node_builds.queue.held).insert(key.clone(), ticket);
+    let old = lock(&queue.held).remove(&key);
     drop(old);
+    let ticket = queue.enter(peer, lane, limits(state, lane))?;
+    let (id, mut ahead) = (ticket.id, ticket.ahead.clone());
+    lock(&queue.held).insert(key.clone(), ticket);
+    let limit = Duration::from_secs(state.node_config.queue_idle_secs);
     let state = Arc::clone(state);
     let (leave, mut left) = oneshot::channel();
     tokio::spawn(async move {
@@ -185,13 +319,20 @@ pub(crate) fn node_enter(
             })
             .await;
             // Until the build is over and its ticket gone.
-            while ahead.changed().await.is_ok() {}
+            let over = async { while ahead.changed().await.is_ok() {} };
+            tokio::select! {
+                () = over => false,
+                () = progress.stalled(limit) => true,
+            }
         };
-        tokio::select! {
-            () = wait => {}
-            _ = &mut left => {}
+        let stalled = tokio::select! {
+            stalled = wait => stalled,
+            _ = &mut left => false,
+        };
+        // Nothing happens when the build has the place by now.
+        if state.node_builds.queue.leave(&key, id) && stalled {
+            tracing::info!(peer = key.0, job = key.1, "gave up an idle place in line");
         }
-        state.node_builds.queue.leave(&key, id);
     });
     Ok(leave)
 }
@@ -210,13 +351,68 @@ mod tests {
         *ticket.ahead.borrow()
     }
 
+    fn limits(slots: usize) -> Limits {
+        Limits { slots, places: 2 }
+    }
+
+    fn enter(queue: &Queue, lane: Lane, slots: usize) -> Ticket {
+        queue.enter("", lane, limits(slots)).unwrap()
+    }
+
+    #[test]
+    fn another_machine_has_only_so_many_waiting() {
+        let queue = Queue::default();
+        let enter = |peer, lane| queue.enter(peer, lane, limits(1));
+        let first = enter("pc", Lane::Android).unwrap();
+        // The one that builds does not count; both lanes do.
+        let _apple = enter("pc", Lane::Apple).unwrap();
+        let _second = enter("pc", Lane::Android).unwrap();
+        let _third = enter("pc", Lane::Apple).unwrap();
+        let error = enter("pc", Lane::Android).err().unwrap();
+        assert!(error.message.contains("queue_places"), "{error}");
+        // Nor does coming without `queue.enter` get around it.
+        assert!(queue.take("pc", "9", Lane::Android, limits(1)).is_err());
+        let _other = enter("laptop", Lane::Android).unwrap();
+        let _own: Vec<Ticket> = (0..5).map(|_| enter("", Lane::Android).unwrap()).collect();
+        drop(first);
+        enter("pc", Lane::Android).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_stall_is_time_without_uploads_or_work() {
+        let limit = Duration::from_millis(400);
+        let progress = Arc::new(Progress::default());
+        let started = Instant::now();
+        let stalled = progress.stalled(limit);
+        let busy = async {
+            for _ in 0..4 {
+                tokio::time::sleep(Duration::from_millis(150)).await;
+                progress.received(PROGRESS_BYTES);
+            }
+            let working = progress.working();
+            tokio::time::sleep(Duration::from_millis(600)).await;
+            drop(working);
+            // A trickle does not count.
+            loop {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                progress.received(1);
+            }
+        };
+        tokio::select! {
+            () = stalled => {}
+            () = busy => {}
+            () = tokio::time::sleep(Duration::from_secs(20)) => panic!("never stalled"),
+        }
+        assert!(started.elapsed() >= Duration::from_millis(1600));
+    }
+
     #[test]
     fn builds_take_turns_in_order_and_lanes_do_not_mix() {
         let queue = Queue::default();
-        let first = queue.enter(Lane::Android, 1);
-        let second = queue.enter(Lane::Android, 1);
-        let third = queue.enter(Lane::Android, 1);
-        let apple = queue.enter(Lane::Apple, 1);
+        let first = enter(&queue, Lane::Android, 1);
+        let second = enter(&queue, Lane::Android, 1);
+        let third = enter(&queue, Lane::Android, 1);
+        let apple = enter(&queue, Lane::Apple, 1);
         assert_eq!([ahead(&first), ahead(&second), ahead(&third)], [0, 1, 2]);
         assert_eq!(ahead(&apple), 0);
         // One that gives up lets those behind it move.
@@ -224,40 +420,41 @@ mod tests {
         assert_eq!([ahead(&first), ahead(&third)], [0, 1]);
         drop(first);
         assert_eq!(ahead(&third), 0);
-        assert_eq!(ahead(&queue.enter(Lane::Android, 1)), 1);
+        assert_eq!(ahead(&enter(&queue, Lane::Android, 1)), 1);
     }
 
     #[test]
     fn a_bigger_machine_builds_several_and_none_means_one() {
         let queue = Queue::default();
-        let tickets: Vec<Ticket> = (0..4).map(|_| queue.enter(Lane::Apple, 2)).collect();
+        let tickets: Vec<Ticket> = (0..4).map(|_| enter(&queue, Lane::Apple, 2)).collect();
         let ahead: Vec<u32> = tickets.iter().map(ahead).collect();
         assert_eq!(ahead, [0, 0, 1, 2]);
         let queue = Queue::default();
-        let _first = queue.enter(Lane::Apple, 0);
-        assert_eq!(super::tests::ahead(&queue.enter(Lane::Apple, 0)), 1);
+        let _first = enter(&queue, Lane::Apple, 0);
+        assert_eq!(super::tests::ahead(&enter(&queue, Lane::Apple, 0)), 1);
     }
 
     #[test]
     fn a_held_place_is_kept_for_its_job_only() {
         let queue = Queue::default();
         let key = ("pc".to_owned(), "7".to_owned());
-        let mine = queue.enter(Lane::Android, 1);
+        let take = |peer| queue.take(peer, "7", Lane::Android, limits(1)).unwrap();
+        let mine = queue.enter("pc", Lane::Android, limits(1)).unwrap();
         let id = mine.id;
         lock(&queue.held).insert(key.clone(), mine);
-        let other = queue.take("laptop", "7", Lane::Android, 1);
+        let other = take("laptop");
         assert_eq!(ahead(&other), 1, "another machine's job 7 waits");
         // An old connection's clean-up leaves a newer place alone.
-        queue.leave(&key, id + 100);
-        let taken = queue.take("pc", "7", Lane::Android, 1);
+        assert!(!queue.leave(&key, id + 100));
+        let taken = take("pc");
         assert_eq!((taken.id, ahead(&taken)), (id, 0));
     }
 
     #[tokio::test]
     async fn waiting_hears_each_move() {
         let queue = Queue::default();
-        let first = queue.enter(Lane::Apple, 1);
-        let mut second = queue.enter(Lane::Apple, 1);
+        let first = enter(&queue, Lane::Apple, 1);
+        let mut second = enter(&queue, Lane::Apple, 1);
         let mut heard = Vec::new();
         let mut first = Some(first);
         second

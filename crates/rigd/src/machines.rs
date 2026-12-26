@@ -409,6 +409,9 @@ async fn holder(
         // It says itself what it has when there is no such thing.
         return Ok(place(places.remove(0)));
     }
+    let with_nodes = places
+        .iter()
+        .any(|(p, machine)| *p == Platform::Android && machine.link().is_some());
     let mut holders = Vec::new();
     let mut others = Vec::new();
     let mut error = None;
@@ -435,7 +438,10 @@ async fn holder(
                     })
                     .collect();
                 names.dedup();
-                let also = error.map_or_else(String::new, |e| format!(" ({})", e.message));
+                let mut also = error.map_or_else(String::new, |e| format!(" ({})", e.message));
+                if with_nodes {
+                    also = format!("{also} ({})", android::PHONES_ARE_PRIVATE);
+                }
                 RpcError::failed(format!(
                     "no simulator called {wanted:?}; there are: {}{also}",
                     names.join(", ")
@@ -622,10 +628,11 @@ async fn with_a_phone(state: &ServerState) -> Result<Machine, RpcError> {
         .map(|(_, machine, _)| machine)
         .collect();
     match with.len() {
-        0 => Err(RpcError::failed(
+        0 => Err(RpcError::failed(format!(
             "no Android device is connected to any machine; plug one in with USB debugging on, \
-             or pair one with `adb pair`",
-        )),
+             or pair one with `adb pair` ({})",
+            android::PHONES_ARE_PRIVATE
+        ))),
         1 => Ok(with.remove(0)),
         _ => Err(several(
             "have an Android device",
