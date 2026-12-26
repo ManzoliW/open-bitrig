@@ -770,7 +770,7 @@ fn info(state: &ServerState, principal: &Principal) -> Result<OrgInfo, RpcError>
     Ok(OrgInfo {
         hub: HubRole::Hub,
         org: hub.db.org().map_err(db_error)?,
-        public_url: hub.public().map(ToString::to_string),
+        public_url: hub.configured_url.as_ref().map(ToString::to_string),
         role: me.as_ref().map(|m| m.role),
         me: me.as_ref().map(reference),
         machine: None,
@@ -807,10 +807,11 @@ async fn with_code(
         None => format!("{}:{port}", public.host_name()),
     };
     let fingerprint = node_server::identity(state)?.fingerprint.clone();
-    let code = InviteCode::new(addr, fingerprint, public.to_string(), secret).encode();
+    let url = hub.configured_url.as_ref().map(ToString::to_string);
+    let code = InviteCode::new(addr, fingerprint, url.clone().unwrap_or_default(), secret).encode();
     Ok(InviteCreated {
         invite,
-        url: format!("{public}{JOIN_PATH}#{code}"),
+        url: url.map(|url| format!("{url}{JOIN_PATH}#{code}")),
         code,
     })
 }

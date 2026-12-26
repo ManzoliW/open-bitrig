@@ -47,7 +47,8 @@ readable by its user only.
   tokens only. `rigd` refuses to bind it to a non-loopback address unless
   `[hub] behind_proxy = true` (containers), and refuses a `public_url` that
   is not `https` unless it is a loopback address. Without a `public_url`, it
-  answers at the address it listens on. The proxy must pass `Host` through
+  answers at the address it listens on, and invites and `org.info` name no
+  address for browsers: that one means nothing on another computer. The proxy must pass `Host` through
   and set `X-Forwarded-For`; its last entry is the client's address.
 
 The local token works on the local listener only, and that listener takes no

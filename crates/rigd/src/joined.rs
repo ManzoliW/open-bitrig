@@ -23,6 +23,7 @@ use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 
 use crate::nodes::OrgMachine;
+use crate::people::PublicUrl;
 use crate::principal::Principal;
 use crate::sessions::Parties;
 use crate::{ServerState, error_chain};
@@ -121,7 +122,10 @@ pub(crate) fn info(state: &ServerState) -> OrgInfo {
         Some(m) => OrgInfo {
             hub: HubRole::Joined,
             org: Some(m.org.clone()),
-            public_url: Some(m.public_url.clone()),
+            // Older hubs without a domain gave an address of their own.
+            public_url: PublicUrl::parse(&m.public_url)
+                .filter(|url| !url.is_loopback())
+                .map(|url| url.to_string()),
             me: joined.member(),
             role: *lock(&joined.role),
             machine: Some(joined_machine(joined, &m)),

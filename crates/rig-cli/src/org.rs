@@ -11,6 +11,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use anyhow::{Context, bail};
 use clap::{Args, Subcommand, ValueEnum};
 use rig_core::client::Client;
+use rig_core::hub::code::{InviteCode, split_addr};
 use rig_proto::hub::*;
 
 /// A code on the command line. Its `Debug` hides it: `rig` logs commands.
@@ -217,17 +218,42 @@ fn time_left(at_ms: u64) -> String {
     }
 }
 
-fn print_invite(created: &InviteCreated) {
-    println!("On a computer with rig:");
-    println!("  rig join {}", created.code);
-    println!();
-    println!("In a browser:");
-    println!("  {}", created.url);
-    println!();
-    println!(
-        "Expires in {}. Send it privately: whoever has it can use it.",
+fn invite_text(created: &InviteCreated) -> String {
+    let mut out = format!("On a computer with rig:\n  rig join {}\n\n", created.code);
+    if works_here_only(&created.code) {
+        out.push_str(
+            "That works on the hub's own computer only. For others, set `node_address` under \
+             [hub] in the hub's config.toml to an address they can reach, such as \
+             \"203.0.113.7:7421\", restart rigd, and make a new invite.\n\n",
+        );
+    }
+    match &created.url {
+        Some(url) => out.push_str(&format!("In a browser:\n  {url}\n\n")),
+        None => out.push_str(
+            "There is no link for a browser: that needs a domain with HTTPS, set as `public_url` \
+             under [hub] (docs/SELF-HOSTING.md).\n\n",
+        ),
+    }
+    out.push_str(&format!(
+        "Expires in {}. Send it privately: whoever has it can use it.\n",
         time_left(created.invite.expires_ms)
-    );
+    ));
+    out
+}
+
+fn works_here_only(code: &str) -> bool {
+    let addr = InviteCode::parse(code).ok().map(|code| code.addr);
+    addr.and_then(|addr| split_addr(&addr))
+        .is_some_and(|(host, _)| {
+            host == "localhost"
+                || host
+                    .parse::<std::net::IpAddr>()
+                    .is_ok_and(|ip| ip.is_loopback())
+        })
+}
+
+fn print_invite(created: &InviteCreated) {
+    print!("{}", invite_text(created));
 }
 
 pub async fn org(client: &Client, command: OrgCommand) -> anyhow::Result<()> {
@@ -273,8 +299,12 @@ fn format_info(info: &OrgInfo) -> String {
         HubRole::Hub => format!("This is the hub of {org}\n"),
         HubRole::Joined => format!("This machine is in {org}\n"),
     };
-    if let Some(url) = &info.public_url {
-        out.push_str(&format!("  address   {url}\n"));
+    match &info.public_url {
+        Some(url) => out.push_str(&format!("  address   {url}\n")),
+        None if info.hub == HubRole::Hub => {
+            out.push_str("  address   none: browsers need a domain (docs/SELF-HOSTING.md)\n");
+        }
+        None => {}
     }
     if let Some(me) = &info.me {
         let role = info.role.map_or("member", role_text);
@@ -483,6 +513,37 @@ fn format_machines(machines: &[Machine]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_invite_offers_only_what_works_on_another_computer() {
+        let invite = |addr: &str, url: Option<&str>| {
+            let secret = "s".to_owned();
+            let code = InviteCode::new(addr.into(), "ab".repeat(32), String::new(), secret);
+            invite_text(&InviteCreated {
+                invite: Invite {
+                    id: "i".into(),
+                    role: Role::Member,
+                    uses_left: 1,
+                    expires_ms: u64::MAX,
+                    device_of: None,
+                },
+                code: code.encode(),
+                url: url.map(str::to_owned),
+            })
+        };
+        let bare = invite("127.0.0.1:7421", None);
+        assert!(!bare.contains("http://"), "{bare}");
+        assert!(bare.contains("needs a domain"), "{bare}");
+        assert!(bare.contains("`node_address`"), "{bare}");
+        let reachable = invite("203.0.113.7:7421", None);
+        assert!(!reachable.contains("`node_address`"), "{reachable}");
+        let named = invite(
+            "rig.example.com:7421",
+            Some("https://rig.example.com/join#c"),
+        );
+        assert!(named.contains("In a browser:\n  https://rig.example.com/join#c"));
+        assert!(!named.contains("domain with HTTPS"), "{named}");
+    }
 
     #[test]
     fn codes_never_reach_the_log() {

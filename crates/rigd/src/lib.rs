@@ -231,8 +231,9 @@ impl ServerState {
         Ok(self)
     }
 
-    /// Where people open this hub, once it has started.
-    pub fn public_url(&self) -> Option<String> {
+    /// Where this hub serves people, once it has started. Without a
+    /// `hub.public_url` this is an address of this machine only.
+    pub fn people_url(&self) -> Option<String> {
         Some(self.hub.as_ref()?.public()?.to_string())
     }
 

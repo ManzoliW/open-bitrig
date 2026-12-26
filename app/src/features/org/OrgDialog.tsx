@@ -218,19 +218,21 @@ function Remove({ what, onRemove }: { what: string; onRemove: () => Promise<void
 
 function InviteLink({ invite }: { invite: InviteCreated }) {
   const [copied, setCopied] = useState(false);
+  const what = invite.url ? "link" : "command";
+  const text = invite.url ?? `rig join ${invite.code}`;
   return (
     <div className="org-invite">
       <p>
         {invite.invite.device_of
-          ? "This link signs in as you. Open it on your other device; do not give it to anyone."
-          : "Send this link privately to one person. Members can run code on the hub as its own user, so invite only people you trust with that."}
+          ? `This ${what} signs in as you. Use it on your other device; do not give it to anyone.`
+          : `Send this ${what} privately to one person. Members can run code on the hub as its own user, so invite only people you trust with that.`}
       </p>
-      <input readOnly aria-label="Invite link" value={invite.url} onFocus={(e) => e.target.select()} />
+      <input readOnly aria-label={`Invite ${what}`} value={text} onFocus={(e) => e.target.select()} />
       <Button
         size="sm"
         variant="outline"
         onClick={() =>
-          void navigator.clipboard.writeText(invite.url).then(
+          void navigator.clipboard.writeText(text).then(
             () => setCopied(true),
             () => {},
           )
@@ -239,7 +241,13 @@ function InviteLink({ invite }: { invite: InviteCreated }) {
         {copied ? "Copied" : "Copy"}
       </Button>
       <p className="muted">
-        For a computer with rig: <code>rig join</code> takes the same link.
+        {invite.url ? (
+          <>
+            For a computer with rig: <code>rig join</code> takes the same link.
+          </>
+        ) : (
+          "For a computer with rig. A link for browsers needs a domain on the hub."
+        )}
       </p>
     </div>
   );

@@ -2,32 +2,11 @@
 // see the members, and lose the connection when removed.
 
 import { expect, test } from "@playwright/test";
-import { freePort, startRigd } from "./rigd";
-
-/** Calls rigd as a program of its own machine, as `rig` does. */
-async function local(base: string, token: string, method: string, params: unknown): Promise<any> {
-  const socket = new WebSocket(`${base.replace("http", "ws")}/rpc`);
-  const replies = new Map<number, (reply: any) => void>();
-  socket.onmessage = (event) => {
-    const reply = JSON.parse(String(event.data));
-    replies.get(reply.id)?.(reply);
-  };
-  await new Promise((done) => (socket.onopen = done));
-  const call = (id: number, method: string, params: unknown) =>
-    new Promise<any>((done) => {
-      replies.set(id, done);
-      socket.send(JSON.stringify({ jsonrpc: "2.0", id, method, params }));
-    });
-  await call(1, "auth", { token });
-  const reply = await call(2, method, params);
-  socket.close();
-  if (reply.error) throw new Error(`${method}: ${reply.error.message}`);
-  return reply.result;
-}
+import { freePort, local, startRigd } from "./rigd";
 
 test("an invite link signs a member in until they are removed", async ({ page }) => {
   const port = await freePort();
-  const rigd = await startRigd(`[hub]\nenabled = true\nlisten = "127.0.0.1:${port}"\n`);
+  const rigd = await startRigd(`[hub]\nenabled = true\nlisten = "127.0.0.1:${port}"\npublic_url = "http://127.0.0.1:${port}"\n`);
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
   try {
