@@ -169,13 +169,7 @@ async fn builds_locally_with_errors_at_their_files() {
     assert_eq!(failed.info.status, JobStatus::Failed, "{}", failed.log);
     let diagnostic = failed.diagnostics.first().expect("the planted error");
     let file = diagnostic.file.as_deref().expect("its file");
-    let expected = file
-        .split('/')
-        .fold(repo.path().to_owned(), |p, part| p.join(part));
-    assert_eq!(
-        diagnostic.path.as_deref(),
-        Some(&*expected.to_string_lossy())
-    );
+    common::assert_path_in(diagnostic.path.as_deref(), repo.path(), file);
 
     // Outside any repository as well: nothing has to be synced.
     let plain = tempfile::tempdir().unwrap();

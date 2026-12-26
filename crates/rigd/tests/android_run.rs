@@ -303,13 +303,10 @@ async fn a_failed_gradle_build_reports_its_error() {
         Some("android/app/src/main/java/dev/rig/hellorig/MainActivity.kt")
     );
     assert_eq!((diagnostic.line, diagnostic.column), (Some(8), Some(13)));
-    let expected = ["app", "src", "main", "java", "dev", "rig", "hellorig"]
-        .iter()
-        .fold(repo.path().join("android"), |p, part| p.join(part))
-        .join("MainActivity.kt");
-    assert_eq!(
+    common::assert_path_in(
         diagnostic.path.as_deref(),
-        Some(&*expected.to_string_lossy())
+        repo.path(),
+        "android/app/src/main/java/dev/rig/hellorig/MainActivity.kt",
     );
 }
 
