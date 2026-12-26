@@ -535,3 +535,15 @@ level = "info"       # RUST_LOG overrides this
 | `app/src/proto` | Generated TypeScript protocol types and method map (do not edit) |
 | `app/src-tauri` | The desktop app's Tauri shell (its own Cargo workspace) |
 | `app/e2e` | Browser end-to-end tests against a real `rigd` |
+
+## License
+
+[AGPL-3.0](LICENSE) (`AGPL-3.0-only`). You may use, change and host it, also
+for money. If others use your modified version over a network, offer them its
+source.
+
+- `examples/`, which `rig new` copies into your project, is
+  [MIT](examples/LICENSE), except the Gradle wrapper (Apache-2.0): the apps you
+  make are yours to license.
+- Versions and contributions from before this change were offered under
+  MIT OR Apache-2.0, and remain available under those terms.

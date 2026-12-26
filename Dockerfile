@@ -40,6 +40,7 @@ RUN apt-get update \
     && install -d -m 0700 -o rig -g rig /data
 COPY --from=programs /out/ /usr/local/bin/
 COPY deploy/entrypoint.sh /usr/local/bin/rig-entrypoint
+COPY LICENSE /usr/share/doc/open-bitrig/LICENSE
 # Agents' own installers put them in ~/.local/bin, which is in /data and so
 # survives a new image.
 ENV HOME=/data RIG_HOME=/data/.rig SHELL=/bin/bash LANG=C.UTF-8 \
@@ -56,4 +57,4 @@ HEALTHCHECK --interval=30s --timeout=10s --start-period=20s --start-interval=2s 
 ENTRYPOINT ["tini", "--", "rig-entrypoint"]
 CMD ["rigd"]
 LABEL org.opencontainers.image.source="https://github.com/ManzoliW/open-bitrig" \
-      org.opencontainers.image.licenses="MIT OR Apache-2.0"
+      org.opencontainers.image.licenses="AGPL-3.0-only"

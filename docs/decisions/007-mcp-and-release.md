@@ -106,3 +106,5 @@ then `run` again. It took 152 s in all. Changes from what it showed:
   `tauri-action`, adds the updater feed and drops the MSI.
 - **Licenses.** `LICENSE-MIT` and `LICENSE-APACHE` (the crates were already
   `MIT OR Apache-2.0`); `dist` puts them in every archive.
+  Since 2026-12-26 the project is AGPL-3.0-only (`LICENSE`), and `examples/`
+  is MIT.
