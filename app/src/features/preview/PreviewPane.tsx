@@ -109,16 +109,16 @@ function RunPreview({
   const sim = run.info.simulator!;
   const live = run.info.status === "running";
   const platform = platformOf(run);
-  const stream = useSimStream(client, sim.udid, live);
+  const stream = useSimStream(client, run.info.node, sim.udid, live);
   const [framed, setFramed] = useStored("rig.preview.frame", "on", ["on", "off"] as const);
   const [zoom, setZoom] = useStored<Zoom>("rig.preview.zoom", "fit", ["fit", "actual"] as const);
   const [scale, setScale] = useState(1);
   const [note, setNote] = useNote();
   const img = useRef<HTMLImageElement>(null);
-  const shots = useScreenshots(client, sim.udid, sim.name, live, () => img.current, setNote);
+  const shots = useScreenshots(client, run.info.node, sim.udid, sim.name, live, () => img.current, setNote);
 
   const hasFrame = stream.src !== null;
-  const input = useSimInput(client, sim.udid, live && hasFrame, setNote);
+  const input = useSimInput(client, run.info.node, sim.udid, live && hasFrame, setNote);
   const canShoot = live || hasFrame;
   const status = !live ? "stopped" : hasFrame ? "live" : "waiting";
   const statusText =

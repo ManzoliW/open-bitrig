@@ -35,6 +35,7 @@ export function platformOf(job: JobState): Platform {
 export function runPhase(job: JobState): string {
   switch (job.info.status) {
     case "running":
+      if (job.info.queued) return `Waiting for ${job.info.queued === 1 ? "a build" : `${job.info.queued} builds`} on ${job.info.node}…`;
       return /^rig: (launching|installing) /m.test(job.log) ? "Launching…" : "Building…";
     case "succeeded":
       return "Stopped";

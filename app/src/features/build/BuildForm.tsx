@@ -96,7 +96,7 @@ export function BuildForm({
       <div className="form-actions">
         {!android && (
           <button type="submit" disabled={busy}>
-            {busy ? "Starting…" : "Build on the Mac"}
+            {busy ? "Starting…" : "Build with Xcode"}
           </button>
         )}
         <button

@@ -43,6 +43,22 @@ describe("jobs", () => {
     expect(job.diagnostics).toEqual([error]);
   });
 
+  it("shows a job waiting for its turn until it comes", () => {
+    let jobs: Jobs = applyJobEvent({}, { kind: "started", info: info("1") });
+    jobs = applyJobEvent(jobs, { kind: "queued", params: { job_id: "1", ahead: 2 } });
+    expect(jobs["1"].info.queued).toBe(2);
+    expect(jobs["1"].info.status).toBe("running");
+    jobs = applyJobEvent(jobs, { kind: "queued", params: { job_id: "1", ahead: 0 } });
+    expect(jobs["1"].info.queued).toBeUndefined();
+    // Cancelled while it waits.
+    jobs = applyJobEvent(jobs, { kind: "queued", params: { job_id: "1", ahead: 1 } });
+    jobs = applyJobEvent(jobs, {
+      kind: "done",
+      params: { job_id: "1", status: "cancelled", duration_ms: 9, errors: 0, warnings: 0 },
+    });
+    expect(jobs["1"].info.queued).toBeUndefined();
+  });
+
   it("ignores notes for unknown jobs and keeps listed ones", () => {
     let jobs: Jobs = applyJobEvent({}, { kind: "log", params: { job_id: "9", text: "x\n" } });
     expect(jobs).toEqual({});

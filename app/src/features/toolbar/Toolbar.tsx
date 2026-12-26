@@ -25,7 +25,7 @@ import {
   X,
 } from "lucide-react";
 import { sortedJobs, type JobState } from "../../lib/jobs";
-import { DUO_TARGET, joinPath, runTarget, targetAvailable, targetName } from "../../lib/targets";
+import { DUO_TARGET, joinPath, machinesFor, runTarget, targetAvailable, targetName } from "../../lib/targets";
 import { requestFold } from "../preview/duoEvents";
 import { BUILD_TAB, useWorkspace } from "../../shell/store";
 import type { Command } from "../palette/Palette";
@@ -121,14 +121,17 @@ export function Toolbar({ paletteOpen, setPaletteOpen, sidebarOpen, previewOpen,
   const root = project ? sourceRoot(ws.agents, project, source) : null;
 
   const target = sel && targetAvailable(sel.target, ws.targets) ? sel.target : "";
-  // With no target picked rigd prefers a Mac, else this machine's Android SDK.
+  // Asked only when there is a choice; one that is gone is not kept.
+  const machines = machinesFor(target, ws.node, ws.nodes);
+  const node = sel && machines.length > 1 && machines.some((m) => m.name === sel.node) ? sel.node : "";
+  // With no target picked rigd goes by the folder, then prefers a Mac.
   const android =
     isAndroid(target) ||
     (target === "" && !ws.targets.includes("ios-sim") && ws.targets.some(isAndroid));
-  // Build is xcodebuild on the Mac; only an Android target rules it out.
+  // Build is xcodebuild on a Mac; only an Android target rules it out.
   const canBuild = !isAndroid(target);
   const path = root && sel ? joinPath(root, sel.folder) : null;
-  const schemes = useSchemes(ws.client, android ? null : path, ws.targets.includes("ios-sim"));
+  const schemes = useSchemes(ws.client, android ? null : path, node, ws.targets.includes("ios-sim"));
 
   // --- Actions ---
   const [starting, setStarting] = useState<"run" | "build" | null>(null);
@@ -143,13 +146,14 @@ export function Toolbar({ paletteOpen, setPaletteOpen, sidebarOpen, previewOpen,
         scheme: sel.scheme,
         destination: "",
         configuration: sel.configuration,
+        node,
         // The emulated iPhone Duo is an iOS run on two simulators.
         ...runTarget(target),
       };
       await (kind === "run" ? ws.run(path, options) : ws.build(path, options));
       setStarting(null);
     },
-    [path, sel, starting, target, ws],
+    [path, sel, starting, target, node, ws],
   );
   const run = () => void start("run");
   const build = () => {
@@ -368,6 +372,23 @@ export function Toolbar({ paletteOpen, setPaletteOpen, sidebarOpen, previewOpen,
             </option>
           )}
         </select>
+        {machines.length > 1 && (
+          <select
+            className="tb-select"
+            aria-label="Machine"
+            title="The machine that builds and runs the app"
+            value={node}
+            disabled={noProject}
+            onChange={(e) => update({ node: e.target.value })}
+          >
+            <option value="">Automatic machine</option>
+            {machines.map((m) => (
+              <option key={m.name} value={m.name}>
+                {m.label}
+              </option>
+            ))}
+          </select>
+        )}
         <select
           className="tb-select"
           aria-label="Configuration"
@@ -395,7 +416,7 @@ export function Toolbar({ paletteOpen, setPaletteOpen, sidebarOpen, previewOpen,
         <button
           className="tb-button"
           aria-label="Build"
-          title={canBuild ? `Build on the Mac (${shortcutLabel("build", mac)})` : "Android builds as part of Run"}
+          title={canBuild ? `Build with Xcode (${shortcutLabel("build", mac)})` : "Android builds as part of Run"}
           disabled={noProject || !canBuild || starting !== null}
           onClick={build}
         >
@@ -520,7 +541,7 @@ function SchemePicker({
           </option>
         ))}
       </select>
-      <IconTooltip disabled={disabled || loading} label={error ? `Schemes not listed: ${error}. Try again` : "List the schemes on the Mac"}><button
+      <IconTooltip disabled={disabled || loading} label={error ? `Schemes not listed: ${error}. Try again` : "List the schemes again"}><button
         className="tb-button tb-icon tb-reload"
         aria-label="List schemes"
         disabled={disabled || loading}
@@ -536,6 +557,7 @@ function statusLabel(job: JobState): string {
   const run = job.info.kind === "run";
   switch (job.info.status) {
     case "running":
+      if (job.info.queued) return "Queued";
       return run ? "Running" : "Building";
     case "succeeded":
       return run ? "Exited" : "Succeeded";

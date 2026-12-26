@@ -4,9 +4,11 @@ import { useEffect, useState } from "react";
 import { Ban, CircleCheck, CircleX, LoaderCircle } from "lucide-react";
 import type { JobStatus } from "../../proto/JobStatus";
 
-export function statusText(status: JobStatus, kind = "build"): string {
+/** `queued` is how many builds are ahead of a job still waiting for its turn. */
+export function statusText(status: JobStatus, kind = "build", queued?: number): string {
   switch (status) {
     case "running":
+      if (queued) return `Queued (${queued} ahead)`;
       return kind === "run" ? "Running" : "Building";
     case "succeeded":
       return kind === "run" ? "Exited" : "Succeeded";

@@ -26,6 +26,7 @@ export type JobEvent =
   | { kind: "list"; jobs: JobInfo[] }
   | { kind: "detail"; detail: JobDetail }
   | { kind: "started"; info: JobInfo }
+  | { kind: "queued"; params: Notifications["job.queued"] }
   | { kind: "log"; params: Notifications["job.log"] }
   | { kind: "diagnostic"; params: Notifications["job.diagnostic"] }
   | { kind: "done"; params: Notifications["job.done"] };
@@ -59,6 +60,12 @@ export function applyJobEvent(jobs: Jobs, event: JobEvent): Jobs {
         ...jobs,
         [event.info.id]: { info: event.info, log: "", diagnostics: [], complete: true },
       };
+    case "queued": {
+      const job = jobs[event.params.job_id];
+      if (!job) return jobs;
+      const queued = event.params.ahead || undefined;
+      return { ...jobs, [job.info.id]: { ...job, info: { ...job.info, queued } } };
+    }
     case "log": {
       const job = jobs[event.params.job_id];
       if (!job) return jobs;
@@ -82,6 +89,7 @@ export function applyJobEvent(jobs: Jobs, event: JobEvent): Jobs {
       const info: JobInfo = {
         ...job.info,
         status: p.status,
+        queued: undefined,
         duration_ms: p.duration_ms,
         errors: p.errors,
         warnings: p.warnings,
@@ -111,6 +119,7 @@ export function useJobs(client: RigClient) {
   useEffect(() => {
     const off = [
       client.on("job.started", (info) => apply({ kind: "started", info })),
+      client.on("job.queued", (params) => apply({ kind: "queued", params })),
       client.on("job.log", (params) => apply({ kind: "log", params })),
       client.on("job.diagnostic", (params) => apply({ kind: "diagnostic", params })),
       client.on("job.done", (params) => apply({ kind: "done", params })),
