@@ -95,8 +95,8 @@ order, and the queue is visible to the organization.
 
 ## Open core
 
-Everything above is in this repository, MIT OR Apache-2.0, with no feature
-held back or licence check. The hosted service (accounts, subscriptions,
+Everything above is in this repository, with no feature
+held back and no licence check in the program. The hosted service (accounts, subscriptions,
 model gateway) is a separate codebase that runs unmodified hubs. The only
 seam is `[hub] gateway_url` + `gateway_key`: an OpenAI- and Anthropic-
 compatible endpoint that anyone can point at their own.

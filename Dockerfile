@@ -40,7 +40,6 @@ RUN apt-get update \
     && install -d -m 0700 -o rig -g rig /data
 COPY --from=programs /out/ /usr/local/bin/
 COPY deploy/entrypoint.sh /usr/local/bin/rig-entrypoint
-COPY LICENSE-MIT LICENSE-APACHE /usr/share/doc/open-bitrig/
 # Agents' own installers put them in ~/.local/bin, which is in /data and so
 # survives a new image.
 ENV HOME=/data RIG_HOME=/data/.rig SHELL=/bin/bash LANG=C.UTF-8 \

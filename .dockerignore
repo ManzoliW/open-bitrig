@@ -2,7 +2,6 @@
 !.cargo
 !Cargo.toml
 !Cargo.lock
-!LICENSE-*
 !crates
 !deploy
 !examples

@@ -520,8 +520,3 @@ level = "info"       # RUST_LOG overrides this
 | `app/src/proto` | Generated TypeScript protocol types and method map (do not edit) |
 | `app/src-tauri` | The desktop app's Tauri shell (its own Cargo workspace) |
 | `app/e2e` | Browser end-to-end tests against a real `rigd` |
-
-## License
-
-MIT or Apache-2.0, at your option: [LICENSE-MIT](LICENSE-MIT),
-[LICENSE-APACHE](LICENSE-APACHE).
