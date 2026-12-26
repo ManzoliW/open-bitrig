@@ -12,8 +12,9 @@ import type { AgentInfo } from "../proto/AgentInfo";
 import type { AgentSpawnParams } from "../proto/AgentSpawnParams";
 import type { NodeInfo } from "../proto/NodeInfo";
 import type { NodeListResult } from "../proto/NodeListResult";
+import type { OrgInfo } from "../proto/OrgInfo";
 import type { Project } from "../proto/Project";
-import type { RigClient } from "../lib/rpc";
+import { RpcCallError, type RigClient } from "../lib/rpc";
 import { useJobs, type Jobs } from "../lib/jobs";
 import { availableTargets } from "../lib/targets";
 import { toBase64, utf8 } from "../lib/bytes"; // fix loop (stream A)
@@ -52,6 +53,9 @@ export const BUILD_TAB = "build:";
  * for the rare `node.info` change (its run targets).
  */
 const SAFETY_REFRESH_MS = 30_000;
+
+/** JSON-RPC's code; rigd gives it for methods the caller may not use too. */
+const METHOD_NOT_FOUND = -32601;
 
 
 export type BuildChoice = {
@@ -117,6 +121,14 @@ export type Workspace = {
   /** Forgets a paired node (`node.remove`). */
   removeNode: (name: string) => Promise<void>;
 
+  // --- organization (decision 025) ---
+  /** The organization this rigd serves or joined; null outside of one. */
+  org: OrgInfo | null;
+  /** Grows with every `org.changed`: fetch members and machines again. */
+  orgRevision: number;
+  orgOpen: boolean;
+  setOrgOpen: (open: boolean) => void;
+
   // --- fix loop (stream A) ---
   /** Types `text` into agent `id` as one bracketed paste plus Enter, then shows its tab. */
   sendToAgent: (id: string, text: string) => Promise<boolean>;
@@ -147,12 +159,26 @@ export function WorkspaceProvider({ client, children }: { client: RigClient; chi
   const { jobs, load } = useJobs(client);
   const [pairing, setPairing] = useState<string | null>(null); // onboarding (stream D)
 
+  const [org, setOrg] = useState<OrgInfo | null>(null); // organization
+  const [orgRevision, setOrgRevision] = useState(0);
+  const [orgOpen, setOrgOpen] = useState(false);
+  const refreshOrg = useCallback(async () => {
+    // An older rigd has no such method, and a hub may have no organization.
+    const info = await client.call("org.info", null).catch(() => null);
+    setOrg(info?.org ? info : null);
+    setOrgRevision((n) => n + 1);
+  }, [client]);
+
   const refresh = useCallback(async () => {
     const revision = projectRevision.current;
     try {
       const [p, a, n, l] = await Promise.all([
         client.call("project.list", null),
-        client.call("agent.list", null),
+        // Agents of a hub belong to its own user; members do not see them.
+        client.call("agent.list", null).catch((e: unknown) => {
+          if (e instanceof RpcCallError && e.code === METHOD_NOT_FOUND) return [];
+          throw e;
+        }),
         client.call("node.info", null),
         client.call("node.list", null),
       ]);
@@ -175,14 +201,16 @@ export function WorkspaceProvider({ client, children }: { client: RigClient; chi
       client.on("agent.removed", ({ id }) => setAgents((list) => removeAgent(list, id))),
       client.on("project.changed", ({ projects }) => { projectRevision.current++; setProjects(projects); }),
       client.on("node.changed", (list) => setNodes(list)),
+      client.on("org.changed", () => void refreshOrg()),
     ];
     void refresh();
+    void refreshOrg();
     const timer = setInterval(() => void refresh(), SAFETY_REFRESH_MS);
     return () => {
       clearInterval(timer);
       offs.forEach((off) => off());
     };
-  }, [client, refresh]);
+  }, [client, refresh, refreshOrg]);
 
   const report = useCallback(
     (e: unknown) => {
@@ -363,6 +391,12 @@ export function WorkspaceProvider({ client, children }: { client: RigClient; chi
         report(e);
       }
     },
+
+    // --- organization (decision 025) ---
+    org,
+    orgRevision,
+    orgOpen,
+    setOrgOpen,
 
     // --- fix loop (stream A) ---
     sendToAgent: async (id, text) => {

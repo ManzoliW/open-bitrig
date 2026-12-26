@@ -22,6 +22,7 @@ import {
   Smartphone,
   Square,
   Sun,
+  Users,
   X,
 } from "lucide-react";
 import { sortedJobs, type JobState } from "../../lib/jobs";
@@ -271,6 +272,10 @@ export function Toolbar({ paletteOpen, setPaletteOpen, sidebarOpen, previewOpen,
     if (themePreference() !== "system") list.push({
       id: "theme-system", label: "Use system theme", hint: "Appearance", icon: <Smartphone size={14} />,
       run: () => { setTheme("system"); setThemeState(currentTheme()); },
+    });
+    if (ws.org) list.push({
+      id: "organization", label: "Members and machines", hint: ws.org.org, icon: <Users size={14} />,
+      run: () => ws.setOrgOpen(true),
     });
     list.push(notificationsCommand());
     // Packaging (decision 011): updates and start at login, desktop app only.

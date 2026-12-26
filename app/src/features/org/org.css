@@ -1,0 +1,58 @@
+.org-dialog {
+  max-height: calc(100dvh - 5rem);
+  overflow-y: auto;
+}
+.org-panel,
+.org-panel section {
+  display: grid;
+  gap: var(--space-3);
+}
+.org-panel h3 {
+  margin: 0;
+  font-size: 13px;
+}
+.org-panel p {
+  margin: 0;
+}
+.org-panel ul {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.org-panel li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.org-name {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.org-request {
+  flex-basis: 100%;
+}
+.org-actions,
+.org-share {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.org-share {
+  justify-content: space-between;
+}
+.org-invite {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 8px;
+}
+.org-invite p {
+  grid-column: 1 / -1;
+}
+.org-invite input {
+  min-width: 0;
+}

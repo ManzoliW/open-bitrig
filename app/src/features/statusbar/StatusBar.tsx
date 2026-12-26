@@ -20,7 +20,7 @@ import "./statusbar.css";
 type Open = { kind: "self" } | { kind: "paired"; name: string } | { kind: "found"; name: string };
 
 export function StatusBar() {
-  const { node, nodeStartedAt, nodes, openPairing, pairing } = useWorkspace();
+  const { node, nodeStartedAt, nodes, openPairing, pairing, org, setOrgOpen } = useWorkspace();
   // The pair dialog is loaded the first time it opens, then stays mounted.
   const [pairLoaded, setPairLoaded] = useState(false);
   if (pairing !== null && !pairLoaded) setPairLoaded(true);
@@ -86,6 +86,12 @@ export function StatusBar() {
         </button>
       ))}
       <span className="spacer" />
+      {org && (
+        <button type="button" className="status-item status-btn" onClick={() => setOrgOpen(true)}>
+          {org.org}
+          <span className="muted">members and machines</span>
+        </button>
+      )}
       <Agents />
       <NotificationOffer />
       <UpdateNotice />
@@ -224,17 +230,21 @@ function PairedDetails({ node, onDone }: { node: PairedNode; onDone: () => void 
       <Rows
         rows={[
           ...(info ? ([["System", `${info.os}/${info.arch} · rigd ${info.version}`]] as [string, ReactNode][]) : []),
-          ["Address", `${node.host}:${node.port}`],
+          node.machine ? ["Owner", node.machine.owner.name] : ["Address", `${node.host}:${node.port}`],
           ...(info
             ? ([
                 ["Runs", targetsText(info)],
-                ["Up", formatUptime(info.uptime_ms)],
+                // A machine tells the hub about itself when it connects.
+                ...(node.machine ? [] : [["Up", formatUptime(info.uptime_ms)]]),
               ] as [string, ReactNode][])
             : []),
-          ["Fingerprint", <code className="node-fp">{node.fingerprint}</code>],
+          node.machine
+            ? ["Reached", "through the hub"]
+            : ["Fingerprint", <code className="node-fp">{node.fingerprint}</code>],
         ]}
       />
-      <footer className="node-pop-actions">
+      {/* A machine of the organization is removed in its own panel. */}
+      {!node.machine && <footer className="node-pop-actions">
         {confirm ? (
           <>
             <span className="node-confirm">Forget {node.name}? You can pair it again later.</span>
@@ -260,7 +270,7 @@ function PairedDetails({ node, onDone }: { node: PairedNode; onDone: () => void 
             Remove node…
           </button>
         )}
-      </footer>
+      </footer>}
     </>
   );
 }
