@@ -513,6 +513,9 @@ button.link.quiet {
   border-top: 0;
   border-radius: 0 0 var(--radius-lg) var(--radius-lg);
 }
+.connected { display: flex; flex-direction: column; height: 100%; }
+.connected-workspace { flex: 1; min-height: 0; }
+.connected > .banner { flex: none; gap: 12px; border-top: 1px solid var(--line); border-bottom: 0; font-size: 12px; }
 .banner {
   display: flex;
   justify-content: space-between;

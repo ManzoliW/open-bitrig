@@ -240,7 +240,7 @@ export function WorkspaceProvider({ client, children }: { client: RigClient; chi
   }, []);
 
   const targets = useMemo(() => availableTargets(node, nodes), [node, nodes]);
-  const shared = useSharedThreads(client);
+  const shared = useSharedThreads(client, orgRevision);
   const ship = useShipActions(client, refresh, closeTab); // ship (stream B)
   // attention (stream C): title count, desktop notifications, agent.seen.
   const visibleAgent = active && !active.startsWith(BUILD_TAB) ? active : null;

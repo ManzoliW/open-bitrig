@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { MessagesSquare, Plus } from "lucide-react";
+import { KeyRound, MessagesSquare, Plus } from "lucide-react";
 import { useWorkspace, THREAD_TAB } from "../../shell/store";
 import { IconButton } from "../sidebar/Sidebar";
 import { NewThreadDialog } from "./NewThreadDialog";
@@ -14,6 +14,7 @@ export function ThreadList() {
     <section className="sb-threads" aria-label="Shared chats">
       <div className="sb-header">
         <span className="sb-title">Shared chats</span>
+        <IconButton label="Your agent sign-ins" onClick={() => ws.signIn("codex")}><KeyRound size={14} /></IconButton>
         <IconButton label="New shared chat" onClick={() => setCreating(true)}><Plus size={15} /></IconButton>
       </div>
       {ws.threads.length === 0 && <p className="sb-hint muted small">Start a chat your whole team can join.</p>}

@@ -13,6 +13,8 @@ import { applyEvents, emptyThread, type ThreadState } from "./thread";
 
 /** `closed`: the thread is gone or not ours to see; trying again is no use. */
 export type Link = "connecting" | "live" | "reconnecting" | "closed";
+/** Sent to the window when this member's own sign-in changed. */
+export const LOGIN_CHANGED = "rig:chat-login";
 export type Outgoing = { key: string; text: string };
 
 const RETRY_MS = [500, 1000, 2000, 4000, 8000, 15_000];
@@ -62,6 +64,7 @@ export function useThread(id: string) {
     let attempt = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let current: RigClient | null = null;
+    let reopen: (() => void) | null = null;
     let state = known.get(id) ?? emptyThread;
 
     const retry = () => {
@@ -112,6 +115,7 @@ export function useThread(id: string) {
         });
         await open();
         if (ended) return;
+        reopen = () => { if (client.current === here) void open().catch(() => {}); };
         attempt = 0;
         client.current = here;
         setThread(state);
@@ -131,12 +135,16 @@ export function useThread(id: string) {
 
     // Back online or back on screen: do not sit out a long wait.
     const wake = () => { if (timer !== undefined && document.visibilityState === "visible") void connect(); };
+    // Who may send depends on the owner's sign-in; ask again when it may have changed.
+    const signedIn = () => reopen?.();
+    window.addEventListener(LOGIN_CHANGED, signedIn);
     window.addEventListener("online", wake);
     document.addEventListener("visibilitychange", wake);
     void connect();
     return () => {
       ended = true;
       clearTimeout(timer);
+      window.removeEventListener(LOGIN_CHANGED, signedIn);
       window.removeEventListener("online", wake);
       document.removeEventListener("visibilitychange", wake);
       client.current = null;

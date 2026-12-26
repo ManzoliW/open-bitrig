@@ -24,19 +24,30 @@ import { Home } from "../features/home/Home";
 import { SetupGate, useMacSetup } from "../features/onboarding/SetupGate";
 import { ProjectDialog } from "../features/projects/ProjectDialog";
 import { addProject } from "../features/sidebar/folders";
-import { NewAgentDialog, OrgDialog } from "./lazy";
+import { ChatLoginDialog, NewAgentDialog, OrgDialog } from "./lazy";
 import type { Project } from "../proto/Project";
-import { clearErrorNotifications, WorkspaceProvider, useWorkspace } from "./store";
+import { clearErrorNotifications, THREAD_TAB, WorkspaceProvider, useWorkspace } from "./store";
 import { Tabs } from "./Tabs";
 import { preloadWhenIdle } from "./lazy";
 import { Toaster } from "../components/ui/sonner";
 
-export function Workspace({ client }: { client: RigClient }) {
+/** `onChatOpen` hears whether a shared chat has a tab; those outlive `client`. */
+export function Workspace({ client, onChatOpen }: { client: RigClient; onChatOpen?: (open: boolean) => void }) {
   return (
     <WorkspaceProvider client={client}>
+      <ChatTabs onOpen={onChatOpen} />
       <SetupGate><Layout /></SetupGate>
     </WorkspaceProvider>
   );
+}
+
+function ChatTabs({ onOpen }: { onOpen?: (open: boolean) => void }) {
+  const open = useWorkspace().tabs.some((id) => id.startsWith(THREAD_TAB));
+  useEffect(() => {
+    onOpen?.(open);
+    return () => onOpen?.(false);
+  }, [open, onOpen]);
+  return null;
 }
 
 function Layout() {
@@ -260,6 +271,7 @@ function Layout() {
       </div>
       {ws.active && <StatusBar />}
       {ws.orgOpen && <Suspense fallback={null}><OrgDialog /></Suspense>}
+      {ws.signingIn && <Suspense fallback={null}><ChatLoginDialog provider={ws.signingIn} onClose={() => ws.signIn(null)} /></Suspense>}
       <Toaster />
       {dialog && <ProjectDialog mode={dialog} onClose={() => setDialog(null)} onCreated={async path => { const project = await ws.openProject(path); if (!project) throw new Error(`Project created at ${path}, but could not be opened. Use Project → Open Project to retry.`); openChat(project, pendingDraft, pendingModel, pendingEffort, pendingPlan); }} />}
       {claudeSource && <Suspense fallback={null}><NewAgentDialog repo={claudeSource.repo} initialCheckout={claudeSource.checkout} initialProvider="claude" initialClaudeModel={claudeSource.model} initialPrompt={claudeSource.draft} onClose={() => setClaudeSource(null)} /></Suspense>}

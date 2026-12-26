@@ -4,6 +4,8 @@ import { Button } from "../../components/ui/button";
 import { IconTooltip } from "../../components/ui/icon-tooltip";
 import { Input } from "../../components/ui/input";
 import { NativeSelect, NativeSelectOption } from "../../components/ui/native-select";
+import type { ChatLoginState } from "../../proto/ChatLoginState";
+import type { ChatProject } from "../../proto/ChatProject";
 import type { ChatProvider } from "../../proto/ChatProvider";
 import { errorText } from "../../lib/rpc";
 import { THREAD_TAB, useWorkspace } from "../../shell/store";
@@ -14,13 +16,28 @@ import "../projects/project-dialog.css";
 export function NewThreadDialog({ onClose }: { onClose: () => void }) {
   const ws = useWorkspace();
   const dialog = useRef<HTMLDialogElement>(null);
-  const [project, setProject] = useState(ws.projects[0]?.path ?? "");
+  // The hub's projects: on a joined machine they are not this machine's own.
+  const [projects, setProjects] = useState<ChatProject[] | null>(null);
+  const [logins, setLogins] = useState<ChatLoginState[]>([]);
+  const [project, setProject] = useState("");
   const [provider, setProvider] = useState<ChatProvider>("codex");
   const [title, setTitle] = useState("");
   const [model, setModel] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   useEffect(() => { const element = dialog.current; element?.showModal(); return () => element?.close(); }, []);
+
+  const { client } = ws;
+  useEffect(() => {
+    let ended = false;
+    client.call("chat.projects", null).then(
+      (list) => { if (!ended) { setProjects(list); setProject((now) => now || (list[0]?.path ?? "")); } },
+      (e: unknown) => { if (!ended) { setProjects([]); setError(errorText(e)); } },
+    );
+    client.call("chat.login.list", null).then((list) => { if (!ended) setLogins(list); }, () => {});
+    return () => { ended = true; };
+  }, [client]);
+  const login = logins.find((one) => one.provider === provider);
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -50,13 +67,17 @@ export function NewThreadDialog({ onClose }: { onClose: () => void }) {
       <form onSubmit={(event) => void submit(event)}>
         <label htmlFor="new-thread-project">Project</label>
         <NativeSelect id="new-thread-project" value={project} disabled={busy} onChange={(event) => setProject(event.target.value)}>
-          {ws.projects.length === 0 && <NativeSelectOption value="">No projects on the hub</NativeSelectOption>}
-          {ws.projects.map((item) => <NativeSelectOption key={item.path} value={item.path}>{item.name}</NativeSelectOption>)}
+          {!projects?.length && <NativeSelectOption value="">{projects ? "No projects on the hub" : "Loading…"}</NativeSelectOption>}
+          {projects?.map((item) => <NativeSelectOption key={item.path} value={item.path}>{item.name}</NativeSelectOption>)}
         </NativeSelect>
         <label htmlFor="new-thread-provider">Agent</label>
         <NativeSelect id="new-thread-provider" value={provider} disabled={busy} onChange={(event) => setProvider(event.target.value as ChatProvider)}>
           {(Object.keys(providerNames) as ChatProvider[]).map((id) => <NativeSelectOption key={id} value={id}>{providerNames[id]}</NativeSelectOption>)}
         </NativeSelect>
+        {login && !login.installed && <p className="project-dialog-note">{providerNames[provider]} is not installed on the hub.</p>}
+        {login?.installed && login.login === "none" && (
+          <p className="project-dialog-note">You are not signed in to {providerNames[provider]} on the hub yet. <Button variant="link" size="xs" type="button" onClick={() => { onClose(); ws.signIn(provider); }}>Sign in</Button></p>
+        )}
         <label htmlFor="new-thread-model">Model (optional)</label>
         <Input id="new-thread-model" autoComplete="off" spellCheck={false} value={model} disabled={busy} onChange={(event) => setModel(event.target.value)} placeholder="The agent's default" />
         <label htmlFor="new-thread-name">Title (optional)</label>

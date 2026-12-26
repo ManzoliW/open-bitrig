@@ -19,6 +19,7 @@ import type { ChatQueueItem } from "../../proto/ChatQueueItem";
 import { ChatMarkdown } from "../agents/ChatMarkdown";
 import { providerNames } from "./providers";
 import { endedText, initials, revealed, typingText, type ThreadItem } from "./thread";
+import { useWorkspace } from "../../shell/store";
 import { useThread } from "./useThread";
 import "../agents/chat.css";
 import "./shared-chat.css";
@@ -28,6 +29,7 @@ const FOLLOW_PX = 80;
 
 export function SharedThread({ id, visible }: { id: string; visible: boolean }) {
   const { thread, info, presence, link, error, outbox, run, send, typing, clearError } = useThread(id);
+  const { signIn } = useWorkspace();
   const inputId = useId();
   const [draft, setDraft] = useState("");
   const [stopping, setStopping] = useState(false);
@@ -114,6 +116,7 @@ export function SharedThread({ id, visible }: { id: string; visible: boolean }) 
           <ApprovalCard
             key={item.id}
             approval={item.approval}
+            me={me}
             disabled={!live}
             onAnswer={(allow) => run((client) => client.call("chat.approve", { thread: id, approval: item.id, allow }))}
           />
@@ -165,7 +168,8 @@ export function SharedThread({ id, visible }: { id: string; visible: boolean }) 
             ? `${info.thread.owner.id === me ? "You are" : `${info.thread.owner.name} is`} not signed in to ${providerNames[info.thread.provider]} on this hub yet.`
             : info.login === "subscription"
               ? "Runs on your personal subscription. Others can read along; only you can send messages."
-              : `Runs on ${info.thread.owner.id === me ? "your" : `${info.thread.owner.name}'s`} API key.`}</p>}
+              : `Runs on ${info.thread.owner.id === me ? "your" : `${info.thread.owner.name}'s`} API key.`}
+          {info.thread.owner.id === me && <> <button type="button" className="shared-sign-in" onClick={() => signIn(info.thread.provider)}>{info.login === "none" ? "Sign in" : "Change"}</button></>}</p>}
       </div>
     </section>
   );
@@ -223,8 +227,10 @@ const Item = memo(function Item({ item, me }: { item: ThreadItem; me?: string })
   }
 });
 
-function ApprovalCard({ approval, disabled, onAnswer }: { approval: ChatApproval; disabled: boolean; onAnswer: (allow: boolean) => Promise<boolean> }) {
+function ApprovalCard({ approval, me, disabled, onAnswer }: { approval: ChatApproval; me?: string; disabled: boolean; onAnswer: (allow: boolean) => Promise<boolean> }) {
   const [sent, setSent] = useState(false);
+  const { only } = approval;
+  const mayAllow = !only || only.id === me;
   const answer = async (allow: boolean) => {
     setSent(true);
     if (!(await onAnswer(allow))) setSent(false);
@@ -234,12 +240,13 @@ function ApprovalCard({ approval, disabled, onAnswer }: { approval: ChatApproval
       <section className="flex flex-col gap-3 rounded-lg border bg-card p-4 text-card-foreground" aria-label={`Approval: ${approval.title}`}>
         <div>
           <p className="text-sm font-medium">The agent asks for approval: {approval.title}</p>
-          <p className="text-xs text-muted-foreground">{approval.reason ? `Its reason: ${approval.reason}` : "The first answer from anyone here counts."}</p>
+          {approval.reason && <p className="text-xs text-muted-foreground">Its reason: {approval.reason}</p>}
+          <p className="text-xs text-muted-foreground">{!only ? "The first answer from anyone here counts." : mayAllow ? "This uses your access, so only you can allow it." : `This uses ${only.name}'s access, so only they can allow it. Anyone can deny it.`}</p>
         </div>
         <pre className="shared-detail" tabIndex={0}>{revealed(approval.detail)}</pre>
         <div className="flex justify-end gap-2">
           <Button type="button" variant="ghost" size="sm" disabled={disabled || sent} onClick={() => void answer(false)}>Deny</Button>
-          <Button type="button" size="sm" disabled={disabled || sent} onClick={() => void answer(true)}>Allow once</Button>
+          <Button type="button" size="sm" disabled={disabled || sent || !mayAllow} onClick={() => void answer(true)}>Allow once</Button>
         </div>
       </section>
     </div>

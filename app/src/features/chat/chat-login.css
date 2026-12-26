@@ -1,0 +1,8 @@
+.chat-login-wide { width: min(760px, calc(100% - 48px)); }
+.chat-login-body { display: grid; gap: 10px; }
+.chat-login-body form { gap: 6px; }
+.chat-login-state, .chat-login-key { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); }
+.chat-login-state p { margin: 0; font-size: 13px; }
+.chat-login-body .project-dialog-note { margin-top: 4px; }
+.chat-login-terminal { height: 300px; padding: var(--space-2); overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--bg); }
+.chat-login-link { justify-self: start; color: var(--accent); font-size: 13px; }

@@ -28,6 +28,9 @@ export const DuoPreview = lazy(() => loadDuoPreview().then((m) => ({ default: m.
 /** A hub's shared thread (decision 025). */
 export const SharedThread = lazy(() => loadSharedThread().then((m) => ({ default: m.SharedThread })));
 
+/** A member's own sign-ins to the hub's agents (decision 027). */
+export const ChatLoginDialog = lazy(() => import("../features/chat/ChatLoginDialog").then((m) => ({ default: m.ChatLoginDialog })));
+
 /** Members and machines of the organization (decision 025). */
 export const OrgDialog = lazy(() => import("../features/org/OrgDialog"));
 

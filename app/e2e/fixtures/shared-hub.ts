@@ -6,12 +6,13 @@ import type { ChatApproval } from "../../src/proto/ChatApproval";
 import type { ChatEvent } from "../../src/proto/ChatEvent";
 import type { ChatEventBody } from "../../src/proto/ChatEventBody";
 import type { ChatLogin } from "../../src/proto/ChatLogin";
+import type { ChatLoginState } from "../../src/proto/ChatLoginState";
 import type { ChatMember } from "../../src/proto/ChatMember";
 import type { ChatPresence } from "../../src/proto/ChatPresence";
 import type { ChatQueueItem } from "../../src/proto/ChatQueueItem";
 import type { ChatThread } from "../../src/proto/ChatThread";
 
-type Line = { socket: WebSocketRoute; member: ChatMember; open: boolean; typing: boolean };
+type Line = { socket: WebSocketRoute; member: ChatMember; open: boolean; typing: boolean; signingIn?: string; typed?: string };
 class Refusal extends Error { constructor(message: string, readonly code = -32003) { super(message); } }
 
 export const ann: ChatMember = { id: "ann", name: "Ann Lee" };
@@ -26,6 +27,8 @@ export class SharedHub {
   /** Drop the connection instead of answering the next `chat.send`. */
   loseNextReply = false;
   gone = false;
+  /** Each member's own sign-ins. */
+  readonly logins = new Map<string, ChatLoginState[]>();
   private threads: ChatThread[] = [];
   private lines: Line[] = [];
   private queue: ChatQueueItem[] = [];
@@ -71,6 +74,11 @@ export class SharedHub {
     for (const line of this.lines.filter((one) => one.open && one.member.id === member.id)) this.drop(line);
   }
 
+  /** Cuts every connection of `member`, or only the workspace's own. */
+  cutMain(member: ChatMember) {
+    for (const line of this.lines.filter((one) => !one.open && one.member.id === member.id)) this.drop(line);
+  }
+
   append(...bodies: ChatEventBody[]) {
     const events = bodies.map((body) => ({ seq: this.events.push({ seq: this.events.length + 1, at_ms: 0, body }), at_ms: 0, body }));
     for (const line of this.lines) if (line.open) this.push(line, { events });
@@ -88,8 +96,9 @@ export class SharedHub {
     this.append({ kind: "tool", tool: { id, turn: this.turn!, name: "Shell", title, status, output } });
   }
 
-  ask(detail: string) {
-    const approval: ChatApproval = { id: `q${++this.ids}`, turn: this.turn!, title: "Run a command", detail, state: "pending" };
+  /** `only` is the one member who may allow it. */
+  ask(detail: string, only?: ChatMember) {
+    const approval: ChatApproval = { id: `q${++this.ids}`, turn: this.turn!, title: "Run a command", detail, state: "pending", only };
     this.approvals.set(approval.id, approval);
     this.append({ kind: "approval", approval });
   }
@@ -135,6 +144,19 @@ export class SharedHub {
     return { ...thread, last_seq: this.events.length, running: this.turn !== null, waiting_approvals: waiting };
   }
 
+  private loginsOf(member: ChatMember): ChatLoginState[] {
+    if (!this.logins.has(member.id)) this.logins.set(member.id, [{ provider: "codex", installed: true, login: "none" }, { provider: "claude", installed: true, login: "none" }]);
+    return this.logins.get(member.id)!;
+  }
+
+  private setLogin(line: Line, provider: string, login: ChatLogin) {
+    this.loginsOf(line.member).find((one) => one.provider === provider)!.login = login;
+  }
+
+  private tell(line: Line, method: string, params: object) {
+    setTimeout(() => line.socket.send(JSON.stringify({ jsonrpc: "2.0", method, params })));
+  }
+
   private call(line: Line, method: string, params: any): unknown {
     const { member } = line;
     switch (method) {
@@ -144,6 +166,22 @@ export class SharedHub {
       case "node.list": return { paired: [], discovered: [] };
       case "node.info": return { name: "hub", version: "test", protocol_version: 1, os: "linux", arch: "x86_64", uptime_ms: 0, targets: [] };
       case "chat.list": return this.threads.map((thread) => this.info(thread));
+      case "chat.projects": return [{ name: "demo", path: "/fixture/demo" }];
+      case "chat.login.list": return this.loginsOf(member);
+      case "chat.login.key": this.setLogin(line, params.provider, "api_key"); return null;
+      case "chat.login.clear": this.setLogin(line, params.provider, "none"); return null;
+      case "chat.login.start":
+        line.signingIn = params.provider;
+        this.tell(line, "chat.login.output", { provider: params.provider, data: Buffer.from("Open https://login.example/device?user=1 and paste the code: ").toString("base64") });
+        return null;
+      case "chat.login.input": {
+        line.typed = (line.typed ?? "") + Buffer.from(params.data, "base64").toString();
+        if (!line.typed.endsWith("\r")) return null;
+        this.setLogin(line, line.signingIn!, "subscription");
+        this.tell(line, "chat.login.done", { provider: line.signingIn, login: "subscription" });
+        return null;
+      }
+      case "chat.login.cancel": this.tell(line, "chat.login.done", { provider: line.signingIn, login: "none" }); return null;
       case "chat.create": return this.create(member, params);
     }
     if (!method.startsWith("chat.")) return null;
