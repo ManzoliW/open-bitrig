@@ -139,6 +139,20 @@ impl Xcode {
         None
     }
 
+    /// Whether it can build here. Every Mac has [`Xcode::Real`], but one
+    /// with only the command line tools has no `xcodebuild` or simulators.
+    pub fn is_installed(&self) -> bool {
+        match self {
+            #[cfg(target_os = "macos")]
+            Xcode::Real => has_xcodebuild(
+                std::env::var_os("DEVELOPER_DIR").map(PathBuf::from),
+                Path::new("/var/db/xcode_select_link"),
+                Path::new("/Applications/Xcode.app"),
+            ),
+            Xcode::Replay { .. } => true,
+        }
+    }
+
     /// A stand-in that replays `fixture`: a folder with `list.json`
     /// (`xcodebuild -list -json` output), `build.log` and
     /// `build-results.json` (`xcresulttool get build-results`). `@ROOT@` in
@@ -315,6 +329,21 @@ impl Xcode {
     }
 }
 
+/// Whether the developer folder in use holds `xcodebuild`: the one the
+/// environment names (an app or the folder in it), else `xcode-select`'s
+/// link, else the app in its usual place, which is how `xcrun` looks.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn has_xcodebuild(named: Option<PathBuf>, selected: &Path, usual: &Path) -> bool {
+    let inside = |app: &Path| app.join("Contents").join("Developer");
+    let dir = match named.filter(|dir| !dir.as_os_str().is_empty()) {
+        Some(app) if inside(&app).is_dir() => inside(&app),
+        Some(dir) => dir,
+        None if selected.exists() => selected.to_owned(),
+        None => inside(usual),
+    };
+    dir.join("usr").join("bin").join("xcodebuild").is_file()
+}
+
 /// Picks the scheme to build: the one asked for, the only one, or the one
 /// named like the container.
 pub fn choose_scheme(
@@ -412,6 +441,26 @@ mod tests {
         // iPhone and iPad there are.
         assert_eq!(duo.cover.name, "iPhone 17");
         assert_eq!(duo.inner.name, "iPad Pro 11-inch (M5)");
+    }
+
+    #[test]
+    fn command_line_tools_alone_are_not_xcode() {
+        let tmp = tempfile::tempdir().unwrap();
+        let app = tmp.path().join("Xcode.app");
+        let developer = app.join("Contents").join("Developer");
+        std::fs::create_dir_all(developer.join("usr").join("bin")).unwrap();
+        let tools = tmp.path().join("CommandLineTools");
+        std::fs::create_dir_all(tools.join("usr").join("bin")).unwrap();
+        let none = tmp.path().join("none");
+        assert!(!has_xcodebuild(None, &none, &app), "no xcodebuild yet");
+        let tool = developer.join("usr").join("bin").join("xcodebuild");
+        std::fs::write(tool, "").unwrap();
+        assert!(has_xcodebuild(None, &none, &app));
+        assert!(has_xcodebuild(None, &developer, &none));
+        assert!(!has_xcodebuild(None, &tools, &app), "the link decides");
+        assert!(has_xcodebuild(Some(app.clone()), &tools, &none));
+        assert!(has_xcodebuild(Some(developer), &tools, &none));
+        assert!(!has_xcodebuild(Some(tools), &none, &app));
     }
 
     #[test]
