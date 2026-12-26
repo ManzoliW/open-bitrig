@@ -41,11 +41,13 @@ const LINES_PER_NOTE: usize = 200;
 
 // ------------------------------------------------------------------- PC
 
-/// The checkout a job uses for `dir`: the agent worktree holding it, so an
+/// The checkout a job uses for `dir`: the agent's or chat's worktree holding it, so an
 /// agent's edits are what gets built, else the repository (its main
 /// checkout, as `project.open` lists it).
 pub(crate) async fn checkout_root(state: &ServerState, dir: &Path) -> Result<PathBuf, RpcError> {
-    if let Some(tree) = worktree_holding(&state.agents.worktrees(), dir) {
+    let mut trees = state.agents.worktrees();
+    trees.extend(crate::chat::worktrees(state));
+    if let Some(tree) = worktree_holding(&trees, dir) {
         return Ok(tree);
     }
     worktree::repo_root(dir)

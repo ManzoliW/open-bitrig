@@ -83,6 +83,7 @@ pub struct RigMcp {
     cwd: PathBuf,
     /// Runs this session started, stopped when it ends.
     runs: Arc<Mutex<Vec<String>>>,
+    keep_runs: bool,
     tool_router: ToolRouter<Self>,
 }
 
@@ -357,8 +358,17 @@ impl RigMcp {
             token: token.into(),
             cwd,
             runs: Arc::default(),
+            keep_runs: false,
             tool_router: Self::tool_router(),
         }
+    }
+
+    /// Leaves its runs going when it ends: in a shared thread a session
+    /// lasts one turn, and the members look at the app after it.
+    #[must_use]
+    pub fn keeping_runs(mut self) -> Self {
+        self.keep_runs = true;
+        self
     }
 
     #[tool(
@@ -665,7 +675,7 @@ impl RigMcp {
     /// finished one is simply refused).
     async fn stop_runs(&self) {
         let runs = std::mem::take(&mut *self.runs.lock().unwrap_or_else(|e| e.into_inner()));
-        if runs.is_empty() {
+        if runs.is_empty() || self.keep_runs {
             return;
         }
         let Ok(client) = self.connect().await else {

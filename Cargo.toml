@@ -11,6 +11,7 @@ repository = "https://github.com/ManzoliW/open-bitrig"
 
 [workspace.dependencies]
 rig-proto = { path = "crates/rig-proto" }
+rig-chat = { path = "crates/rig-chat" }
 rig-core = { path = "crates/rig-core" }
 rig-agent = { path = "crates/rig-agent" }
 rig-apple = { path = "crates/rig-apple" }

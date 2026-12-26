@@ -3,9 +3,13 @@
 //! the [`Principal`]; nothing reads token names.
 
 use std::future::Future;
+use std::sync::Arc;
 
+use rig_proto::chat::*;
 use rig_proto::hub::*;
 use rig_proto::methods::*;
+
+use crate::chat::AgentTurn;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Principal {
@@ -19,6 +23,9 @@ pub enum Principal {
     },
     /// On a hub: a person.
     Member(Member),
+    /// On a hub: the agent of a shared thread, for as long as its turn runs.
+    /// It has part of the access of the member whose message it answers.
+    Agent(Arc<AgentTurn>),
     /// On a hub: a joined machine. It opens links and relays only.
     Machine { id: String, owner: Member },
 }
@@ -52,7 +59,7 @@ const NODE_ONLY: [&str; 23] = [
 
 /// What a member may call on the hub, over the internet. A list of what is
 /// allowed, so a new method is refused until someone adds it here.
-const FOR_MEMBERS: [&str; 32] = [
+const FOR_MEMBERS: [&str; 50] = [
     NodeInfoMethod::NAME,
     NodeList::NAME,
     ProjectList::NAME,
@@ -83,6 +90,25 @@ const FOR_MEMBERS: [&str; 32] = [
     MachineList::NAME,
     MachineRemove::NAME,
     AuditList::NAME,
+    // The shared chat, see `crate::chat`.
+    ChatList::NAME,
+    ChatCreate::NAME,
+    ChatOpen::NAME,
+    ChatClose::NAME,
+    ChatSend::NAME,
+    ChatQueueEdit::NAME,
+    ChatQueueCancel::NAME,
+    ChatQueueResume::NAME,
+    ChatStop::NAME,
+    ChatApprove::NAME,
+    ChatPresenceSet::NAME,
+    ChatProjects::NAME,
+    ChatLoginList::NAME,
+    ChatLoginKey::NAME,
+    ChatLoginStart::NAME,
+    ChatLoginInput::NAME,
+    ChatLoginCancel::NAME,
+    ChatLoginClear::NAME,
     // Admins only, see `allows`.
     ProjectOpen::NAME,
     ProjectClose::NAME,
@@ -91,6 +117,22 @@ const FOR_MEMBERS: [&str; 32] = [
 /// Of [`FOR_MEMBERS`], what needs an admin before the handler is reached:
 /// a project is a folder of the hub, and members only use the open ones.
 const FOR_ADMINS: [&str; 2] = [ProjectOpen::NAME, ProjectClose::NAME];
+
+/// What `rig mcp` asks for in a turn of a shared thread.
+const FOR_AGENTS: [&str; 12] = [
+    ProjectAudit::NAME,
+    BuildStart::NAME,
+    BuildCancel::NAME,
+    RunStart::NAME,
+    RunStop::NAME,
+    JobList::NAME,
+    JobGet::NAME,
+    SimList::NAME,
+    SimScreenshot::NAME,
+    SimSnapshot::NAME,
+    SimAct::NAME,
+    SimWait::NAME,
+];
 
 /// Of [`FOR_MEMBERS`], what takes a folder of the hub in `path`.
 const WITH_PATH: [&str; 5] = [
@@ -129,13 +171,14 @@ impl Principal {
                 FOR_MEMBERS.contains(&method)
                     && (member.role >= Role::Admin || !FOR_ADMINS.contains(&method))
             }
+            Principal::Agent(_) => FOR_AGENTS.contains(&method),
             Principal::Machine { .. } => false,
         }
     }
 
     /// Whether `method`'s `path` must be checked against the open projects.
     pub fn must_stay_in_projects(&self, method: &str) -> bool {
-        matches!(self, Principal::Member(_)) && WITH_PATH.contains(&method)
+        matches!(self, Principal::Member(_) | Principal::Agent(_)) && WITH_PATH.contains(&method)
     }
 
     /// The name this caller's synced copies are kept under.
@@ -180,6 +223,8 @@ pub struct Caller {
     /// A program of this machine's own user. Never set for members and other
     /// machines, whoever they act for.
     pub local: bool,
+    /// Set for the agent of a shared thread.
+    pub turn: Option<Arc<AgentTurn>>,
 }
 
 impl Caller {
@@ -228,7 +273,14 @@ mod tests {
     #[test]
     fn members_get_builds_but_not_the_hubs_terminals_or_pairing() {
         let ana = member(Role::Member);
-        for method in ["build.start", "job.list", "member.list", "org.info"] {
+        for method in [
+            "build.start",
+            "job.list",
+            "member.list",
+            "org.info",
+            "chat.send",
+            "chat.login.key",
+        ] {
             assert!(ana.allows(method), "{method}");
         }
         for method in [
@@ -236,6 +288,7 @@ mod tests {
             "agent.input",
             "agent.list",
             "codex.start",
+            "chat.nope",
             "worktree.read",
             "provider.detect",
             "pair.start",

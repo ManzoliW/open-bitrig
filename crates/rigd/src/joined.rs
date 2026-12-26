@@ -19,7 +19,7 @@ use rig_proto::hub::*;
 use rig_proto::methods::{Auth, AuthParams, Method, NotificationMethod};
 use rig_proto::rpc::{Message, Notification, Request, Response, RpcError, code};
 use serde_json::Value;
-use tokio::sync::Notify;
+use tokio::sync::{Notify, watch};
 use tokio::task::JoinHandle;
 
 use crate::nodes::OrgMachine;
@@ -50,6 +50,8 @@ pub struct Joined {
     link: Mutex<Option<JoinHandle<()>>>,
     /// Held while joining, so two joins cannot run at once.
     joining: tokio::sync::Mutex<()>,
+    /// Changes when this machine leaves its organization.
+    left: watch::Sender<()>,
 }
 
 impl Drop for Joined {
@@ -81,6 +83,7 @@ impl Joined {
             changed: Notify::new(),
             link: Mutex::default(),
             joining: tokio::sync::Mutex::default(),
+            left: watch::Sender::new(()),
         })
     }
 
@@ -94,6 +97,11 @@ impl Joined {
             id: m.member_id.clone(),
             name: m.member_name.clone(),
         })
+    }
+
+    /// Changes when this machine leaves its organization.
+    pub fn leaving(&self) -> watch::Receiver<()> {
+        self.left.subscribe()
     }
 
     /// Whether `member` may run code here.
@@ -226,6 +234,7 @@ pub(crate) async fn leave(state: &Arc<ServerState>) -> Result<(), RpcError> {
     if let Some(link) = lock(&joined.link).take() {
         link.abort();
     }
+    joined.left.send_replace(());
     state.nodes.set_machines(Vec::new());
     end_refused(state);
     state.events.push::<OrgChanged>(());
@@ -560,13 +569,27 @@ async fn authenticated(m: &Membership, token: &str) -> Result<Duplex, RpcError> 
 
 /// Passes a request of this machine's user on to the hub, as its member.
 pub(crate) async fn forward(state: &ServerState, request: &Request) -> Result<Value, RpcError> {
-    let m = state.joined.get().ok_or_else(not_joined)?;
-    let socket = authenticated(&m, &m.member_token).await?;
-    let client = Client::over(socket, false);
-    let call = client.call_raw(&request.method, request.params.clone());
-    let result = tokio::time::timeout(RELAY_TIMEOUT, call).await;
+    let client = Arc::new(member_line(state).await?);
+    let params = request.params.clone();
+    let result = ask_hub(Arc::clone(&client), request.method.clone(), params).await;
     client.shut_down();
     result
+}
+
+/// A connection to the hub as this machine's member.
+pub(crate) async fn member_line(state: &ServerState) -> Result<Client, RpcError> {
+    let m = state.joined.get().ok_or_else(not_joined)?;
+    let socket = authenticated(&m, &m.member_token).await?;
+    Ok(Client::over(socket.ending_when_idle(), true))
+}
+
+pub(crate) async fn ask_hub(
+    client: Arc<Client>,
+    method: String,
+    params: Value,
+) -> Result<Value, RpcError> {
+    tokio::time::timeout(RELAY_TIMEOUT, client.call_raw(&method, params))
+        .await
         .map_err(|_| RpcError::failed("the hub did not answer in time"))?
         .map_err(rpc_error)
 }

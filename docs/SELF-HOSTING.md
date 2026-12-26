@@ -157,7 +157,14 @@ sudo runuser -u rig -- env HOME=/var/lib/rig bash -c 'cd && curl -fsSL https://c
 ```
 
 (Docker: `docker compose exec hub bash -c 'curl -fsSL https://claude.ai/install.sh | bash'`.)
-What they log in with can be used by every member.
+
+Each member then signs in for themselves, in the app: the key next to **Shared
+chats**. They paste an API key, or sign in with their own subscription through
+the agent's own sign-in. A chat runs on the login of whoever started it. With
+an API key everyone who can write in the chat uses it; with a subscription
+only its owner can send messages. The app never shows a key again, but
+[another member's agent could read it](#read-this-first-what-a-member-can-do):
+use keys with a spending limit.
 
 ## Looking after it
 

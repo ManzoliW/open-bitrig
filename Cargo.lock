@@ -1812,6 +1812,7 @@ dependencies = [
  "rig-agent",
  "rig-android",
  "rig-apple",
+ "rig-chat",
  "rig-core",
  "rig-mcp",
  "rig-proto",

@@ -20,6 +20,11 @@ pub const TOKENS_FILE: &str = "tokens.toml";
 
 const LOCAL_TOKEN_NAME: &str = "local";
 
+/// Where `rig mcp` finds the rigd to talk to, and the token for it, when a
+/// hub starts it for the agent of a shared thread.
+pub const MCP_URL_ENV: &str = "RIG_MCP_URL";
+pub const MCP_TOKEN_ENV: &str = "RIG_MCP_TOKEN";
+
 #[derive(Debug, thiserror::Error)]
 pub enum AuthError {
     #[error("cannot read or write {path}")]

@@ -3,6 +3,8 @@
 //! be able to do.
 
 mod common;
+#[path = "hub/shared_chat.rs"]
+mod shared_chat;
 
 use std::path::Path;
 use std::time::Duration;
@@ -654,7 +656,13 @@ async fn a_local_listener_open_to_the_network_gives_no_hub_rights() {
     })
     .await;
     let client = local(&server).await;
-    for method in [OrgCreate::NAME, OrgInfoMethod::NAME, HubJoin::NAME] {
+    for method in [
+        OrgCreate::NAME,
+        OrgInfoMethod::NAME,
+        HubJoin::NAME,
+        "chat.list",
+        "chat.login.list",
+    ] {
         refused(
             client.call_raw(method, serde_json::json!({})).await,
             code::METHOD_NOT_FOUND,

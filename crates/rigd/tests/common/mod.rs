@@ -50,7 +50,8 @@ pub async fn start_with(adjust: impl FnOnce(ServerState) -> ServerState) -> Serv
     let state = Arc::new(adjust(
         ServerState::new(tokens, home.path().to_owned())
             .unwrap()
-            .with_android(None),
+            .with_android(None)
+            .with_local_addr(listener.local_addr().unwrap()),
     ));
     state.start().await.unwrap();
     let people = state.people_url();
