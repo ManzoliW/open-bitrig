@@ -30,7 +30,8 @@ const INVITE_USES_MAX: u32 = 100;
 const AUDIT_SHOWN: u32 = 200;
 
 /// The hub's own tables. Append; never edit one that has shipped.
-const MIGRATIONS: &[&str] = &["
+const MIGRATIONS: &[&str] = &[
+    "
     CREATE TABLE org (
         one INTEGER PRIMARY KEY CHECK (one = 1),
         name TEXT NOT NULL,
@@ -82,7 +83,9 @@ const MIGRATIONS: &[&str] = &["
         action TEXT NOT NULL,
         detail TEXT NOT NULL
     );
-"];
+",
+    "ALTER TABLE audit ADD COLUMN actor_id TEXT;",
+];
 
 #[derive(Debug, thiserror::Error)]
 pub enum DbError {
@@ -277,10 +280,41 @@ fn find_member(conn: &Connection, wanted: &str) -> Result<Member> {
     }
 }
 
-fn audit(conn: &Connection, actor: &str, action: &str, detail: &str) -> Result<()> {
+/// Who did something, for the audit log: names are not unique, ids are.
+pub struct Actor<'a> {
+    pub id: &'a str,
+    pub name: &'a str,
+}
+
+impl<'a> From<&'a Member> for Actor<'a> {
+    fn from(member: &'a Member) -> Self {
+        Self {
+            id: &member.id,
+            name: &member.name,
+        }
+    }
+}
+
+impl<'a> From<&'a MemberRef> for Actor<'a> {
+    fn from(member: &'a MemberRef) -> Self {
+        Self {
+            id: &member.id,
+            name: &member.name,
+        }
+    }
+}
+
+fn audit<'a>(
+    conn: &Connection,
+    by: impl Into<Actor<'a>>,
+    action: &str,
+    detail: &str,
+) -> Result<()> {
+    let by = by.into();
     conn.execute(
-        "INSERT INTO audit (at_ms, actor, action, detail) VALUES (?1, ?2, ?3, ?4)",
-        params![now_ms(), actor, action, detail],
+        "INSERT INTO audit (at_ms, actor, actor_id, action, detail)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![now_ms(), by.name, by.id, action, detail],
     )?;
     Ok(())
 }
@@ -377,7 +411,7 @@ fn add_invite(
     let kind = if params.device { "device" } else { "member" };
     audit(
         tx,
-        &by.name,
+        by,
         "invite.create",
         &format!("{} ({kind}, {})", invite.id, role_text(invite.role)),
     )?;
@@ -478,7 +512,7 @@ impl HubDb {
                 "INSERT INTO org (one, name, creator, created_ms) VALUES (1, ?1, ?2, ?3)",
                 params![name, owner.id, now_ms()],
             )?;
-            audit(tx, &owner.name, "org.create", &name)?;
+            audit(tx, &owner, "org.create", &name)?;
             let device = InviteCreateParams {
                 device: true,
                 ..InviteCreateParams::default()
@@ -580,7 +614,7 @@ impl HubDb {
             if changed == 0 {
                 return Err(DbError::NotFound(format!("no open invite {id}")));
             }
-            audit(tx, &by.name, "invite.revoke", id)
+            audit(tx, &by, "invite.revoke", id)
         })
     }
 
@@ -621,7 +655,7 @@ impl HubDb {
                 .unwrap_or_default();
             audit(
                 tx,
-                &member.name,
+                &member,
                 "invite.claim",
                 &format!("{id}: {}{with}", member.id),
             )?;
@@ -671,7 +705,7 @@ impl HubDb {
             void_invites(tx, &gone.id)?;
             audit(
                 tx,
-                &by.name,
+                &by,
                 "member.remove",
                 &format!("{} ({})", gone.name, gone.id),
             )?;
@@ -698,7 +732,7 @@ impl HubDb {
             member.role = role;
             audit(
                 tx,
-                &by.name,
+                &by,
                 "member.role",
                 &format!("{} ({}): {}", member.name, member.id, role_text(role)),
             )?;
@@ -755,7 +789,7 @@ impl HubDb {
             drop_machine(tx, &machine.id)?;
             audit(
                 tx,
-                &by.name,
+                &by,
                 "machine.remove",
                 &format!("{} ({})", machine.name, machine.id),
             )
@@ -772,7 +806,11 @@ impl HubDb {
                 params![machine, sharing_text(sharing)],
             )?;
             if changed > 0 {
-                audit(tx, machine, "machine.share", sharing_text(sharing))?;
+                let by = Actor {
+                    id: machine,
+                    name: machine,
+                };
+                audit(tx, by, "machine.share", sharing_text(sharing))?;
             }
             Ok(())
         })
@@ -780,21 +818,24 @@ impl HubDb {
 
     // --------------------------------------------------------- audit
 
-    pub fn audit(&self, actor: &str, action: &str, detail: &str) -> Result<()> {
-        audit(&self.lock(), actor, action, detail)
+    pub fn audit(&self, by: &MemberRef, action: &str, detail: &str) -> Result<()> {
+        audit(&self.lock(), by, action, detail)
     }
 
     pub fn audit_log(&self, by: &str) -> Result<Vec<AuditEntry>> {
         let conn = self.lock();
         acting_admin(&conn, by)?;
-        let mut statement = conn
-            .prepare("SELECT at_ms, actor, action, detail FROM audit ORDER BY id DESC LIMIT ?1")?;
+        let mut statement = conn.prepare(
+            "SELECT at_ms, actor, actor_id, action, detail
+             FROM audit ORDER BY id DESC LIMIT ?1",
+        )?;
         let rows = statement.query_map([AUDIT_SHOWN], |r| {
             Ok(AuditEntry {
                 at_ms: r.get(0)?,
                 actor: r.get(1)?,
-                action: r.get(2)?,
-                detail: r.get(3)?,
+                actor_id: r.get(2)?,
+                action: r.get(3)?,
+                detail: r.get(4)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -892,6 +933,45 @@ mod tests {
                 .iter()
                 .all(|i| i.id != late.id)
         );
+    }
+
+    #[test]
+    fn the_audit_log_tells_members_of_one_name_apart() {
+        let (db, owner, ..) = org();
+        let role = InviteCreateParams {
+            role: Some(Role::Admin),
+            uses: Some(2),
+            ..Default::default()
+        };
+        let (_, secret) = db.create_invite(&owner.id, &role).unwrap();
+        let ids = [(); 2].map(|()| db.claim(&secret, "Ana", None).unwrap().member.id);
+        for id in &ids {
+            db.create_invite(id, &InviteCreateParams::default())
+                .unwrap();
+        }
+        let log = db.audit_log(&owner.id).unwrap();
+        let made = |id: &String| {
+            let mut by = log.iter().filter(|e| e.actor_id.as_ref() == Some(id));
+            by.any(|e| e.action == "invite.create" && e.actor == "Ana")
+        };
+        assert!(ids.iter().all(made), "{log:?}");
+        assert!(log.iter().all(|e| e.actor_id.is_some()));
+    }
+
+    #[test]
+    fn a_hub_from_before_audit_ids_keeps_its_log() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        migrate(&mut conn, "hub", &MIGRATIONS[..1]).unwrap();
+        conn.execute(
+            "INSERT INTO audit (at_ms, actor, action, detail) VALUES (1, 'Ana', 'x', 'y')",
+            [],
+        )
+        .unwrap();
+        let db = HubDb::with(conn).unwrap();
+        let (owner, ..) = db.create_org("Acme", "Ana").unwrap();
+        let log = db.audit_log(&owner.id).unwrap();
+        let old = log.last().unwrap();
+        assert_eq!((old.actor.as_str(), &old.actor_id), ("Ana", &None));
     }
 
     #[test]

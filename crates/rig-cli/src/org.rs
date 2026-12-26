@@ -248,7 +248,11 @@ pub async fn org(client: &Client, command: OrgCommand) -> anyhow::Result<()> {
         }
         OrgCommand::Audit => {
             for entry in client.call::<AuditList>(()).await? {
-                println!("{}  {}  {}", entry.actor, entry.action, entry.detail);
+                let id = entry
+                    .actor_id
+                    .map(|id| format!(" ({id})"))
+                    .unwrap_or_default();
+                println!("{}{id}  {}  {}", entry.actor, entry.action, entry.detail);
             }
         }
     }

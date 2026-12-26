@@ -2,9 +2,15 @@
 
 export type AuditEntry = { at_ms: number, 
 /**
- * Who did it: a member's name, or `rig` on the hub itself.
+ * The name of the member who did it then. Members choose their names,
+ * and two may have the same.
  */
 actor: string, 
+/**
+ * The member's id; the machine's, for what a machine did by itself.
+ * Unset in entries older than this field.
+ */
+actor_id?: string, 
 /**
  * Such as `member.remove`.
  */

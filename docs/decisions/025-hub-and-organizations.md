@@ -127,6 +127,8 @@ projects hold scripts. So:
 - Members may use shared chats, projects, builds and jobs of the hub. Agents
   on the hub run as `rigd`'s user, so membership means shell access to the
   hub; the invite screen says so.
+- The audit log names the member's id next to their name: members choose
+  their names, and two may choose the same.
 - `admin` adds invites, revoking and audit; only `owner` changes roles.
 - `rig member remove` and `rig machine remove` revoke tokens and close live
   sockets at once, with what they were relaying and the jobs the member had

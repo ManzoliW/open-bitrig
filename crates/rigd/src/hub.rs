@@ -534,7 +534,7 @@ async fn connect(
         .and_then(Result::ok)
         .ok_or_else(|| RpcError::failed(format!("{name} did not connect back")))?;
     let detail = format!("{caller} to {name} ({})", target.id);
-    if let Err(e) = hub.db.audit(&member.name, "relay.open", &detail) {
+    if let Err(e) = hub.db.audit(&member, "relay.open", &detail) {
         tracing::error!("{e}");
     }
     Ok(socket)

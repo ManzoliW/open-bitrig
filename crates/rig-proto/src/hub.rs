@@ -435,8 +435,14 @@ method!(
 pub struct AuditEntry {
     #[ts(type = "number")]
     pub at_ms: u64,
-    /// Who did it: a member's name, or `rig` on the hub itself.
+    /// The name of the member who did it then. Members choose their names,
+    /// and two may have the same.
     pub actor: String,
+    /// The member's id; the machine's, for what a machine did by itself.
+    /// Unset in entries older than this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub actor_id: Option<String>,
     /// Such as `member.remove`.
     pub action: String,
     pub detail: String,
