@@ -25,7 +25,7 @@ use rig_proto::methods::{
 use rig_proto::rpc::{Notification, RpcError};
 use tokio::sync::{mpsc, oneshot};
 
-use crate::{ServerState, notification, sync};
+use crate::{ServerState, notification, principal, sync};
 
 /// How long to wait for a node to confirm a cancelled build ended.
 const CANCEL_WAIT: Duration = Duration::from_secs(20);
@@ -113,7 +113,7 @@ pub async fn schemes(
     state: &Arc<ServerState>,
     params: ProjectSchemesParams,
 ) -> Result<XcodeList, RpcError> {
-    let (node, client) = state.nodes.client(params.node.as_deref())?;
+    let (node, client) = state.nodes.client(params.node.as_deref()).await?;
     let (root, dir) = locate(state, &params.path).await?;
     let report = sync_to(state, &root, &node).await?;
     client
@@ -131,7 +131,7 @@ pub async fn start(
     params: BuildStartParams,
 ) -> Result<JobInfo, RpcError> {
     // Fail now, not in the job, when there is no node or no repository.
-    let (node, _) = state.nodes.client(params.node.as_deref())?;
+    let (node, _) = state.nodes.client(params.node.as_deref()).await?;
     let (root, dir) = locate(state, &params.path).await?;
     let title = format!(
         "{} ({})",
@@ -147,14 +147,14 @@ pub async fn start(
     );
     let state = Arc::clone(state);
     let id = info.id.clone();
-    tokio::spawn(async move {
+    tokio::spawn(principal::carry(async move {
         let (status, error) = match run(&state, &id, &node, &root, dir, params, cancel).await {
             Ok(status) => (status, None),
             Err(error) => (JobStatus::Failed, Some(error)),
         };
         state.nodes.unroute(&id);
         state.jobs.finish(&id, status, error);
-    });
+    }));
     Ok(info)
 }
 
@@ -170,8 +170,12 @@ async fn run(
     let Some(report) = sync_for_job(state, id, node, root, &mut cancel).await? else {
         return Ok(JobStatus::Cancelled);
     };
-    let (_, client) = state.nodes.client(Some(node)).map_err(|e| e.message)?;
-    let notes = state.nodes.route(id);
+    let (_, client) = state
+        .nodes
+        .client(Some(node))
+        .await
+        .map_err(|e| e.message)?;
+    let notes = state.nodes.route(node, id);
     client
         .call::<XcodeBuild>(XcodeBuildParams {
             job_id: id.to_owned(),

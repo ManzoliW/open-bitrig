@@ -96,7 +96,7 @@ pub async fn list(state: &ServerState, params: NodeParams) -> Result<Vec<Simulat
         && (params.node.is_some() || !state.nodes.is_empty() || !android);
     let mut sims = Vec::new();
     if ios {
-        let (node, client) = state.nodes.client(params.node.as_deref())?;
+        let (node, client) = state.nodes.client(params.node.as_deref()).await?;
         sims = node_sims(&node, &client).await?;
     }
     if android || platform == Some(PLATFORM_ANDROID) {
@@ -110,7 +110,7 @@ pub async fn boot(state: &ServerState, params: SimParams) -> Result<Simulator, R
     if android::is_local(state, params.node.as_deref(), params.simulator.as_deref()).await {
         return android::boot(state, params.simulator.as_deref()).await;
     }
-    let (node, client) = state.nodes.client(params.node.as_deref())?;
+    let (node, client) = state.nodes.client(params.node.as_deref()).await?;
     let sims = node_sims(&node, &client).await?;
     let mut chosen = sim::choose_for_run(&sims, params.simulator.as_deref()).map_err(failed)?;
     client
@@ -127,7 +127,7 @@ async fn looked_at(
     state: &ServerState,
     params: &SimParams,
 ) -> Result<(String, Arc<Client>, Simulator), RpcError> {
-    let (node, client) = state.nodes.client(params.node.as_deref())?;
+    let (node, client) = state.nodes.client(params.node.as_deref()).await?;
     let sims = node_sims(&node, &client).await?;
     let chosen = sim::choose_booted(&sims, params.simulator.as_deref()).map_err(failed)?;
     Ok((node, client, chosen))
@@ -366,7 +366,7 @@ pub async fn stream_start(
     if android::is_local(state, params.node.as_deref(), params.simulator.as_deref()).await {
         return android::stream_start(state, params.simulator.as_deref(), frames, local_id).await;
     }
-    let (node, client) = state.nodes.client(params.node.as_deref())?;
+    let (node, client) = state.nodes.client(params.node.as_deref()).await?;
     let sims = node_sims(&node, &client).await?;
     // A stream may start while the app's simulator is still booting, so
     // any simulator named is fine.
@@ -440,7 +440,7 @@ pub async fn run_start(
         }
         return android::run_start(state, params, target).await;
     }
-    let (node, client) = state.nodes.client(params.node.as_deref())?;
+    let (node, client) = state.nodes.client(params.node.as_deref()).await?;
     let (root, dir) = build::locate(state, &params.path).await?;
     let name = build::job_name(&params.build, &root, &dir);
     let project = root.to_string_lossy().into_owned();
@@ -516,7 +516,7 @@ pub(crate) fn spawn_run<W, F>(
     let previous = state.runs.lock().insert(key.clone(), info.id.clone());
     let state = Arc::clone(state);
     let id = info.id.clone();
-    tokio::spawn(async move {
+    tokio::spawn(crate::principal::carry(async move {
         if let Some(previous) = previous {
             replace(&state, &id, &previous).await;
         }
@@ -531,7 +531,7 @@ pub(crate) fn spawn_run<W, F>(
         if runs.get(&key) == Some(&id) {
             runs.remove(&key);
         }
-    });
+    }));
 }
 
 /// Stops the earlier run of the same project and waits for it to end.
@@ -570,7 +570,11 @@ async fn run(
     let Some(report) = build::sync_for_job(state, id, node, root, &mut cancel).await? else {
         return Ok(JobStatus::Cancelled);
     };
-    let (_, client) = state.nodes.client(Some(node)).map_err(|e| e.message)?;
+    let (_, client) = state
+        .nodes
+        .client(Some(node))
+        .await
+        .map_err(|e| e.message)?;
     let simulator = on.simulator;
     if on.displays.is_empty() {
         state.jobs.log(
@@ -597,7 +601,7 @@ async fn run(
             ),
         );
     }
-    let notes = state.nodes.route(id);
+    let notes = state.nodes.route(node, id);
     client
         .call::<SimctlRun>(SimctlRunParams {
             job_id: id.to_owned(),

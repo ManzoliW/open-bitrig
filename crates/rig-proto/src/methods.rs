@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use ts_rs::TS;
 
 pub use crate::audit::{AuditApp, AuditFinding, AuditReport, AuditSeverity, ProjectAudit};
+use crate::hub::{MemberRef, NodeMachine};
 
 /// A JSON-RPC method: its wire name and the shapes of its params and result.
 pub trait Method {
@@ -1057,6 +1058,11 @@ pub struct PairedNode {
     #[serde(flatten)]
     pub entry: NodeEntry,
     pub link: NodeLink,
+    /// Set for a machine of the organization, reached through the hub: its
+    /// entry has no address or fingerprint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub machine: Option<NodeMachine>,
 }
 
 /// A node advertising itself on the LAN.
@@ -1271,6 +1277,10 @@ pub struct JobInfo {
     pub node: String,
     /// One line for people, such as `HelloRig (Debug)`.
     pub title: String,
+    /// The member who started it, on a hub or a joined machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub started_by: Option<MemberRef>,
     pub status: JobStatus,
     /// Unix time in milliseconds.
     #[ts(type = "number")]

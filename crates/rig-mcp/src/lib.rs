@@ -1163,6 +1163,7 @@ mod tests {
             platform: "ios".into(),
         };
         let job = |id: &str, duo: bool| JobInfo {
+            started_by: None,
             id: id.into(),
             kind: "run".into(),
             project: "/p".into(),

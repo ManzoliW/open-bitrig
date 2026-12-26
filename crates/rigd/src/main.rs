@@ -119,10 +119,12 @@ async fn run(args: &Args) -> anyhow::Result<()> {
         .with_ui_dir(ui_dir)
         .with_loopback_only(bind.is_loopback())
         .with_node_config(config.node.clone())
+        .with_hub(config.hub.clone())
+        .context("loading the hub")?
         .with_discovery(discovery);
     let state = Arc::new(state);
     if let Err(e) = state.start().await {
-        tracing::error!("cannot open the node listener: {}", e.message);
+        tracing::error!("cannot open rigd's other listeners: {}", e.message);
     }
     rigd::serve(listener, Arc::clone(&state), shutdown).await?;
     state.agents().kill_all();

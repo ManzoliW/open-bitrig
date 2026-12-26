@@ -15,7 +15,7 @@ use crate::ServerState;
 
 pub async fn run(state: &Arc<ServerState>, params: SyncRunParams) -> Result<SyncReport, RpcError> {
     let started = Instant::now();
-    let (node, client) = state.nodes.client(params.node.as_deref())?;
+    let (node, client) = state.nodes.client(params.node.as_deref()).await?;
     let dir =
         std::path::absolute(&params.path).map_err(|e| RpcError::invalid_params(e.to_string()))?;
     let root = crate::build::checkout_root(state, &dir).await?;

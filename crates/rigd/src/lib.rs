@@ -7,6 +7,7 @@
 
 use std::collections::HashMap;
 use std::future::Future;
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, OnceLock, RwLock};
@@ -14,7 +15,8 @@ use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::extract::State;
-use axum::extract::ws::{CloseFrame, Message as WsMessage, Utf8Bytes, WebSocket, WebSocketUpgrade};
+use axum::extract::connect_info::ConnectInfo;
+use axum::extract::ws::{CloseFrame, Message as WsMessage, WebSocket, WebSocketUpgrade};
 use axum::response::Response as HttpResponse;
 use axum::routing::get;
 use base64::Engine;
@@ -22,12 +24,14 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use futures_util::{SinkExt, StreamExt};
 use rig_agent::Event;
 use rig_core::auth::{AuthError, TokenStore};
-use rig_core::config::NodeConfig;
+use rig_core::config::{HubConfig, NodeConfig};
 use rig_core::projects::{ProjectStore, ProjectsError};
 use rig_core::sync::{NodeStore, Upload};
 use rig_core::tls::Identity;
+use rig_core::wire::{Duplex, Gone, PING_EVERY, Wire};
 use rig_core::worktree;
 use rig_proto::frame::{FrameKind, decode_frame};
+use rig_proto::hub::{InviteClaim, MemberRef};
 use rig_proto::methods::{
     AGENT_DIFF_MAX_PATCH, AgentAttach, AgentAttachResult, AgentCommit, AgentCommitParams,
     AgentDetach, AgentDiff, AgentDiscard, AgentDiscardParams, AgentExit, AgentExitParams,
@@ -67,12 +71,19 @@ pub mod codex;
 pub mod discovery;
 pub mod env;
 pub mod events;
+pub mod hub;
 pub mod jobs;
+pub mod joined;
 pub mod node_server;
 pub mod nodes;
+mod people;
+pub mod principal;
 mod providers;
+mod sessions;
 pub mod sim;
 pub mod sync;
+mod throttle;
+mod tickets;
 pub mod ui;
 mod worktree_files;
 mod worktree_search;
@@ -83,12 +94,21 @@ use events::Events;
 use jobs::Jobs;
 use node_server::NodeListener;
 use nodes::Nodes;
+use principal::{Caller, Principal};
+use sessions::{Parties, Session, Sessions};
 
 /// How long a new connection has to send `auth`.
 pub const AUTH_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// WebSocket close code for a policy violation (RFC 6455 §7.4.1).
 const CLOSE_POLICY: u16 = 1008;
+
+/// Connections from other machines that may be authenticating at once; more
+/// wait. It bounds the memory strangers can make rigd use.
+const KNOCKING: usize = 128;
+
+/// Time a connection that is ending has to take its last messages.
+const LINGER: Duration = Duration::from_secs(5);
 
 /// What every connection handler shares.
 pub struct ServerState {
@@ -120,6 +140,12 @@ pub struct ServerState {
     runs: sim::Runs,
     codex_worktree_lock: tokio::sync::Mutex<()>,
     chat_worktrees: RwLock<HashMap<PathBuf, (PathBuf, String)>>,
+    // Organizations (docs/decisions/025): one of these two at most.
+    hub: Option<hub::Hub>,
+    joined: joined::Joined,
+    sessions: Sessions,
+    throttle: throttle::Throttle,
+    knocking: tokio::sync::Semaphore,
 }
 
 /// Errors from setting up a [`ServerState`].
@@ -129,6 +155,10 @@ pub enum StateError {
     Projects(#[from] ProjectsError),
     #[error("cannot load the paired nodes: {0}")]
     Nodes(String),
+    #[error("cannot load this machine's organization: {0}")]
+    Joined(String),
+    #[error("cannot start the hub: {0}")]
+    Hub(String),
 }
 
 impl ServerState {
@@ -160,6 +190,11 @@ impl ServerState {
             runs: sim::Runs::default(),
             codex_worktree_lock: tokio::sync::Mutex::new(()),
             chat_worktrees: RwLock::new(HashMap::new()),
+            hub: None,
+            joined: joined::Joined::load(&home).map_err(StateError::Joined)?,
+            sessions: Sessions::default(),
+            throttle: throttle::Throttle::default(),
+            knocking: tokio::sync::Semaphore::new(KNOCKING),
             name,
             home,
             ui_dir: None,
@@ -172,6 +207,19 @@ impl ServerState {
     pub fn with_node_config(mut self, config: NodeConfig) -> Self {
         self.node_config = config;
         self
+    }
+
+    /// Makes this rigd a hub if `config` says so.
+    pub fn with_hub(mut self, config: HubConfig) -> Result<Self, StateError> {
+        if config.enabled {
+            self.hub = Some(hub::Hub::open(&self.home, config).map_err(StateError::Hub)?);
+        }
+        Ok(self)
+    }
+
+    /// Where people open this hub, once it has started.
+    pub fn public_url(&self) -> Option<String> {
+        Some(self.hub.as_ref()?.public()?.to_string())
     }
 
     /// LAN discovery to use (off by default).
@@ -207,15 +255,30 @@ impl ServerState {
         self
     }
 
-    /// Starts background work: links to paired nodes, and the node listener
-    /// if a machine is paired with this one.
+    /// Starts background work: links to paired nodes and to the hub, the
+    /// node listener if other machines connect to this one, and the hub.
     pub async fn start(self: &Arc<Self>) -> Result<(), RpcError> {
         push_node_changes(self);
+        let weak = Arc::downgrade(self);
+        self.nodes.set_dial(Box::new(move |machine, member| {
+            let weak = weak.clone();
+            Box::pin(async move {
+                let state = weak
+                    .upgrade()
+                    .ok_or_else(|| RpcError::internal("rigd is stopping"))?;
+                if state.hub.is_some() {
+                    hub::tunnel(&state, &machine, member).await
+                } else {
+                    joined::tunnel(&state, &machine).await
+                }
+            })
+        }));
         self.nodes.start_links();
+        joined::start(self);
         if node_server::has_peers(self) {
             node_server::ensure_listening(self).await?;
         }
-        Ok(())
+        hub::start(self).await
     }
 
     fn tokens(&self) -> std::sync::RwLockReadGuard<'_, TokenStore> {
@@ -297,50 +360,63 @@ pub async fn serve(
 }
 
 async fn rpc_upgrade(ws: WebSocketUpgrade, State(state): State<Arc<ServerState>>) -> HttpResponse {
-    ws.on_upgrade(move |socket| handle_socket(socket, state, Origin::Local))
+    ws.on_upgrade(move |socket| handle_socket(socket, state, Origin::Local, None))
 }
 
 pub(crate) async fn node_rpc_upgrade(
     ws: WebSocketUpgrade,
     State(state): State<Arc<ServerState>>,
+    ConnectInfo(from): ConnectInfo<node_server::PeerAddr>,
 ) -> HttpResponse {
-    ws.on_upgrade(move |socket| handle_socket(socket, state, Origin::Node))
+    let ip = Some(from.0.ip());
+    ws.on_upgrade(move |socket| handle_socket(socket, state, Origin::Node, ip))
 }
 
-/// Which listener a connection came in on.
+/// Which listener a connection came in on. It decides which tokens count;
+/// what the caller may do is up to the [`Principal`] the token stands for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Origin {
     /// The loopback listener: this machine's app, browser and CLI.
     Local,
-    /// The TLS node listener: paired machines (and machines pairing).
+    /// The TLS node listener: paired machines and machines pairing, and on a
+    /// hub joined machines and their members.
     Node,
+    /// A hub's listener for people.
+    People,
 }
 
-impl Origin {
-    /// Methods each listener serves. Paired machines get only what a build
-    /// node needs; pairing and node management stay local.
-    fn allows(self, method: &str) -> bool {
-        const NODE_ONLY: [&str; 15] = [
-            SyncManifest::NAME,
-            SyncBegin::NAME,
-            SyncCommit::NAME,
-            XcodeListMethod::NAME,
-            XcodeBuild::NAME,
-            XcodeCancel::NAME,
-            SimctlList::NAME,
-            SimctlBoot::NAME,
-            SimctlScreenshot::NAME,
-            SimctlStreamStart::NAME,
-            SimctlStreamStop::NAME,
-            SimctlRun::NAME,
-            SimctlDuo::NAME,
-            SimctlSnapshot::NAME,
-            SimctlAct::NAME,
-        ];
-        match self {
-            Origin::Local => !NODE_ONLY.contains(&method),
-            Origin::Node => NODE_ONLY.contains(&method) || method == NodeInfoMethod::NAME,
-        }
+/// The server's side of a socket.
+fn accepted(socket: WebSocket) -> Duplex {
+    let (sink, stream) = socket.split();
+    let sink = sink.sink_map_err(|_| Gone).with(|wire: Wire| {
+        std::future::ready(Ok::<_, Gone>(match wire {
+            Wire::Text(text) => WsMessage::Text(text.into()),
+            Wire::Binary(bytes) => WsMessage::Binary(bytes.into()),
+            Wire::Ping => WsMessage::Ping(Vec::new().into()),
+            Wire::Pong => WsMessage::Pong(Vec::new().into()),
+            Wire::Close(frame) => WsMessage::Close(frame.map(|(code, reason)| CloseFrame {
+                code,
+                reason: reason.into(),
+            })),
+        }))
+    });
+    let stream = stream
+        .take_while(|message| std::future::ready(message.is_ok()))
+        .filter_map(|message| {
+            std::future::ready(message.ok().map(|message| match message {
+                WsMessage::Text(text) => Wire::Text(text.to_string()),
+                WsMessage::Binary(bytes) => Wire::Binary(bytes.to_vec()),
+                // axum answers pings itself.
+                WsMessage::Ping(_) => Wire::Ping,
+                WsMessage::Pong(_) => Wire::Pong,
+                WsMessage::Close(frame) => {
+                    Wire::Close(frame.map(|f| (f.code, f.reason.to_string())))
+                }
+            }))
+        });
+    Duplex {
+        sink: Box::pin(sink),
+        stream: Box::pin(stream),
     }
 }
 
@@ -359,9 +435,9 @@ struct Connection {
     codex_out: mpsc::Sender<String>,
     /// Tasks forwarding agent output to this client, by session id.
     attached: HashMap<String, JoinHandle<()>>,
-    origin: Origin,
-    /// Name of the token the client used: `local`, or `node:<name>`.
-    peer: String,
+    principal: Principal,
+    /// Its entry in [`Sessions`], for a member's connection.
+    session: Option<u64>,
     uploads: HashMap<u32, UploadSlot>,
     next_stream: u32,
     /// Builds this peer started here, by job id; dropping one cancels it.
@@ -417,49 +493,95 @@ impl Connection {
 /// Frames waiting for the socket, per connection.
 const FRAME_BACKLOG: usize = 2;
 
-async fn handle_socket(mut socket: WebSocket, state: Arc<ServerState>, origin: Origin) {
-    let peer =
-        match tokio::time::timeout(AUTH_TIMEOUT, authenticate(&mut socket, &state, origin)).await {
-            Ok(Some(name)) => {
-                tracing::debug!(client = name, ?origin, "client authenticated");
-                name
-            }
-            Ok(None) => return,
-            Err(_) => {
-                tracing::debug!("client did not authenticate in time");
-                refuse(&mut socket, None).await;
-                return;
-            }
+/// Serves one accepted socket. `ip` is the other machine's address, unless
+/// the client is on this one.
+async fn handle_socket(
+    socket: WebSocket,
+    state: Arc<ServerState>,
+    origin: Origin,
+    ip: Option<IpAddr>,
+) {
+    let mut socket = accepted(socket);
+    let entering = async {
+        let _slot = match ip {
+            Some(_) => state.knocking.acquire().await.ok(),
+            None => None,
         };
+        authenticate(&mut socket, &state, origin, ip).await
+    };
+    let principal = match tokio::time::timeout(AUTH_TIMEOUT, entering).await {
+        Ok(Some(principal)) => principal,
+        Ok(None) => return,
+        Err(_) => {
+            tracing::debug!("client did not authenticate in time");
+            let _ = tokio::time::timeout(LINGER, refuse(&mut socket, None)).await;
+            return;
+        }
+    };
+    match principal {
+        Principal::Machine { id, owner } => hub::serve_machine(state, socket, id, owner).await,
+        Principal::Member(member) => {
+            let session = state.sessions.open(Parties::member(&member.id));
+            let principal = Principal::Member(member);
+            // Removed since the token was checked?
+            if hub::still_valid(&state, &principal) {
+                let socket = socket.ending_when_idle();
+                answer(socket, state, principal, Some(session), true).await;
+            }
+        }
+        principal => answer(socket, state, principal, None, false).await,
+    }
+}
 
-    let (mut sink, mut stream) = socket.split();
+/// Answers an authenticated client until it leaves, or until its `session`
+/// is ended.
+async fn answer(
+    socket: Duplex,
+    state: Arc<ServerState>,
+    principal: Principal,
+    session: Option<Session>,
+    ping: bool,
+) {
+    let Duplex {
+        mut sink,
+        mut stream,
+    } = socket;
     let (out, mut outbox) = mpsc::unbounded_channel::<String>();
     let (codex_out, mut codex_box) = mpsc::channel::<String>(8);
     let (frames, mut frame_box) = mpsc::channel::<Vec<u8>>(FRAME_BACKLOG);
-    let writer = tokio::spawn(async move {
+    let (cut, mut is_cut) = tokio::sync::oneshot::channel::<()>();
+    let mut writer = tokio::spawn(async move {
+        let mut pings = tokio::time::interval(PING_EVERY);
+        let mut goodbye = None;
         loop {
             let message = tokio::select! {
                 // Text first: replies and logs matter more than images.
                 biased;
+                Ok(()) = &mut is_cut => {
+                    goodbye = Some((CLOSE_POLICY, "access removed".to_owned()));
+                    break;
+                }
                 text = outbox.recv() => match text {
-                    Some(text) => WsMessage::Text(text.into()),
+                    Some(text) => Wire::Text(text),
                     None => break,
                 },
-                Some(text) = codex_box.recv() => WsMessage::Text(text.into()),
-                Some(frame) = frame_box.recv() => WsMessage::Binary(frame.into()),
+                Some(text) = codex_box.recv() => Wire::Text(text),
+                _ = pings.tick(), if ping => Wire::Ping,
+                Some(frame) = frame_box.recv() => Wire::Binary(frame),
             };
             if sink.send(message).await.is_err() {
                 break;
             }
         }
+        let _ = sink.send(Wire::Close(goodbye)).await;
         let _ = sink.close().await;
     });
     let mut conn = Connection {
         out,
         codex_out,
         attached: HashMap::new(),
-        origin,
-        peer,
+        principal,
+        session: session.as_ref().map(|s| s.id),
         uploads: HashMap::new(),
         next_stream: 1,
         builds: HashMap::new(),
@@ -473,113 +595,254 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<ServerState>, origin: O
         search: worktree_search::Running::default(),
         listing: worktree_search::Running::default(),
     };
-    if origin == Origin::Local {
+    match &conn.principal {
         // Every authenticated local client hears about every job and every
-        // change to the agent, project and node lists; nodes do not.
-        conn.forwards = vec![
-            forward(state.jobs.subscribe(), conn.out.clone(), "job"),
-            forward(state.events.subscribe(), conn.out.clone(), "workspace"),
-        ];
+        // change to the agent, project, node and member lists.
+        Principal::Local => {
+            conn.forwards = vec![
+                forward(state.jobs.subscribe(), conn.out.clone(), "job", Some),
+                forward(
+                    state.events.subscribe(),
+                    conn.out.clone(),
+                    "workspace",
+                    |(_, text)| Some(text),
+                ),
+            ];
+        }
+        Principal::Member(_) => {
+            conn.forwards = vec![
+                forward(state.jobs.subscribe(), conn.out.clone(), "job", Some),
+                forward(
+                    state.events.subscribe(),
+                    conn.out.clone(),
+                    "workspace",
+                    |(name, text)| {
+                        principal::EVENTS_FOR_MEMBERS
+                            .contains(&name)
+                            .then_some(text)
+                    },
+                ),
+            ];
+        }
+        Principal::Peer { .. } | Principal::Machine { .. } => {}
     }
 
-    while let Some(Ok(message)) = stream.next().await {
-        let text = match message {
-            WsMessage::Text(text) => text,
-            WsMessage::Close(_) => break,
-            WsMessage::Binary(bytes) => {
-                receive_frame(&mut conn, &bytes);
-                continue;
+    let serving = async {
+        while let Some(message) = stream.next().await {
+            let text = match message {
+                Wire::Text(text) => text,
+                Wire::Close(_) => return false,
+                Wire::Binary(bytes) => {
+                    receive_frame(&mut conn, &bytes);
+                    continue;
+                }
+                Wire::Ping | Wire::Pong => continue,
+            };
+            match serde_json::from_str::<Message>(&text) {
+                Ok(Message::Request(request)) if searches(&state, &conn, &request) => {
+                    start_search(&state, &mut conn, request);
+                }
+                Ok(Message::Request(request)) => {
+                    let member_change = request.method.starts_with("member.");
+                    let caller = Caller {
+                        member: acting_member(&state, &conn),
+                        session: conn.session,
+                    };
+                    let work = dispatch(&state, &mut conn, request);
+                    let reply = principal::acting_for(caller, work).await;
+                    conn.send(&reply);
+                    // Members can remove themselves, or give up a role.
+                    if member_change && !hub::still_valid(&state, &conn.principal) {
+                        return false;
+                    }
+                }
+                Ok(Message::Notification(_) | Message::Response(_)) => {}
+                Err(e) => conn.send(&Response::err(None, RpcError::parse(e.to_string()))),
             }
-            // axum answers pings itself.
-            WsMessage::Ping(_) | WsMessage::Pong(_) => continue,
-        };
-        match serde_json::from_str::<Message>(&text) {
-            Ok(Message::Request(request)) if searches(&state, &conn, &request) => {
-                start_search(&state, &mut conn, request);
-            }
-            Ok(Message::Request(request)) => {
-                let reply = dispatch(&state, &mut conn, request).await;
-                conn.send(&reply);
-            }
-            Ok(Message::Notification(_) | Message::Response(_)) => {}
-            Err(e) => conn.send(&Response::err(None, RpcError::parse(e.to_string()))),
         }
+        false
+    };
+    let ended = async {
+        match session {
+            Some(mut session) => session.ended().await,
+            None => std::future::pending().await,
+        }
+        true
+    };
+    // This also ends a request in the middle.
+    let removed = tokio::select! {
+        removed = ended => removed,
+        removed = serving => removed,
+    };
+    if removed {
+        tracing::info!("closed a connection whose access was removed");
+        let _ = cut.send(());
     }
     drop(conn);
-    let _ = writer.await;
+    if tokio::time::timeout(LINGER, &mut writer).await.is_err() {
+        writer.abort();
+    }
 }
 
-/// Reads the first message; returns the token's name if it is a valid
-/// `auth`. On the node listener a `pair.claim` is answered instead, and the
-/// socket closed.
+/// The member a connection's work is for, if any: on the hub and on joined
+/// machines, this machine's own programs act for its member.
+fn acting_member(state: &ServerState, conn: &Connection) -> Option<MemberRef> {
+    match &conn.principal {
+        Principal::Local if !on_this_machine(state, conn) => None,
+        Principal::Local => match &state.hub {
+            Some(hub) => hub.local_member(),
+            None => state.joined.member(),
+        },
+        Principal::Peer { member, .. } => member.clone(),
+        Principal::Member(member) => Some(MemberRef {
+            id: member.id.clone(),
+            name: member.name.clone(),
+        }),
+        Principal::Machine { .. } => None,
+    }
+}
+
+/// Reads the first message; returns whom the client is if it is a valid
+/// `auth`. A `pair.claim` (on the node listener) or an `invite.claim` (on a
+/// hub) is answered instead, and the socket closed.
 async fn authenticate(
-    socket: &mut WebSocket,
+    socket: &mut Duplex,
     state: &ServerState,
     origin: Origin,
-) -> Option<String> {
-    let request = match socket.recv().await {
-        Some(Ok(WsMessage::Text(text))) => serde_json::from_str::<Request>(&text).ok(),
+    ip: Option<IpAddr>,
+) -> Option<Principal> {
+    let request = match socket.next_message().await {
+        Some(Wire::Text(text)) => serde_json::from_str::<Request>(&text).ok(),
         _ => None,
     };
     let Some(request) = request else {
         refuse(socket, None).await;
         return None;
     };
-    if origin == Origin::Node && request.method == PairClaim::NAME {
-        let reply = match parse_params::<PairClaimParams>(&request) {
-            Ok(params) => match node_server::claim(state, &params) {
-                Ok((_, result)) => to_value(result).map(|v| Response::ok(request.id.clone(), v)),
-                Err(e) => Err(e),
-            },
-            Err(e) => Err(e),
-        };
-        match reply {
-            Ok(response) => {
-                let _ = send(socket, &response).await;
-                let _ = socket.send(WsMessage::Close(None)).await;
+    let claims = match request.method.as_str() {
+        PairClaim::NAME => origin == Origin::Node,
+        InviteClaim::NAME => origin != Origin::Local && state.hub.is_some(),
+        _ => false,
+    };
+    if claims {
+        match claim(state, &request, origin, ip) {
+            Ok(value) => {
+                let _ = send(socket, &Response::ok(request.id, value)).await;
+                let _ = socket.sink.send(Wire::Close(None)).await;
             }
             Err(e) if e.code == rig_proto::rpc::code::UNAUTHORIZED => {
                 refuse(socket, Some(request)).await;
             }
             Err(e) => {
                 let _ = send(socket, &Response::err(Some(request.id), e)).await;
+                let _ = socket.sink.send(Wire::Close(None)).await;
             }
         }
         return None;
     }
-    let name = (request.method == Auth::NAME)
+    let principal = (request.method == Auth::NAME)
         .then(|| parse_params::<AuthParams>(&request).ok())
         .flatten()
-        .and_then(|params| state.tokens().verify(&params.token).map(str::to_owned))
-        // Over the network, only tokens given to paired machines count.
-        .filter(|name| origin == Origin::Local || name.starts_with(node_server::PEER_PREFIX));
-    let Some(name) = name else {
+        .and_then(|params| who(state, origin, &params.token));
+    let Some(principal) = principal else {
         tracing::warn!("refused a connection with a missing or wrong token");
+        if let Some(ip) = ip {
+            state.throttle.failed(ip, Instant::now());
+        }
         refuse(socket, Some(request)).await;
         return None;
     };
+    tracing::debug!(?origin, "client authenticated");
     let result = AuthResult {
         protocol_version: rig_proto::PROTOCOL_VERSION,
     };
     send(socket, &Response::ok(request.id, result)).await.ok()?;
-    Some(name)
+    Some(principal)
+}
+
+/// Whom `token` stands for on this listener.
+fn who(state: &ServerState, origin: Origin, token: &str) -> Option<Principal> {
+    // This machine's tokens. The local one opens agents, so it counts on
+    // its own listener only, and that listener takes no other.
+    let name = state.tokens().verify(token).map(str::to_owned);
+    match (origin, name) {
+        (Origin::Local, name) => {
+            return (name.as_deref() == Some("local")).then_some(Principal::Local);
+        }
+        (Origin::Node, Some(name)) if name.starts_with(node_server::PEER_PREFIX) => {
+            return Some(Principal::Peer { name, member: None });
+        }
+        _ => {}
+    }
+    hub::verify(state.hub.as_ref()?, token)
+        // Machines come in over pinned TLS only.
+        .filter(|p| origin == Origin::Node || matches!(p, Principal::Member(_)))
+}
+
+/// Trades a one-time secret for a token, unless this address has been
+/// guessing.
+fn claim(
+    state: &ServerState,
+    request: &Request,
+    origin: Origin,
+    ip: Option<IpAddr>,
+) -> Result<serde_json::Value, RpcError> {
+    let now = Instant::now();
+    if ip.is_some_and(|ip| state.throttle.blocked(ip, now)) {
+        tracing::warn!("refused a claim: too many wrong secrets from that address");
+        return Err(RpcError::failed("too many attempts; wait a minute"));
+    }
+    let result = if request.method == PairClaim::NAME {
+        parse_params::<PairClaimParams>(request)
+            .and_then(|p| node_server::claim(state, &p))
+            .and_then(|(_, claimed)| to_value(claimed))
+    } else {
+        parse_params(request)
+            .and_then(|p| hub::claim(state, &p, origin == Origin::Node))
+            .and_then(to_value)
+    };
+    if let (Err(e), Some(ip)) = (&result, ip)
+        && e.code == rig_proto::rpc::code::UNAUTHORIZED
+    {
+        state.throttle.failed(ip, now);
+    }
+    result
 }
 
 /// Sends `unauthorized` (to the request, if there was one) and closes.
-async fn refuse(socket: &mut WebSocket, request: Option<Request>) {
+async fn refuse(socket: &mut Duplex, request: Option<Request>) {
     let reply = Response::err(request.map(|r| r.id), RpcError::unauthorized());
     let _ = send(socket, &reply).await;
     let _ = socket
-        .send(WsMessage::Close(Some(CloseFrame {
-            code: CLOSE_POLICY,
-            reason: Utf8Bytes::from_static("unauthorized"),
-        })))
+        .sink
+        .send(Wire::Close(Some((CLOSE_POLICY, "unauthorized".to_owned()))))
         .await;
 }
 
 /// Whether the client can only be a program of this computer.
 fn on_this_machine(state: &ServerState, conn: &Connection) -> bool {
-    state.loopback_only && conn.origin == Origin::Local && conn.peer == "local"
+    state.loopback_only && conn.principal == Principal::Local
+}
+
+/// Whether `path` is in an open project or in a worktree made here: all of
+/// this machine that members may name.
+async fn in_a_project(state: &ServerState, path: &str) -> bool {
+    let Ok(path) = dunce::canonicalize(path) else {
+        return false;
+    };
+    let mut roots: Vec<PathBuf> = state
+        .chat_worktrees
+        .read()
+        .unwrap_or_else(|p| p.into_inner())
+        .keys()
+        .cloned()
+        .collect();
+    let projects = state.projects.lock().await.list();
+    roots.extend(projects.into_iter().map(|p| p.path.into()));
+    roots.extend(state.agents.list().into_iter().map(|a| a.worktree.into()));
+    roots
+        .iter()
+        .any(|root| dunce::canonicalize(root).is_ok_and(|root| path.starts_with(root)))
 }
 
 /// Requests that may take seconds in a large project. The others on a
@@ -642,17 +905,35 @@ async fn find_text(
 async fn dispatch(state: &Arc<ServerState>, conn: &mut Connection, request: Request) -> Response {
     tracing::debug!(method = request.method, "call");
     let id = request.id.clone();
-    if !conn.origin.allows(&request.method) {
+    if !conn.principal.allows(&request.method) {
         return Response::err(Some(id), RpcError::method_not_found(&request.method));
     }
-    // Origin::Local identifies the normal listener, which may be configured
-    // on a non-loopback interface. Never expose the bridge on that listener.
+    // Principal::Local comes in on the normal listener, which may be
+    // configured on a non-loopback interface. Never expose the bridge, or
+    // the organization's keys, on that listener.
+    let org = principal::is_org_method(&request.method);
+    let may_be_remote = org && conn.principal != Principal::Local;
     if (request.method.starts_with("codex.")
         || request.method.starts_with("worktree.")
-        || request.method == ProviderDetect::NAME)
+        || request.method == ProviderDetect::NAME
+        || org)
+        && !may_be_remote
         && !on_this_machine(state, conn)
     {
         return Response::err(Some(id), RpcError::method_not_found(&request.method));
+    }
+    if conn.principal.must_stay_in_projects(&request.method) {
+        let path = request.params.get("path").and_then(|p| p.as_str());
+        if !in_a_project(state, path.unwrap_or_default()).await {
+            let error = RpcError::forbidden("open a project of the hub; that folder is not in one");
+            return Response::err(Some(id), error);
+        }
+    }
+    if org {
+        return match hub::call(state, &conn.principal, &request).await {
+            Ok(value) => Response::ok(id, value),
+            Err(error) => Response::err(Some(id), error),
+        };
     }
     let result = match request.method.as_str() {
         NodeInfoMethod::NAME => to_value(state.node_info()),
@@ -1049,7 +1330,7 @@ async fn dispatch(state: &Arc<ServerState>, conn: &mut Connection, request: Requ
             .and_then(|p| state.jobs.get(&p.job_id))
             .and_then(to_value),
         XcodeListMethod::NAME => match parse_params::<XcodeListParams>(&request) {
-            Ok(p) => build::node_list(state, &conn.peer, p)
+            Ok(p) => build::node_list(state, conn.principal.peer_name(), p)
                 .await
                 .and_then(to_value),
             Err(e) => Err(e),
@@ -1063,7 +1344,8 @@ async fn dispatch(state: &Arc<ServerState>, conn: &mut Connection, request: Requ
                 )));
             }
             let id = p.job_id.clone();
-            let cancel = build::node_build(state, conn.out.clone(), &conn.peer, p)?;
+            let peer = conn.principal.peer_name();
+            let cancel = build::node_build(state, conn.out.clone(), peer, p)?;
             conn.builds.insert(id, cancel);
             to_value(())
         }),
@@ -1166,7 +1448,8 @@ async fn dispatch(state: &Arc<ServerState>, conn: &mut Connection, request: Requ
                 )));
             }
             let id = p.job_id.clone();
-            let cancel = sim::node_run(state, conn.out.clone(), &conn.peer, p)?;
+            let peer = conn.principal.peer_name();
+            let cancel = sim::node_run(state, conn.out.clone(), peer, p)?;
             conn.builds.insert(id, cancel);
             to_value(())
         }),
@@ -1294,7 +1577,7 @@ async fn sync_manifest(
     p: SyncFilesParams,
 ) -> Result<SyncManifestResult, RpcError> {
     let store = state.sync_store.clone();
-    let peer = rig_core::sync::peer_folder(&conn.peer);
+    let peer = rig_core::sync::peer_folder(conn.principal.peer_name());
     blocking(move || {
         store
             .missing(&peer, &p.project, &p.files)
@@ -1310,7 +1593,7 @@ async fn sync_begin(
     p: SyncFilesParams,
 ) -> Result<SyncBeginResult, RpcError> {
     let store = state.sync_store.clone();
-    let peer = rig_core::sync::peer_folder(&conn.peer);
+    let peer = rig_core::sync::peer_folder(conn.principal.peer_name());
     let upload =
         blocking(move || store.begin(&peer, &p.project, p.files).map_err(sync_error)).await?;
     let stream = conn.new_stream_id();
@@ -1324,7 +1607,7 @@ async fn sync_commit(
     conn: &mut Connection,
     p: SyncCommitParams,
 ) -> Result<SyncCommitResult, RpcError> {
-    let peer = rig_core::sync::peer_folder(&conn.peer);
+    let peer = rig_core::sync::peer_folder(conn.principal.peer_name());
     let upload = match p.stream {
         None => None,
         Some(stream) => match conn.uploads.remove(&stream) {
@@ -1614,17 +1897,20 @@ fn attach(
     })
 }
 
-/// Sends every notification `events` carries to a client.
-fn forward(
-    mut events: broadcast::Receiver<Arc<str>>,
+/// Sends the notifications that `pick` lets through to a client.
+fn forward<E: Clone + Send + 'static>(
+    mut events: broadcast::Receiver<E>,
     out: mpsc::UnboundedSender<String>,
     what: &'static str,
+    pick: fn(E) -> Option<Arc<str>>,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
         loop {
             match events.recv().await {
-                Ok(text) => {
-                    if out.send(text.to_string()).is_err() {
+                Ok(event) => {
+                    if let Some(text) = pick(event)
+                        && out.send(text.to_string()).is_err()
+                    {
                         return;
                     }
                 }
@@ -1647,9 +1933,9 @@ fn parse_params<P: DeserializeOwned>(request: &Request) -> Result<P, RpcError> {
         .map_err(|e| RpcError::invalid_params(e.to_string()))
 }
 
-async fn send(socket: &mut WebSocket, message: &impl Serialize) -> Result<(), axum::Error> {
+async fn send(socket: &mut Duplex, message: &impl Serialize) -> Result<(), Gone> {
     let text = serde_json::to_string(message).expect("protocol types always serialize");
-    socket.send(WsMessage::Text(text.into())).await
+    socket.send_text(text).await
 }
 
 #[cfg(test)]
@@ -1830,6 +2116,7 @@ mod tests {
                 fingerprint: "3ae4bfb44dc8fae5".to_owned(),
             },
             link: NodeLink::Connecting,
+            machine: None,
         }];
         assert!(is_paired(&found("192.168.100.9", "3ae4bfb4"), &paired));
         // An older rigd's announcement, still cached, at the same address.

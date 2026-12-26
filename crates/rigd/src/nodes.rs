@@ -1,17 +1,29 @@
-//! The PC side of node links: paired nodes in `~/.rig/nodes.toml`, and one
-//! task per node keeping a pinned TLS connection open.
+//! The machines this `rigd` can build and run on.
+//!
+//! - **Paired nodes** (decision 004), in `~/.rig/nodes.toml`, with one task
+//!   per node keeping a pinned TLS connection open.
+//! - **Machines of the organization** (decision 025). On the hub they are
+//!   the machines that joined it; on a joined machine, the others the hub
+//!   says its owner may use. Their connections go through the hub and are
+//!   opened when needed, one per member, so the far end always knows for
+//!   whom it works.
+//!
+//! Both are used alike: ask [`Nodes::client`] for a connection by name.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
+use futures_util::future::BoxFuture;
 use rig_core::auth::write_private_bytes;
 use rig_core::client::{Client, ClientError};
 use rig_core::pairing;
 use rig_core::tls::Pin;
+use rig_proto::hub::{Access, Machine, MemberRef, NodeMachine};
 use rig_proto::methods::{
     NodeAddParams, NodeEntry, NodeInfoMethod, NodeLink, PairClaim, PairClaimParams, PairedNode,
+    TARGET_IOS_SIM,
 };
 use rig_proto::rpc::{Notification, RpcError};
 use serde::{Deserialize, Serialize};
@@ -19,6 +31,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
 use crate::discovery::Discovery;
+use crate::principal;
 
 pub const NODES_FILE: &str = "nodes.toml";
 
@@ -27,6 +40,9 @@ const BACKOFF_START: Duration = Duration::from_secs(1);
 const BACKOFF_MAX: Duration = Duration::from_secs(30);
 /// Time allowed to reach a node before giving up on one attempt.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// A connection through the hub that nothing has used for this long, seen
+/// twice in a row, is closed.
+const TUNNEL_IDLE: Duration = Duration::from_secs(120);
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct NodesFile {
@@ -59,15 +75,93 @@ impl Drop for Linked {
     }
 }
 
+/// A machine of the organization, and who else may use it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OrgMachine {
+    /// Its `access` is this machine's own; on a hub, `allowed` decides.
+    pub machine: Machine,
+    /// On a hub: the members its owner allowed. Unset on a joined machine.
+    pub allowed: Option<Vec<String>>,
+}
+
+impl OrgMachine {
+    fn access(&self, member: Option<&MemberRef>) -> Access {
+        let Some(member) = member else {
+            return Access::Refused;
+        };
+        match &self.allowed {
+            Some(allowed) => rig_core::hub::access(
+                self.machine.sharing,
+                &self.machine.owner.id,
+                allowed,
+                &member.id,
+            ),
+            None => self.machine.access,
+        }
+    }
+
+    fn runs_ios(&self) -> bool {
+        let info = self.machine.info.as_ref();
+        info.is_some_and(|info| info.targets.iter().any(|t| t == TARGET_IOS_SIM))
+    }
+
+    fn listed(&self, name: &str) -> PairedNode {
+        PairedNode {
+            entry: NodeEntry {
+                name: name.to_owned(),
+                host: String::new(),
+                port: 0,
+                fingerprint: String::new(),
+            },
+            link: match &self.machine.info {
+                Some(info) => NodeLink::Connected { info: info.clone() },
+                None => NodeLink::Offline {
+                    error: "not connected to the hub".to_owned(),
+                },
+            },
+            machine: Some(NodeMachine {
+                id: self.machine.id.clone(),
+                owner: self.machine.owner.clone(),
+                sharing: self.machine.sharing,
+            }),
+        }
+    }
+}
+
+/// Opens a connection through the hub to the machine with this id, for this
+/// member.
+pub type Dial =
+    Box<dyn Fn(String, MemberRef) -> BoxFuture<'static, Result<Client, RpcError>> + Send + Sync>;
+
+/// A connection through the hub. The lock keeps two callers from opening it
+/// twice.
+type Tunnel = Arc<tokio::sync::Mutex<Option<Arc<Client>>>>;
+/// The machine's name here (jobs are routed by it), its id, and the member.
+type TunnelKey = (String, String, String);
+
+/// What [`Nodes::client`] found for a name.
+enum Found {
+    Paired(String, Arc<Client>),
+    Org { name: String, id: String },
+}
+
 /// A node's name and a stream id the PC gave it.
 type StreamKey = (String, u32);
+/// A node's name and a job's id.
+type JobKey = (String, String);
 
 pub struct Nodes {
     home: PathBuf,
     my_name: String,
     nodes: Mutex<BTreeMap<String, Linked>>,
-    /// Who waits for a job's notifications from a node, by job id.
-    routes: Mutex<HashMap<String, mpsc::UnboundedSender<Notification>>>,
+    /// The organization's machines, by the name they are used under here:
+    /// the hub's, unless a paired node already has it.
+    machines: Mutex<BTreeMap<String, OrgMachine>>,
+    tunnels: Mutex<HashMap<TunnelKey, Tunnel>>,
+    dial: OnceLock<Dial>,
+    /// Who waits for a job's notifications, by node name and job id: a node
+    /// speaks only for the jobs it was given.
+    routes: Mutex<HashMap<JobKey, mpsc::UnboundedSender<Notification>>>,
     /// Who waits for a node's binary frames, by node name and stream id.
     streams: Mutex<HashMap<StreamKey, mpsc::Sender<Vec<u8>>>>,
     /// Signalled when a node is added or removed or its link changes.
@@ -113,6 +207,9 @@ impl Nodes {
             home: home.to_owned(),
             my_name,
             nodes: Mutex::new(nodes),
+            machines: Mutex::default(),
+            tunnels: Mutex::default(),
+            dial: OnceLock::new(),
             routes: Mutex::default(),
             streams: Mutex::default(),
             changed: Arc::default(),
@@ -149,17 +246,50 @@ impl Nodes {
     }
 
     pub fn list(&self) -> Vec<PairedNode> {
-        lock(&self.nodes)
+        let mut list: Vec<PairedNode> = lock(&self.nodes)
             .values()
             .map(|l| PairedNode {
                 entry: entry(&l.stored),
                 link: l.link.clone(),
+                machine: None,
             })
-            .collect()
+            .collect();
+        list.extend(lock(&self.machines).iter().map(|(name, m)| m.listed(name)));
+        list
     }
 
+    /// Whether there is no Mac to run iOS apps on for the current caller:
+    /// no paired node, and no machine of the organization with Xcode.
     pub fn is_empty(&self) -> bool {
+        let member = principal::caller().member;
         lock(&self.nodes).is_empty()
+            && !lock(&self.machines)
+                .values()
+                .any(|m| m.runs_ios() && m.access(member.as_ref()) == Access::Allowed)
+    }
+
+    /// How to reach the organization's machines. Set once, at start.
+    pub fn set_dial(&self, dial: Dial) {
+        let _ = self.dial.set(dial);
+    }
+
+    /// Replaces the list of the organization's machines.
+    pub fn set_machines(&self, list: Vec<OrgMachine>) {
+        let paired: Vec<String> = lock(&self.nodes).keys().cloned().collect();
+        let mut machines = BTreeMap::new();
+        for machine in list {
+            // The hub gives every machine a name of its own, but a node
+            // paired with this rigd keeps its name whatever the hub says.
+            let name = &machine.machine.name;
+            let name = if paired.contains(name) || machines.contains_key(name) {
+                machine.machine.id.clone()
+            } else {
+                name.clone()
+            };
+            machines.insert(name, machine);
+        }
+        *lock(&self.machines) = machines;
+        self.changed.notify_one();
     }
 
     /// Pairs with a node: checks its certificate against the code, trades
@@ -217,8 +347,15 @@ impl Nodes {
             })?;
         client.close().await;
 
+        // A machine of the organization may be in use under this name.
+        let mut name = claimed.name.clone();
+        let mut n = 2;
+        while lock(&self.machines).contains_key(&name) {
+            name = format!("{}-{n}", claimed.name);
+            n += 1;
+        }
         let stored = StoredNode {
-            name: claimed.name,
+            name,
             host,
             port,
             fingerprint,
@@ -246,33 +383,102 @@ impl Nodes {
 
     pub fn remove(&self, name: &str) -> Result<(), RpcError> {
         if lock(&self.nodes).remove(name).is_none() {
-            return Err(RpcError::not_found(format!("no paired node called {name}")));
+            return Err(if lock(&self.machines).contains_key(name) {
+                RpcError::failed(format!(
+                    "{name} is a machine of your organization; `rig machine remove` removes it"
+                ))
+            } else {
+                RpcError::not_found(format!("no paired node called {name}"))
+            });
         }
         self.changed.notify_one();
         self.save()
     }
 
-    /// The link to `name`, or to the only node when `name` is `None`.
-    pub fn client(&self, name: Option<&str>) -> Result<(String, Arc<Client>), RpcError> {
+    /// A connection to `name`, or to the only node when `name` is `None`,
+    /// and the name to use for it from here on. For a machine of the
+    /// organization this acts for the current caller (`principal::caller`)
+    /// and opens a connection if there is none.
+    pub async fn client(
+        self: &Arc<Self>,
+        name: Option<&str>,
+    ) -> Result<(String, Arc<Client>), RpcError> {
+        match self.find(name)? {
+            Found::Paired(name, client) => Ok((name, client)),
+            Found::Org { name, id } => {
+                let member = principal::caller()
+                    .member
+                    .ok_or_else(|| RpcError::forbidden("only members may use this machine"))?;
+                let client = self.tunnel(&name, id, member).await?;
+                Ok((name, client))
+            }
+        }
+    }
+
+    /// A machine of the organization by the name or id given, if the caller
+    /// may use it or ask to.
+    fn find_machine(&self, name: &str) -> Option<Found> {
+        let member = principal::caller().member;
+        lock(&self.machines)
+            .iter()
+            .find(|(n, m)| *n == name || m.machine.id == name)
+            .filter(|(_, m)| m.access(member.as_ref()) != Access::Refused)
+            .map(|(name, m)| Found::Org {
+                name: name.clone(),
+                id: m.machine.id.clone(),
+            })
+    }
+
+    /// The machine of the organization to use when none is named: the only
+    /// one this caller may use that runs iOS apps.
+    fn only_machine(&self) -> Result<Option<Found>, RpcError> {
+        let member = principal::caller().member;
+        let machines = lock(&self.machines);
+        let mut usable = machines
+            .iter()
+            .filter(|(_, m)| m.runs_ios() && m.access(member.as_ref()) == Access::Allowed);
+        match (usable.next(), usable.next()) {
+            (Some((name, m)), None) => Ok(Some(Found::Org {
+                name: name.clone(),
+                id: m.machine.id.clone(),
+            })),
+            (None, _) => Ok(None),
+            _ => Err(RpcError::invalid_params(
+                "several machines can do this; name one",
+            )),
+        }
+    }
+
+    fn find(&self, name: Option<&str>) -> Result<Found, RpcError> {
         let nodes = lock(&self.nodes);
         let linked = match name {
             // The paired name, or the name the node gives itself now.
-            Some(name) => nodes
-                .get(name)
-                .or_else(|| {
-                    nodes.values().find(
-                        |l| matches!(&l.link, NodeLink::Connected { info } if info.name == name),
-                    )
-                })
-                .ok_or_else(|| RpcError::not_found(format!("no paired node called {name}")))?,
+            Some(name) => match nodes.get(name) {
+                Some(linked) => linked,
+                None => {
+                    if let Some(found) = self.find_machine(name) {
+                        return Ok(found);
+                    }
+                    nodes
+                        .values()
+                        .find(|l| {
+                            matches!(&l.link, NodeLink::Connected { info } if info.name == name)
+                        })
+                        .ok_or_else(|| {
+                            RpcError::not_found(format!("no paired node called {name}"))
+                        })?
+                }
+            },
             None => {
                 let mut all = nodes.values();
                 match (all.next(), all.next()) {
                     (Some(only), None) => only,
                     (None, _) => {
-                        return Err(RpcError::failed(
-                            "no node is paired; run `rig pair` on the Mac, then `rig node add`",
-                        ));
+                        return self.only_machine()?.ok_or_else(|| {
+                            RpcError::failed(
+                                "no node is paired; run `rig pair` on the Mac, then `rig node add`",
+                            )
+                        });
                     }
                     _ => {
                         return Err(RpcError::invalid_params(
@@ -283,9 +489,10 @@ impl Nodes {
             }
         };
         match (&linked.client, &linked.link) {
-            (Some(client), NodeLink::Connected { .. }) if !client.is_closed() => {
-                Ok((linked.stored.name.clone(), Arc::clone(client)))
-            }
+            (Some(client), NodeLink::Connected { .. }) if !client.is_closed() => Ok(Found::Paired(
+                linked.stored.name.clone(),
+                Arc::clone(client),
+            )),
             (_, NodeLink::Offline { error }) => Err(RpcError::failed(format!(
                 "node {} is offline: {error}",
                 linked.stored.name
@@ -297,21 +504,73 @@ impl Nodes {
         }
     }
 
-    /// Notifications nodes send about job `job_id`, from now until
+    /// The open connection to a machine for a member, or a new one.
+    async fn tunnel(
+        self: &Arc<Self>,
+        name: &str,
+        id: String,
+        member: MemberRef,
+    ) -> Result<Arc<Client>, RpcError> {
+        let key = (name.to_owned(), id.clone(), member.id.clone());
+        let tunnel = Arc::clone(lock(&self.tunnels).entry(key.clone()).or_default());
+        let mut open = tunnel.lock().await;
+        if let Some(client) = open.as_ref().filter(|c| !c.is_closed()) {
+            return Ok(Arc::clone(client));
+        }
+        let dial = self
+            .dial
+            .get()
+            .ok_or_else(|| RpcError::internal("rigd is still starting"))?;
+        let client = Arc::new(dial(id, member).await?);
+        listen(&Arc::downgrade(self), name, &client);
+        *open = Some(Arc::clone(&client));
+        drop(open);
+        tokio::spawn(close_when_idle(
+            Arc::downgrade(self),
+            key,
+            Arc::downgrade(&client),
+        ));
+        Ok(client)
+    }
+
+    /// Takes `client` off the list unless someone uses it; `false` then.
+    fn forget_tunnel(&self, key: &TunnelKey, client: &Arc<Client>) -> bool {
+        let mut tunnels = lock(&self.tunnels);
+        let Some(tunnel) = tunnels.get(key).cloned() else {
+            return true;
+        };
+        // Locked: someone is taking or replacing it now.
+        let Ok(open) = tunnel.try_lock() else {
+            return false;
+        };
+        if open.as_ref().is_some_and(|c| Arc::ptr_eq(c, client)) {
+            if Arc::strong_count(client) > 2 && !client.is_closed() {
+                return false;
+            }
+            tunnels.remove(key);
+        }
+        true
+    }
+
+    /// Notifications `node` sends about job `job_id`, from now until
     /// [`Nodes::unroute`].
-    pub fn route(&self, job_id: &str) -> mpsc::UnboundedReceiver<Notification> {
+    pub fn route(&self, node: &str, job_id: &str) -> mpsc::UnboundedReceiver<Notification> {
         let (tx, rx) = mpsc::unbounded_channel();
-        lock(&self.routes).insert(job_id.to_owned(), tx);
+        lock(&self.routes).insert((node.to_owned(), job_id.to_owned()), tx);
         rx
     }
 
     pub fn unroute(&self, job_id: &str) {
-        lock(&self.routes).remove(job_id);
+        lock(&self.routes).retain(|(_, job), _| job != job_id);
     }
 
-    fn deliver(&self, note: Notification) {
+    fn deliver(&self, node: &str, note: Notification) {
         let job = note.params.get("job_id").and_then(|v| v.as_str());
-        let route = job.and_then(|id| lock(&self.routes).get(id).cloned());
+        let route = job.and_then(|id| {
+            lock(&self.routes)
+                .get(&(node.to_owned(), id.to_owned()))
+                .cloned()
+        });
         match route {
             Some(tx) => {
                 let _ = tx.send(note);
@@ -368,6 +627,56 @@ impl Nodes {
     }
 }
 
+/// Passes on what `client` receives from the node called `name`. The tasks
+/// end by themselves once the connection's reader stops, after delivering
+/// what was already received.
+fn listen(nodes: &Weak<Nodes>, name: &str, client: &Client) {
+    if let Some(mut notes) = client.take_notifications() {
+        let (nodes, name) = (nodes.clone(), name.to_owned());
+        tokio::spawn(async move {
+            while let Some(note) = notes.recv().await {
+                match nodes.upgrade() {
+                    Some(n) => n.deliver(&name, note),
+                    None => return,
+                }
+            }
+        });
+    }
+    if let Some(mut frames) = client.take_frames() {
+        let (nodes, name) = (nodes.clone(), name.to_owned());
+        tokio::spawn(async move {
+            while let Some(frame) = frames.recv().await {
+                match nodes.upgrade() {
+                    Some(n) => n.deliver_frame(&name, &frame),
+                    None => return,
+                }
+            }
+        });
+    }
+}
+
+/// Closes a connection through the hub once only the list of them holds it.
+async fn close_when_idle(nodes: Weak<Nodes>, key: TunnelKey, client: Weak<Client>) {
+    let mut idle = false;
+    loop {
+        tokio::time::sleep(TUNNEL_IDLE).await;
+        let (Some(nodes), Some(client)) = (nodes.upgrade(), client.upgrade()) else {
+            return;
+        };
+        // Here and in the list.
+        let unused = Arc::strong_count(&client) <= 2;
+        if !client.is_closed() && !(unused && idle) {
+            idle = unused;
+            continue;
+        }
+        if nodes.forget_tunnel(&key, &client) {
+            client.shut_down();
+            return;
+        }
+        idle = false;
+    }
+}
+
 /// Keeps one node connected, reconnecting with backoff.
 async fn link_loop(nodes: Weak<Nodes>, name: String) {
     let mut backoff = BACKOFF_START;
@@ -383,31 +692,7 @@ async fn link_loop(nodes: Weak<Nodes>, name: String) {
                 backoff = BACKOFF_START;
                 tracing::info!(node = name, host = stored.host, "node link up");
                 let client = Arc::new(client);
-                // Ends by itself once the connection's reader stops, after
-                // delivering what was already received.
-                if let Some(mut notes) = client.take_notifications() {
-                    let nodes = nodes.clone();
-                    tokio::spawn(async move {
-                        while let Some(note) = notes.recv().await {
-                            match nodes.upgrade() {
-                                Some(n) => n.deliver(note),
-                                None => return,
-                            }
-                        }
-                    });
-                }
-                if let Some(mut frames) = client.take_frames() {
-                    let nodes = nodes.clone();
-                    let name = name.clone();
-                    tokio::spawn(async move {
-                        while let Some(frame) = frames.recv().await {
-                            match nodes.upgrade() {
-                                Some(n) => n.deliver_frame(&name, &frame),
-                                None => return,
-                            }
-                        }
-                    });
-                }
+                listen(&nodes, &name, &client);
                 if let Some(n) = nodes.upgrade() {
                     n.set(
                         &name,

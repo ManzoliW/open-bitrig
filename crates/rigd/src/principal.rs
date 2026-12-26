@@ -1,0 +1,255 @@
+//! Who a connection acts for, resolved once when it authenticates
+//! (docs/decisions/025). Everything that decides what a caller may do asks
+//! the [`Principal`]; nothing reads token names.
+
+use std::future::Future;
+
+use rig_proto::hub::*;
+use rig_proto::methods::*;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Principal {
+    /// A program of this machine's user, with the local token.
+    Local,
+    /// A machine that uses this one as a build node: paired with it
+    /// (decision 004), or reaching it through the hub, for `member`.
+    Peer {
+        name: String,
+        member: Option<MemberRef>,
+    },
+    /// On a hub: a person.
+    Member(Member),
+    /// On a hub: a joined machine. It opens links and relays only.
+    Machine { id: String, owner: Member },
+}
+
+/// What a build node does for its peers.
+const NODE_ONLY: [&str; 15] = [
+    SyncManifest::NAME,
+    SyncBegin::NAME,
+    SyncCommit::NAME,
+    XcodeListMethod::NAME,
+    XcodeBuild::NAME,
+    XcodeCancel::NAME,
+    SimctlList::NAME,
+    SimctlBoot::NAME,
+    SimctlScreenshot::NAME,
+    SimctlStreamStart::NAME,
+    SimctlStreamStop::NAME,
+    SimctlRun::NAME,
+    SimctlDuo::NAME,
+    SimctlSnapshot::NAME,
+    SimctlAct::NAME,
+];
+
+/// What a member may call on the hub, over the internet. A list of what is
+/// allowed, so a new method is refused until someone adds it here.
+const FOR_MEMBERS: [&str; 32] = [
+    NodeInfoMethod::NAME,
+    NodeList::NAME,
+    ProjectList::NAME,
+    ProjectSchemes::NAME,
+    ProjectAudit::NAME,
+    SyncRun::NAME,
+    BuildStart::NAME,
+    BuildCancel::NAME,
+    RunStart::NAME,
+    RunStop::NAME,
+    JobList::NAME,
+    JobGet::NAME,
+    SimList::NAME,
+    SimBoot::NAME,
+    SimScreenshot::NAME,
+    SimStreamStart::NAME,
+    SimStreamStop::NAME,
+    SimSnapshot::NAME,
+    SimAct::NAME,
+    SimWait::NAME,
+    OrgInfoMethod::NAME,
+    InviteCreate::NAME,
+    InviteList::NAME,
+    InviteRevoke::NAME,
+    MemberList::NAME,
+    MemberRemove::NAME,
+    MemberSetRole::NAME,
+    MachineList::NAME,
+    MachineRemove::NAME,
+    AuditList::NAME,
+    // Admins only, see `allows`.
+    ProjectOpen::NAME,
+    ProjectClose::NAME,
+];
+
+/// Of [`FOR_MEMBERS`], what needs an admin before the handler is reached:
+/// a project is a folder of the hub, and members only use the open ones.
+const FOR_ADMINS: [&str; 2] = [ProjectOpen::NAME, ProjectClose::NAME];
+
+/// Of [`FOR_MEMBERS`], what takes a folder of the hub in `path`.
+const WITH_PATH: [&str; 5] = [
+    ProjectSchemes::NAME,
+    ProjectAudit::NAME,
+    SyncRun::NAME,
+    BuildStart::NAME,
+    RunStart::NAME,
+];
+
+/// Notifications members get besides `job.*`; the rest is about the hub's
+/// own agents.
+pub const EVENTS_FOR_MEMBERS: [&str; 3] =
+    [ProjectChanged::NAME, NodeChanged::NAME, OrgChanged::NAME];
+
+/// Whether `method` is about organizations (served by `crate::hub`).
+pub fn is_org_method(method: &str) -> bool {
+    ["org.", "invite.", "member.", "machine.", "audit.", "hub."]
+        .iter()
+        .any(|prefix| method.starts_with(prefix))
+}
+
+/// Methods only a joined machine and its hub use between them.
+fn is_link_method(method: &str) -> bool {
+    method.starts_with("link.") || method.starts_with("relay.")
+}
+
+impl Principal {
+    /// Whether this caller may use `method` at all; handlers may refuse for
+    /// other reasons.
+    pub fn allows(&self, method: &str) -> bool {
+        match self {
+            Principal::Local => !NODE_ONLY.contains(&method) && !is_link_method(method),
+            Principal::Peer { .. } => NODE_ONLY.contains(&method) || method == NodeInfoMethod::NAME,
+            Principal::Member(member) => {
+                FOR_MEMBERS.contains(&method)
+                    && (member.role >= Role::Admin || !FOR_ADMINS.contains(&method))
+            }
+            Principal::Machine { .. } => false,
+        }
+    }
+
+    /// Whether `method`'s `path` must be checked against the open projects.
+    pub fn must_stay_in_projects(&self, method: &str) -> bool {
+        matches!(self, Principal::Member(_)) && WITH_PATH.contains(&method)
+    }
+
+    /// The name this caller's synced copies are kept under.
+    pub fn peer_name(&self) -> &str {
+        match self {
+            Principal::Peer { name, .. } => name,
+            _ => "local",
+        }
+    }
+}
+
+/// Whom the current request is for. `dispatch` sets it, so that starting a
+/// job and reaching another machine ask the same question everywhere,
+/// however deep the call.
+#[derive(Debug, Clone, Default)]
+pub struct Caller {
+    /// Unset for a paired peer, and on a `rigd` outside any organization.
+    pub member: Option<MemberRef>,
+    /// The connection's entry in `Sessions`, if it has one.
+    pub session: Option<u64>,
+}
+
+tokio::task_local! {
+    static CALLER: Caller;
+}
+
+/// The current caller. Outside a request this is nobody, whom the
+/// organization's machines refuse.
+pub fn caller() -> Caller {
+    CALLER.try_with(Clone::clone).unwrap_or_default()
+}
+
+pub async fn acting_for<F: Future>(caller: Caller, work: F) -> F::Output {
+    CALLER.scope(caller, work).await
+}
+
+/// Keeps the current caller for work that goes on in a task of its own.
+pub fn carry<F: Future>(work: F) -> impl Future<Output = F::Output> {
+    CALLER.scope(caller(), work)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn member(role: Role) -> Principal {
+        Principal::Member(Member {
+            id: "u-1".into(),
+            name: "Ana".into(),
+            role,
+            joined_ms: 0,
+        })
+    }
+
+    #[test]
+    fn members_get_builds_but_not_the_hubs_terminals_or_pairing() {
+        let ana = member(Role::Member);
+        for method in ["build.start", "job.list", "member.list", "org.info"] {
+            assert!(ana.allows(method), "{method}");
+        }
+        for method in [
+            "agent.spawn",
+            "agent.input",
+            "agent.list",
+            "codex.start",
+            "worktree.read",
+            "provider.detect",
+            "pair.start",
+            "node.add",
+            "node.remove",
+            "org.create",
+            "hub.join",
+            "machine.share",
+            "machine.allow",
+            "xcode.build",
+            "sync.commit",
+            "relay.open",
+            "link.open",
+            "project.open",
+            "no.such",
+        ] {
+            assert!(!ana.allows(method), "{method}");
+        }
+        assert!(member(Role::Admin).allows("project.open"));
+        assert!(!member(Role::Owner).allows("agent.spawn"));
+    }
+
+    #[test]
+    fn peers_get_node_methods_only_and_machines_none() {
+        let peer = Principal::Peer {
+            name: "pc".into(),
+            member: None,
+        };
+        assert!(peer.allows("xcode.build") && peer.allows("node.info"));
+        assert!(!peer.allows("build.start") && !peer.allows("member.list"));
+        assert!(!Principal::Local.allows("xcode.build"));
+        assert!(!Principal::Local.allows("relay.accept"));
+        let Principal::Member(owner) = member(Role::Owner) else {
+            unreachable!()
+        };
+        let machine = Principal::Machine {
+            id: "m-1".into(),
+            owner,
+        };
+        assert!(!machine.allows("node.info"));
+    }
+
+    #[tokio::test]
+    async fn a_task_keeps_its_caller_only_when_carried() {
+        let ana = Caller {
+            member: Some(MemberRef {
+                id: "u-1".into(),
+                name: "Ana".into(),
+            }),
+            session: None,
+        };
+        let id = || caller().member.map(|m| m.id);
+        acting_for(ana, async {
+            let carried = tokio::spawn(carry(async move { id() })).await.unwrap();
+            assert_eq!(carried.as_deref(), Some("u-1"));
+            assert_eq!(tokio::spawn(async move { id() }).await.unwrap(), None);
+        })
+        .await;
+    }
+}

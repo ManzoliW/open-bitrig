@@ -168,6 +168,7 @@ mod tests {
                 link: NodeLink::Offline {
                     error: "timed out".into(),
                 },
+                machine: None,
             }],
             discovered: vec![
                 DiscoveredNode {
@@ -202,6 +203,7 @@ mod tests {
                 fingerprint: "ab".into(),
             },
             link: NodeLink::Connecting,
+            machine: None,
         };
         assert_eq!(name_text(&node), "mac-6");
         let info = |name: &str| rig_proto::methods::NodeInfo {

@@ -7,7 +7,9 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use axum::Router;
+use axum::extract::connect_info::Connected;
 use axum::routing::get;
+use axum::serve::IncomingStream;
 use rig_core::auth::generate_token;
 use rig_core::pairing;
 use rig_core::tls::{Identity, constant_time_eq};
@@ -52,6 +54,16 @@ impl Drop for NodeListener {
 struct TlsListener {
     accepted: mpsc::Receiver<(TlsStream<TcpStream>, SocketAddr)>,
     local: SocketAddr,
+}
+
+/// The address a connection to the node listener came from.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PeerAddr(pub SocketAddr);
+
+impl Connected<IncomingStream<'_, TlsListener>> for PeerAddr {
+    fn connect_info(stream: IncomingStream<'_, TlsListener>) -> Self {
+        Self(*stream.remote_addr())
+    }
 }
 
 impl axum::serve::Listener for TlsListener {
@@ -143,7 +155,7 @@ async fn open_listener(state: &Arc<ServerState>) -> Result<u16, RpcError> {
             rig_proto::RPC_PATH,
             get(crate::node_rpc_upgrade).with_state(Arc::clone(state)),
         )
-        .into_make_service();
+        .into_make_service_with_connect_info::<PeerAddr>();
     let serve_task = tokio::spawn(async move {
         let listener = TlsListener { accepted, local };
         if let Err(e) = axum::serve(listener, router).await {
@@ -164,8 +176,8 @@ async fn open_listener(state: &Arc<ServerState>) -> Result<u16, RpcError> {
     Ok(local.port())
 }
 
-/// Closes the node listener when nothing needs it: no pairing window and
-/// no paired peer.
+/// Closes the node listener when nothing needs it: no pairing window, no
+/// paired peer, and no organization whose machines connect to it.
 pub async fn close_if_unused(state: &ServerState) {
     let waiting = state
         .pairing
@@ -173,7 +185,9 @@ pub async fn close_if_unused(state: &ServerState) {
         .unwrap_or_else(|p| p.into_inner())
         .as_ref()
         .is_some_and(|p| p.expires > Instant::now());
-    if waiting || has_peers(state) {
+    let hub = state.hub.as_ref();
+    let organization = hub.is_some_and(|hub| !matches!(hub.db.org(), Ok(None)));
+    if waiting || organization || has_peers(state) {
         return;
     }
     if state.node_listener.lock().await.take().is_some() {

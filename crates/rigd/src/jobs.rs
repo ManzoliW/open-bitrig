@@ -121,6 +121,7 @@ impl Jobs {
             project,
             node,
             title,
+            started_by: crate::principal::caller().member,
             status: JobStatus::Running,
             started_ms: now_ms(),
             duration_ms: None,
@@ -240,6 +241,15 @@ impl Jobs {
             }
             // Asked twice: the first is still being handled.
             None => Ok(()),
+        }
+    }
+
+    /// Cancels what a member started and is still running.
+    pub fn cancel_started_by(&self, member: &str) {
+        for job in self.list() {
+            if !job.status.is_finished() && job.started_by.is_some_and(|m| m.id == member) {
+                let _ = self.cancel(&job.id);
+            }
         }
     }
 
