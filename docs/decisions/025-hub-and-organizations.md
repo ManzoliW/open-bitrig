@@ -150,8 +150,10 @@ declined.
 
 Every job records who started it (`started_by`) and on which machine. A
 machine runs one Apple build and one Android build at a time by default; the
-rest queue in order, and the queue is visible to the organization. (The queue
-is not built yet.)
+rest queue in order, and the queue is visible to the organization. See
+decision 026. A member's builds count together, from whichever machine they
+come. A job is stopped by whoever started it, the owner of the machine it
+runs on, or an admin; running a project again replaces only one's own run.
 
 ## Open core
 

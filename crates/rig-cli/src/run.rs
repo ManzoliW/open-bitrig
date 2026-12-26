@@ -13,6 +13,7 @@ use rig_proto::methods::{
 };
 
 use crate::build::{follow, report};
+use crate::screen::Which;
 
 pub struct RunOptions {
     pub node: Option<String>,
@@ -73,33 +74,13 @@ pub async fn shot(
     simulator: Option<String>,
     display: Option<String>,
 ) -> anyhow::Result<()> {
-    // Left out: the simulator (or Android device) of the run still going,
-    // which may be on another platform than the booted default.
-    let running = || async {
-        client.call::<JobList>(()).await.map(|jobs| {
-            jobs.into_iter()
-                .filter(|job| !job.status.is_finished())
-                .filter(|job| node.as_ref().is_none_or(|node| *node == job.node))
-                .collect::<Vec<_>>()
-        })
+    let which = Which {
+        simulator,
+        display,
+        node,
     };
-    let simulator = match (simulator, display) {
-        (Some(simulator), _) => Some(simulator),
-        (None, Some(display)) => {
-            let jobs = running().await?;
-            let duo = jobs.iter().find_map(|job| job.duo.as_ref()).context(
-                "--display is for an emulated iPhone Duo run; start one with `rig run --duo`",
-            )?;
-            let sim = duo
-                .display(&display)
-                .with_context(|| format!("no display {display:?}; use cover or inner"))?;
-            Some(sim.udid.clone())
-        }
-        (None, None) => running().await.ok().and_then(|jobs| {
-            jobs.into_iter()
-                .find_map(|job| job.simulator.map(|s| s.udid))
-        }),
-    };
+    let simulator = which.simulator(client).await?;
+    let node = which.node;
     let shot = client
         .call::<SimScreenshot>(SimParams { node, simulator })
         .await?;
@@ -120,17 +101,24 @@ pub fn format_simulators(sims: &[Simulator]) -> String {
     if sims.is_empty() {
         return "No simulators or Android devices. For iOS, install the iOS platform in Xcode › \
 Settings › Components on the Mac; for Android, create an emulator in Android Studio › Device \
-Manager.\n"
+Manager on the machine with the SDK.\n"
             .to_owned();
     }
     let width = |field: fn(&Simulator) -> &str| sims.iter().map(|s| field(s).len()).max();
+    let on = |s: &Simulator| s.node.clone().unwrap_or_default();
+    let node = sims.iter().map(|s| on(s).len()).max().unwrap_or(0);
     let name = width(|s| &s.name).unwrap_or(0);
     let runtime = width(|s| &s.runtime).unwrap_or(0).max(9);
     let mut out = String::new();
     for s in sims {
         out.push_str(&format!(
-            "{:7}  {:name$}  {:runtime$}  {:8}  {}\n",
-            s.platform, s.name, s.runtime, s.state, s.udid
+            "{:7}  {:node$}  {:name$}  {:runtime$}  {:8}  {}\n",
+            s.platform,
+            on(s),
+            s.name,
+            s.runtime,
+            s.state,
+            s.udid
         ));
     }
     out
@@ -241,6 +229,8 @@ mod tests {
                 runtime: "iOS 26.2".into(),
                 state: "Booted".into(),
                 platform: "ios".into(),
+                physical: false,
+                node: Some("mac".into()),
             },
             Simulator {
                 udid: "emulator-5554".into(),
@@ -248,12 +238,14 @@ mod tests {
                 runtime: "Android 17 (API 37)".into(),
                 state: "Shutdown".into(),
                 platform: "android".into(),
+                physical: false,
+                node: Some("pc".into()),
             },
         ];
         assert_eq!(
             format_simulators(&sims),
-            "ios      iPhone 17 Pro  iOS 26.2             Booted    A\n\
-             android  Medium_Phone   Android 17 (API 37)  Shutdown  emulator-5554\n"
+            "ios      mac  iPhone 17 Pro  iOS 26.2             Booted    A\n\
+             android  pc   Medium_Phone   Android 17 (API 37)  Shutdown  emulator-5554\n"
         );
         assert!(format_simulators(&[]).contains("Components"));
     }

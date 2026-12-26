@@ -703,9 +703,9 @@ pub(crate) async fn call(
         MemberRemove::NAME => {
             let p = params::<MemberRemove>(request)?;
             let gone = db.remove_member(&me, &p.member).map_err(db_error)?;
+            state.jobs.cancel_started_by(&gone.id);
             // Machines carry their owner, so this closes theirs too.
             end_member(state, &gone.id);
-            state.jobs.cancel_started_by(&gone.id);
             for asked in lock(&hub.requests).values_mut() {
                 asked.remove(&gone.id);
             }
@@ -740,6 +740,12 @@ fn end_member(state: &ServerState, id: &str) {
     state
         .sessions
         .end(principal::caller().session, |s| s.has_member(id));
+}
+
+/// Whether a member was removed, or cannot be asked for.
+pub(crate) fn has_left(state: &ServerState, member: &str) -> bool {
+    let member = state.hub.as_ref().map(|hub| hub.db.member(member));
+    !matches!(member, Some(Ok(Some(_))))
 }
 
 /// Whether a member is still what their connection says they are.

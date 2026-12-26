@@ -12,8 +12,8 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use rig_proto::methods::{
     Diagnostic, DuoSimulators, JobDetail, JobDiagnostic, JobDiagnosticParams, JobDone,
-    JobDoneParams, JobInfo, JobLog, JobLogParams, JobStarted, JobStatus, NotificationMethod,
-    Severity, Simulator,
+    JobDoneParams, JobInfo, JobLog, JobLogParams, JobQueued, JobQueuedParams, JobStarted,
+    JobStatus, NotificationMethod, Severity, Simulator,
 };
 use rig_proto::rpc::{Notification, RpcError};
 use tokio::sync::{broadcast, oneshot};
@@ -129,6 +129,7 @@ impl Jobs {
             warnings: 0,
             simulator,
             duo,
+            queued: None,
         };
         let (cancel, cancelled) = oneshot::channel();
         {
@@ -148,6 +149,26 @@ impl Jobs {
         }
         self.push::<JobStarted>(info.clone());
         (info, cancelled)
+    }
+
+    /// Notes how many builds are ahead of a job on its machine; 0 when it
+    /// waits no more.
+    pub fn queued(&self, id: &str, ahead: u32) {
+        {
+            let mut inner = self.lock();
+            let Some(job) = inner.jobs.get_mut(id) else {
+                return;
+            };
+            let queued = (ahead > 0).then_some(ahead);
+            if job.info.queued == queued || job.info.status.is_finished() {
+                return;
+            }
+            job.info.queued = queued;
+        }
+        self.push::<JobQueued>(JobQueuedParams {
+            job_id: id.to_owned(),
+            ahead,
+        });
     }
 
     /// Adds lines to a job's log; `text` should end in `\n`.
@@ -207,6 +228,7 @@ impl Jobs {
             let duration_ms = u64::try_from(job.started.elapsed().as_millis()).unwrap_or(u64::MAX);
             job.info.status = status;
             job.info.duration_ms = Some(duration_ms);
+            job.info.queued = None;
             job.cancel = None;
             if let Some(error) = &error {
                 job.log.push_str(&format!("rig: {error}\n"));
@@ -340,6 +362,32 @@ mod tests {
             methods,
             ["job.started", "job.log", "job.diagnostic", "job.done"]
         );
+    }
+
+    #[test]
+    fn a_waiting_job_says_how_many_are_ahead() {
+        let jobs = Jobs::default();
+        let (info, _c) = jobs.create("build", "/p".into(), "mac".into(), "App".into(), None);
+        let mut events = jobs.subscribe();
+        jobs.queued(&info.id, 0);
+        assert!(events.try_recv().is_err(), "it never waited");
+        jobs.queued(&info.id, 2);
+        assert_eq!(jobs.get(&info.id).unwrap().info.queued, Some(2));
+        jobs.queued(&info.id, 2);
+        jobs.queued(&info.id, 0);
+        assert_eq!(jobs.get(&info.id).unwrap().info.queued, None);
+        let ahead: Vec<u64> = std::iter::from_fn(|| events.try_recv().ok())
+            .map(|text| {
+                let note: Notification = serde_json::from_str(&text).unwrap();
+                assert_eq!(note.method, "job.queued");
+                note.params["ahead"].as_u64().unwrap()
+            })
+            .collect();
+        assert_eq!(ahead, [2, 0]);
+        // Cancelled while it waits.
+        jobs.queued(&info.id, 1);
+        jobs.finish(&info.id, JobStatus::Cancelled, None);
+        assert_eq!(jobs.get(&info.id).unwrap().info.queued, None);
     }
 
     #[test]

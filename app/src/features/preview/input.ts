@@ -82,12 +82,13 @@ export type Locate = (e: { clientX: number; clientY: number; currentTarget: HTML
 const onElement: Locate = (e) => relativePoint(e.currentTarget.getBoundingClientRect(), e.clientX, e.clientY);
 
 /**
- * Handlers for the preview's screen, acting on simulator `udid` while
+ * Handlers for the preview's screen, acting on simulator `udid` of machine `node` while
  * `enabled`. `say` shows what happened. `locate` maps a pointer to the
  * screen (default: the element handling the event is the screen).
  */
 export function useSimInput(
   client: RigClient,
+  node: string,
   udid: string,
   enabled: boolean,
   say: (note: string) => void,
@@ -105,7 +106,7 @@ export function useSimInput(
   const act = (action: UiAction, quiet = false, simulator = udid) => {
     queue.current = queue.current.then(async () => {
       try {
-        const acted = await client.call("sim.act", { simulator, action });
+        const acted = await client.call("sim.act", { node, simulator, action });
         if (!quiet) say(acted.done);
       } catch (e) {
         say((e as Error).message);

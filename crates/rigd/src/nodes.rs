@@ -23,7 +23,6 @@ use rig_core::tls::Pin;
 use rig_proto::hub::{Access, Machine, MemberRef, NodeMachine};
 use rig_proto::methods::{
     NodeAddParams, NodeEntry, NodeInfoMethod, NodeLink, PairClaim, PairClaimParams, PairedNode,
-    TARGET_IOS_SIM,
 };
 use rig_proto::rpc::{Notification, RpcError};
 use serde::{Deserialize, Serialize};
@@ -100,9 +99,10 @@ impl OrgMachine {
         }
     }
 
-    fn runs_ios(&self) -> bool {
+    /// Whether it is linked and can build and run some kind of app.
+    fn builds(&self) -> bool {
         let info = self.machine.info.as_ref();
-        info.is_some_and(|info| info.targets.iter().any(|t| t == TARGET_IOS_SIM))
+        info.is_some_and(|info| !info.targets.is_empty())
     }
 
     fn listed(&self, name: &str) -> PairedNode {
@@ -258,14 +258,35 @@ impl Nodes {
         list
     }
 
-    /// Whether there is no Mac to run iOS apps on for the current caller:
-    /// no paired node, and no machine of the organization with Xcode.
+    /// Whether there is no other machine for the current caller: no paired
+    /// node, and none of the organization that they may use or ask for.
     pub fn is_empty(&self) -> bool {
         let member = principal::caller().member;
         lock(&self.nodes).is_empty()
             && !lock(&self.machines)
                 .values()
-                .any(|m| m.runs_ios() && m.access(member.as_ref()) == Access::Allowed)
+                .any(|m| m.access(member.as_ref()) != Access::Refused)
+    }
+
+    /// What the current caller may do with the node called `name`; a paired
+    /// one is there for everybody who may use this machine.
+    pub fn access(&self, name: &str) -> Access {
+        if lock(&self.nodes).contains_key(name) {
+            return Access::Allowed;
+        }
+        let member = principal::caller().member;
+        lock(&self.machines)
+            .get(name)
+            .map_or(Access::Refused, |m| m.access(member.as_ref()))
+    }
+
+    /// Whose machine `name` is, for a machine of the organization.
+    pub fn owner_of(&self, name: &str) -> Option<MemberRef> {
+        if lock(&self.nodes).contains_key(name) {
+            return None;
+        }
+        let machines = lock(&self.machines);
+        machines.get(name).map(|m| m.machine.owner.clone())
     }
 
     /// How to reach the organization's machines. Set once, at start.
@@ -430,13 +451,13 @@ impl Nodes {
     }
 
     /// The machine of the organization to use when none is named: the only
-    /// one this caller may use that runs iOS apps.
+    /// one this caller may use that builds apps.
     fn only_machine(&self) -> Result<Option<Found>, RpcError> {
         let member = principal::caller().member;
         let machines = lock(&self.machines);
         let mut usable = machines
             .iter()
-            .filter(|(_, m)| m.runs_ios() && m.access(member.as_ref()) == Access::Allowed);
+            .filter(|(_, m)| m.builds() && m.access(member.as_ref()) == Access::Allowed);
         match (usable.next(), usable.next()) {
             (Some((name, m)), None) => Ok(Some(Found::Org {
                 name: name.clone(),

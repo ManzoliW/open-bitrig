@@ -1,5 +1,5 @@
 // A simulator's screen, streamed while `live`: JPEG frames from an iOS
-// simulator on the Mac, PNG frames from an Android device here. Each frame
+// simulator, PNG frames from an Android device. Each frame
 // becomes a blob: URL (the previous one is revoked); the last frame stays
 // when the stream stops. The stream stops when `live` turns false or the
 // component using it unmounts.
@@ -22,7 +22,8 @@ export type SimStreamState = {
 
 const FPS_TICK_MS = 1000;
 
-export function useSimStream(client: RigClient, udid: string, live: boolean): SimStreamState {
+/** `node` is the machine the simulator is on: Android ids repeat between machines. */
+export function useSimStream(client: RigClient, node: string, udid: string, live: boolean): SimStreamState {
   const [src, setSrc] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [lastFrame, setLastFrame] = useState<number | null>(null);
@@ -37,7 +38,7 @@ export function useSimStream(client: RigClient, udid: string, live: boolean): Si
     let ended = false;
     const stop = (id: number) => void client.call("sim.stream.stop", { stream: id }).catch(() => {});
     setError(null);
-    client.call("sim.stream.start", { simulator: udid }).then(
+    client.call("sim.stream.start", { node, simulator: udid }).then(
       (started) => {
         if (ended) return stop(started.stream);
         stream = started.stream;
@@ -70,7 +71,7 @@ export function useSimStream(client: RigClient, udid: string, live: boolean): Si
       arrivals.current = [];
       setFps(0);
     };
-  }, [client, udid, live]);
+  }, [client, node, udid, live]);
 
   useEffect(
     () => () => {

@@ -793,8 +793,12 @@ pub(crate) fn gradle_command(dir: &Path) -> Result<tokio::process::Command, Andr
         return Ok(sdk::command(bat));
     }
     if !cfg!(windows) && sh.is_file() {
-        // Through sh: a wrapper synced from Windows may lack its exec bit.
+        // Through sh: a wrapper synced from Windows may lack its exec bit,
+        // and have CRLF line ends, which sh trips over.
         let mut cmd = sdk::command("sh");
+        if std::fs::read(&sh).is_ok_and(|text| text.contains(&b'\r')) {
+            cmd.args(["-c", r#"eval "$(tr -d '\r' < "$0")""#]);
+        }
         cmd.arg(sh);
         return Ok(cmd);
     }

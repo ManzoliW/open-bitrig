@@ -31,7 +31,7 @@ Say so before you start if another way fits better:
 3. Before changing anything, check that both run:
    `run {"path": "ios", "target": "ios-sim"}` and
    `run {"path": "android", "target": "android-emu"}`. An iOS build needs a
-   paired Mac, an Android one the SDK here. If one can't run, go on, but say
+   Mac, an Android one an SDK, here or paired. If one can't run, go on, but say
    that this side was not compared.
 
 ## 3. For each screen

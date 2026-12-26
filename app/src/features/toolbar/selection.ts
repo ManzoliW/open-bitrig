@@ -11,6 +11,8 @@ export type Selection = {
   scheme: string;
   /** Run target, or "" to let rigd pick. */
   target: string;
+  /** The machine to use, or "" to let rigd pick the only one that can. */
+  node: string;
   configuration: "Debug" | "Release";
 };
 
@@ -18,6 +20,7 @@ export const DEFAULT_SELECTION: Selection = {
   folder: "",
   scheme: "",
   target: "",
+  node: "",
   configuration: "Debug",
 };
 
@@ -53,6 +56,7 @@ export function loadSelection(project: string, store: Store | null = storage()):
       folder: text(saved.folder),
       scheme: text(saved.scheme),
       target: text(saved.target),
+      node: text(saved.node),
       configuration: saved.configuration === "Release" ? "Release" : "Debug",
     };
   } catch {

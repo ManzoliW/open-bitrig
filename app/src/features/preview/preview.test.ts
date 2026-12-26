@@ -129,6 +129,13 @@ describe("run phase", () => {
     expect(isBuilding(launching)).toBe(false);
   });
 
+  it("says what a queued run waits for", () => {
+    const queued = (n: number) => job("1", 1, { status: "running", queued: n }, "rig: waiting\n");
+    expect(runPhase(queued(1))).toBe("Waiting for a build on mac…");
+    expect(runPhase(queued(3))).toBe("Waiting for 3 builds on mac…");
+    expect(isBuilding(queued(1))).toBe(false);
+  });
+
   it("does not claim a build from a log it never saw", () => {
     const unseen = { ...job("1", 1, { status: "running" }), complete: false };
     expect(isBuilding(unseen)).toBe(false);

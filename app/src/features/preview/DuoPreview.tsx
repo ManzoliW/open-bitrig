@@ -92,8 +92,8 @@ export function DuoPreview({
   const duo = run.info.duo!;
   const live = run.info.status === "running";
   const streams: Record<DisplayId, SimStreamState> = {
-    cover: useSimStream(client, duo.cover.udid, live),
-    inner: useSimStream(client, duo.inner.udid, live),
+    cover: useSimStream(client, run.info.node, duo.cover.udid, live),
+    inner: useSimStream(client, run.info.node, duo.inner.udid, live),
   };
   const sims: Record<DisplayId, Simulator> = { cover: duo.cover, inner: duo.inner };
   const [state, dispatch] = useReducer(reduce, INITIAL);
@@ -108,6 +108,7 @@ export function DuoPreview({
   const imgs = useRef<Record<DisplayId, HTMLImageElement | null>>({ cover: null, inner: null });
   const shots = useScreenshots(
     client,
+    run.info.node,
     sim.udid,
     `iPhone-Duo-${visible}-${sim.name}`,
     live,
@@ -127,7 +128,7 @@ export function DuoPreview({
     const screen = containedRect(img.getBoundingClientRect(), img.naturalWidth, img.naturalHeight);
     return relativePoint(screen, e.clientX, e.clientY);
   };
-  const input = useSimInput(client, sim.udid, live && hasFrame && flat, setNote, locate);
+  const input = useSimInput(client, run.info.node, sim.udid, live && hasFrame && flat, setNote, locate);
   const canShoot = live || hasFrame;
   const status = !live ? "stopped" : hasFrame ? "live" : "waiting";
   const statusText =

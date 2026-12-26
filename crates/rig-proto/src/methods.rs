@@ -995,7 +995,8 @@ impl Method for PairClaim {
 pub struct PairClaimParams {
     /// The code's first half, without the dash.
     pub secret: String,
-    /// Name of the machine pairing, such as the PC's host name.
+    /// Name of the machine pairing, such as the PC's host name. The node
+    /// adds a number when another machine paired under it.
     pub name: String,
 }
 
@@ -1301,6 +1302,12 @@ pub struct JobInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub duo: Option<DuoSimulators>,
+    /// Set while the job waits for its turn on `node`: how many builds are
+    /// ahead of it there. Its `status` is `running` meanwhile, so clients
+    /// that do not know the queue still read it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub queued: Option<u32>,
 }
 
 /// The two simulators of an emulated iPhone Duo.
@@ -1402,6 +1409,45 @@ impl NotificationMethod for JobStarted {
     type Params = JobInfo;
 }
 
+/// `job.queued`: a job waits for its turn on its machine, or moved up. A
+/// node sends it to the machine whose job it is, and `rigd` to its clients.
+pub struct JobQueued;
+
+impl NotificationMethod for JobQueued {
+    const NAME: &'static str = "job.queued";
+    type Params = JobQueuedParams;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct JobQueuedParams {
+    pub job_id: String,
+    /// Builds ahead of it; 0 when its turn has come.
+    pub ahead: u32,
+}
+
+/// `queue.enter` (PC to node): a place in the node's queue for a job, taken
+/// before syncing so that nobody's files change under a build. Answers at
+/// once; `job.queued` with `ahead: 0` says the turn has come. The job's
+/// `xcode.build`, `simctl.run` or `android.run` then uses the place, and
+/// `xcode.cancel` (or a dropped link) gives it up. A build that comes
+/// without one (an older `rigd` asked) waits on the node.
+pub struct QueueEnter;
+
+impl Method for QueueEnter {
+    const NAME: &'static str = "queue.enter";
+    type Params = QueueEnterParams;
+    type Result = ();
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct QueueEnterParams {
+    pub job_id: String,
+    /// `ios` (every Apple build) or `android`: each has its own queue.
+    pub platform: String,
+}
+
 /// `job.log`: more of a job's log, whole lines.
 pub struct JobLog;
 
@@ -1472,7 +1518,7 @@ pub struct BuildStartParams {
     /// The folder holding the Xcode project or `Package.swift`, inside a
     /// git repository.
     pub path: String,
-    /// Node name; may be left out when exactly one node is paired.
+    /// Machine name; may be left out when only one has Xcode.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub node: Option<String>,
@@ -1596,15 +1642,16 @@ impl Method for XcodeCancel {
 // ------------------------------------------------------- simulators, run
 //
 // On the PC, `sim.*` and `run.*` take an optional node, like `build.start`;
-// rigd passes them on as `simctl.*` over the node link. Android emulators
-// and devices on this machine are reported as simulators too (platform
-// `android`) and handled here, with no node. Screen frames are binary
+// rigd passes them on as `simctl.*` (iOS) or `android.*` over the node link,
+// or does the work itself when it is the machine: a Mac with Xcode, any
+// machine with an Android SDK. Android emulators and devices are reported
+// as simulators too (platform `android`). Screen frames are binary
 // frames (`FrameKind::SimFrame`) tagged with the stream's id, each one a
 // whole image: a JPEG (iOS simulators) or a PNG (Android). Read the
 // payload's first bytes to tell which.
 
-/// An iOS simulator on a node, from `simctl list devices`, or an Android
-/// emulator or device on this machine.
+/// An iOS simulator, from `simctl list devices`, or an Android emulator or
+/// device, on this machine or a node.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct Simulator {
@@ -1622,6 +1669,16 @@ pub struct Simulator {
     /// `ios` or `android`.
     #[serde(default = "ios_platform")]
     pub platform: String,
+    /// An Android phone or tablet somebody owns, not an emulator. rig never
+    /// picks one unasked.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub physical: bool,
+    /// The machine it is on. Android serials repeat (`emulator-5554` is the
+    /// first emulator of every machine), so name both.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub node: Option<String>,
 }
 
 /// [`Simulator::platform`] of an iOS simulator.
@@ -1647,33 +1704,35 @@ impl Simulator {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct NodeParams {
-    /// Node name; may be left out when exactly one node is paired.
+    /// Machine name. Default: every machine that has some.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub node: Option<String>,
-    /// For `sim.list`: only `ios` (the node's simulators) or only `android`
-    /// (this machine's emulators and devices). Default: both, as far as a
-    /// Mac is paired and this machine has an Android SDK.
+    /// For `sim.list`: only `ios` or only `android`. Default: both, from
+    /// every machine that has Xcode or an Android SDK.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub platform: Option<String>,
 }
 
-/// Params naming a simulator on a node.
+/// Params naming a simulator on a machine.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct SimParams {
+    /// Machine name, this one's included. Default: the machine of the run
+    /// going on `simulator`, else the only one that has it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub node: Option<String>,
-    /// A simulator's UDID or name. Default: the one that is booted.
+    /// A simulator's UDID or name. Default: the newest run's, else the one
+    /// that is booted (never a phone).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub simulator: Option<String>,
 }
 
-/// `sim.list` (local): the node's iOS simulators, then this machine's
-/// Android emulators and devices.
+/// `sim.list` (local): the iOS simulators, then the Android emulators and
+/// devices, of this machine and the connected nodes.
 pub struct SimList;
 
 impl Method for SimList {
@@ -1747,9 +1806,9 @@ pub struct StreamParams {
 /// the app's output. The job ends when the app exits or with `run.stop`.
 /// Starting a project again stops its earlier run first.
 ///
-/// With an Android target the work happens on this machine instead, with
-/// no node and no sync: Gradle builds, `adb` installs and launches, and the
-/// app's logcat is the job's output.
+/// The work happens on the machine named, or the only one that can do it:
+/// this one, with no sync, or a node. For Android, Gradle builds, `adb`
+/// installs and launches, and the app's logcat is the job's output.
 pub struct RunStart;
 
 impl Method for RunStart {
@@ -1770,6 +1829,8 @@ pub struct RunStartParams {
     /// The folder holding the Xcode project, inside a git repository; for
     /// Android, the folder holding the Gradle project (`gradlew`).
     pub path: String,
+    /// Machine name, this one's included; may be left out when only one can
+    /// run the app.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub node: Option<String>,
@@ -1780,9 +1841,10 @@ pub struct RunStartParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub simulator: Option<String>,
-    /// `ios-sim`, `android-emu` or `android-device`. Default: Android when
-    /// `simulator` names an Android device; else `ios-sim` when a Mac is
-    /// paired; else `android-emu` when this machine has an Android SDK.
+    /// `ios-sim`, `android-emu` or `android-device`. Default: what
+    /// `simulator` is, when named; else what the folder holds (an Xcode or
+    /// a Gradle project); else `ios-sim` when a machine can run it; else
+    /// `android-emu`.
     /// For Android, `scheme` names the Gradle module (default: the app's).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -1915,6 +1977,122 @@ impl Method for SimctlDuo {
     const NAME: &'static str = "simctl.duo";
     type Params = ();
     type Result = DuoSimulators;
+}
+
+// Android on a node, asked for by another machine. `device` is an adb
+// serial, `avd:<name>` or a device's name; left out, the node's booted
+// emulator (never a phone). `simctl.stream.stop` stops a stream and
+// `xcode.cancel` a run, as for iOS.
+
+/// `android.list` (PC to node): its emulators and devices.
+pub struct AndroidList;
+
+impl Method for AndroidList {
+    const NAME: &'static str = "android.list";
+    type Params = ();
+    type Result = Vec<Simulator>;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct AndroidDeviceParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub device: Option<String>,
+    /// For `android.snapshot`: one try, without waiting for a screen that
+    /// keeps moving.
+    #[serde(default)]
+    #[ts(as = "Option<bool>", optional)]
+    pub quick: bool,
+}
+
+/// `android.boot` (PC to node): start an emulator and wait until ready.
+pub struct AndroidBoot;
+
+impl Method for AndroidBoot {
+    const NAME: &'static str = "android.boot";
+    type Params = AndroidDeviceParams;
+    type Result = Simulator;
+}
+
+/// `android.screenshot` (PC to node).
+pub struct AndroidScreenshot;
+
+impl Method for AndroidScreenshot {
+    const NAME: &'static str = "android.screenshot";
+    type Params = AndroidDeviceParams;
+    type Result = Screenshot;
+}
+
+/// `android.stream.start` (PC to node): frames come back over the link,
+/// tagged with the stream id the PC chose.
+pub struct AndroidStreamStart;
+
+impl Method for AndroidStreamStart {
+    const NAME: &'static str = "android.stream.start";
+    type Params = AndroidStreamParams;
+    type Result = Simulator;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct AndroidStreamParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub device: Option<String>,
+    pub stream: u32,
+}
+
+/// `android.snapshot` (PC to node): the elements on a device's screen.
+pub struct AndroidSnapshot;
+
+impl Method for AndroidSnapshot {
+    const NAME: &'static str = "android.snapshot";
+    type Params = AndroidDeviceParams;
+    type Result = UiSnapshot;
+}
+
+/// `android.act` (PC to node): what was done, and where.
+pub struct AndroidAct;
+
+impl Method for AndroidAct {
+    const NAME: &'static str = "android.act";
+    type Params = AndroidActParams;
+    type Result = UiActed;
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct AndroidActParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub device: Option<String>,
+    pub action: UiAction,
+}
+
+/// `android.run` (PC to node): build in a synced project with its Gradle
+/// wrapper, then install and launch on `device`. Answers once started, then
+/// pushes `job.*` like `xcode.build`; `xcode.cancel` stops it.
+pub struct AndroidRun;
+
+impl Method for AndroidRun {
+    const NAME: &'static str = "android.run";
+    type Params = AndroidRunParams;
+    type Result = ();
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct AndroidRunParams {
+    pub job_id: String,
+    pub project: String,
+    /// The Gradle project's folder in the synced project, `/`-joined.
+    #[serde(default)]
+    pub dir: String,
+    pub device: String,
+    /// `scheme` names the Gradle module; `destination` is ignored.
+    #[serde(flatten)]
+    pub build: BuildOptions,
 }
 
 // ------------------------------------------------------------ app UI
@@ -2299,7 +2477,16 @@ mod tests {
         .unwrap();
         assert_eq!(sim.platform, PLATFORM_IOS);
         assert!(!sim.is_android());
-        assert_eq!(serde_json::to_value(&sim).unwrap()["platform"], "ios");
+        let written = serde_json::to_value(&sim).unwrap();
+        assert_eq!(written["platform"], "ios");
+        assert!(!sim.physical && sim.node.is_none());
+        assert_eq!(written.as_object().unwrap().len(), 5, "{written}");
+        let job: JobInfo = serde_json::from_value(json!({
+            "id": "1", "kind": "build", "project": "/p", "node": "mac", "title": "App",
+            "status": "running", "started_ms": 1, "errors": 0, "warnings": 0
+        }))
+        .unwrap();
+        assert_eq!(job.queued, None);
         let info: NodeInfo = serde_json::from_value(json!({
             "name": "mac", "version": "0.1.0", "protocol_version": 1,
             "os": "macos", "arch": "aarch64", "uptime_ms": 5

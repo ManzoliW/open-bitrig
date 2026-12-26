@@ -38,14 +38,14 @@ export function BuildView({ job, visible, onCancel, onLoad }: Props) {
       <header className="bv-head">
         <span className={`bv-badge s-${info.status}`}>
           <StatusIcon status={info.status} size={13} />
-          {statusText(info.status, info.kind)}
+          {statusText(info.status, info.kind, info.queued)}
         </span>
         <span className="bv-title" title={info.project}>
           {info.title}
         </span>
         <span className="bv-meta muted">
           <span className="bv-kind">{info.kind}</span>
-          <span className="bv-node" title="The node doing the work">
+          <span className="bv-node" title="The machine doing the work">
             <Server size={12} /> {info.node}
           </span>
           {duration !== undefined && (

@@ -61,6 +61,8 @@ pub fn parse_devices(json: &str) -> Result<Vec<Simulator>, AppleError> {
                     runtime: runtime.clone(),
                     state: d.state,
                     platform: PLATFORM_IOS.to_owned(),
+                    physical: false,
+                    node: None,
                 })
         })
         .collect();

@@ -23,7 +23,8 @@ pub struct Which {
     /// or `inner` (unfolded) [default: cover].
     #[arg(long, value_parser = ["cover", "inner"])]
     pub display: Option<String>,
-    /// Node [default: the only paired node].
+    /// Machine, this one's name included [default: the run's, else the
+    /// only one that has it].
     #[arg(long)]
     pub node: Option<String>,
 }
@@ -85,30 +86,34 @@ fn parse_point(at: &str) -> anyhow::Result<(f64, f64)> {
     Ok((number(x)?, number(y)?))
 }
 
-/// The simulator to ask for: the one named, or the Duo display's; `None`
-/// leaves it to rigd (the run's, else the booted one).
-async fn simulator(client: &Client, which: &Which) -> anyhow::Result<Option<String>> {
-    if let Some(simulator) = &which.simulator {
-        return Ok(Some(simulator.clone()));
+impl Which {
+    /// The simulator to ask for: the one named, or the Duo display's;
+    /// `None` leaves it to rigd (the run's, else the booted one).
+    pub async fn simulator(&self, client: &Client) -> anyhow::Result<Option<String>> {
+        if let Some(simulator) = &self.simulator {
+            return Ok(Some(simulator.clone()));
+        }
+        let Some(display) = &self.display else {
+            return Ok(None);
+        };
+        let jobs = client.call::<JobList>(()).await?;
+        let duo = jobs
+            .iter()
+            .filter(|job| !job.status.is_finished())
+            .filter(|job| self.node.as_ref().is_none_or(|node| *node == job.node))
+            .find_map(|job| job.duo.as_ref())
+            .context(
+                "--display is for an emulated iPhone Duo run; start one with `rig run --duo`",
+            )?;
+        let sim = duo
+            .display(display)
+            .with_context(|| format!("no display {display:?}; use cover or inner"))?;
+        Ok(Some(sim.udid.clone()))
     }
-    let Some(display) = &which.display else {
-        return Ok(None);
-    };
-    let jobs = client.call::<JobList>(()).await?;
-    let duo = jobs
-        .iter()
-        .filter(|job| !job.status.is_finished())
-        .filter(|job| which.node.as_ref().is_none_or(|node| *node == job.node))
-        .find_map(|job| job.duo.as_ref())
-        .context("--display is for an emulated iPhone Duo run; start one with `rig run --duo`")?;
-    let sim = duo
-        .display(display)
-        .with_context(|| format!("no display {display:?}; use cover or inner"))?;
-    Ok(Some(sim.udid.clone()))
 }
 
 pub async fn snapshot(client: &Client, which: Which, json: bool) -> anyhow::Result<()> {
-    let simulator = simulator(client, &which).await?;
+    let simulator = which.simulator(client).await?;
     let shot = client
         .call::<SimSnapshot>(SimParams {
             node: which.node,
@@ -125,7 +130,7 @@ pub async fn snapshot(client: &Client, which: Which, json: bool) -> anyhow::Resu
 }
 
 pub async fn act(client: &Client, which: Which, action: UiAction) -> anyhow::Result<()> {
-    let simulator = simulator(client, &which).await?;
+    let simulator = which.simulator(client).await?;
     let acted = client
         .call::<SimAct>(SimActParams {
             node: which.node,
@@ -172,7 +177,7 @@ pub async fn wait(
     if !(timeout_s.is_finite() && timeout_s > 0.0) {
         bail!("--timeout takes seconds, more than 0");
     }
-    let simulator = simulator(client, &which).await?;
+    let simulator = which.simulator(client).await?;
     let shot = client
         .call::<SimWait>(SimWaitParams {
             node: which.node,

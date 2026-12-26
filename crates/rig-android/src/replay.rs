@@ -108,6 +108,11 @@ pub(crate) async fn build(
         return cancelled();
     }
     let dir = &request.dir;
+    while dir.join("REPLAY_HOLD").exists() {
+        if step(&mut cancel).await {
+            return cancelled();
+        }
+    }
     if dir.join("REPLAY_FAIL").exists() {
         let _ = log.send(error_line(dir));
         let _ = log.send("BUILD FAILED in 1s".to_owned());

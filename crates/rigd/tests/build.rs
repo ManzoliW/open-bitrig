@@ -31,8 +31,7 @@ async fn mac(xcode: Option<Xcode>) -> Server {
         bind: "127.0.0.1".into(),
         port: 0,
         discovery: false,
-        cpu_preview: false,
-        ui_control: true,
+        ..NodeConfig::default()
     };
     start_with(move |s| {
         s.with_name("mac")
@@ -229,19 +228,13 @@ async fn cancel_stops_a_build() {
 #[tokio::test]
 async fn a_node_without_xcode_says_so() {
     let (_mac, _pc_server, pc) = paired(None).await;
-    let mut notes = pc.take_notifications().unwrap();
     let repo = app_repo();
-    let job = pc
+    // At once, before anything is synced.
+    let error = pc
         .call::<BuildStart>(start_params(repo.path()))
         .await
-        .unwrap();
-    let done = follow(&mut notes, &job.id).await.done.unwrap();
-    assert_eq!(done.status, JobStatus::Failed);
-    let detail = pc
-        .call::<JobGet>(JobIdParams { job_id: job.id })
-        .await
-        .unwrap();
-    assert!(detail.log.contains("not a Mac"), "{}", detail.log);
+        .unwrap_err();
+    assert!(error.to_string().contains("not a Mac"), "{error}");
 }
 
 #[tokio::test]

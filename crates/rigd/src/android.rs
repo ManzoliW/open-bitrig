@@ -1,28 +1,35 @@
-//! Android on this machine: its emulators and devices, shown as simulators
-//! (platform `android`), their screens, and runs.
+//! The Android emulators and devices of the machine this `rigd` runs on,
+//! shown as simulators (platform `android`), their screens, and runs.
 //!
-//! An Android run needs no node and no sync: `rig-android` builds with the
-//! project's Gradle wrapper here, installs and launches with `adb`, and the
-//! app's logcat becomes the job's log, after the same launch mark as an iOS
-//! run. The job, its cancel and "running again replaces the earlier run"
-//! are the iOS run's (see `sim.rs`). See docs/decisions/008-android-emulator.md.
+//! The same functions serve this machine's own clients and, through the
+//! `android.*` methods, paired machines. `rig-android` builds with the
+//! project's Gradle wrapper, in place or in the synced copy, installs and
+//! launches with `adb`, and the app's logcat becomes the job's log, after
+//! the same launch mark as an iOS run. The job, its cancel, its place in
+//! the queue and "running again replaces the earlier run" are shared with
+//! iOS (`sim.rs`, `build.rs`). See docs/decisions/008-android-emulator.md
+//! and 026-android-on-other-machines.md.
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use rig_android::{Android, BuildRequest, Device, DeviceKind};
 use rig_proto::methods::{
-    Diagnostic, JobInfo, JobStatus, LAUNCH_MARK, PLATFORM_ANDROID, RunStartParams, Screenshot,
-    SimStream, Simulator, TARGET_ANDROID_DEVICE, TARGET_ANDROID_EMU, TARGET_IOS_SIM, TARGETS,
+    AndroidActParams, AndroidRunParams, BuildOptions, Diagnostic, JobInfo, JobStatus, LAUNCH_MARK,
+    PLATFORM_ANDROID, RunStartParams, Screenshot, Simulator, TARGET_ANDROID_DEVICE,
+    TARGET_ANDROID_EMU, TARGET_IOS_SIM, UiActed, UiSnapshot,
 };
 use rig_proto::rpc::RpcError;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
-use crate::build::{self, pump_into};
+use crate::build::{self, Folders, JobOut, What, Work};
+use crate::machines::{Machine, Platform};
+use crate::principal::{self, Caller, Guest};
+use crate::queue::{self, Lane};
 use crate::{ServerState, sim};
 
 /// How long an emulator may take to boot.
@@ -35,7 +42,7 @@ fn failed(e: impl ToString) -> RpcError {
 }
 
 /// This machine's Android SDK, or why there is none.
-fn sdk(state: &ServerState) -> Result<Arc<Android>, RpcError> {
+pub(crate) fn sdk(state: &ServerState) -> Result<Arc<Android>, RpcError> {
     state.android.clone().ok_or_else(|| {
         RpcError::failed(
             "this machine has no Android SDK: install Android Studio, or set ANDROID_HOME to \
@@ -47,7 +54,7 @@ fn sdk(state: &ServerState) -> Result<Arc<Android>, RpcError> {
 /// What this machine's `rigd` can run apps on, for `node.info`.
 pub(crate) fn targets(state: &ServerState) -> Vec<String> {
     let mut targets = Vec::new();
-    if state.xcode.is_some() {
+    if build::xcode(state).is_ok() {
         targets.push(TARGET_IOS_SIM.to_owned());
     }
     if state.android.is_some() {
@@ -79,12 +86,99 @@ pub fn to_simulator(device: Device) -> Simulator {
         runtime: device.runtime,
         state: device.state,
         platform: PLATFORM_ANDROID.to_owned(),
+        physical: device.kind == DeviceKind::Physical,
+        node: None,
     }
 }
 
-async fn devices(android: &Android) -> Result<Vec<Device>, RpcError> {
-    android.devices().await.map_err(failed)
+/// Back from [`to_simulator`], for a list another machine sent.
+fn to_device(simulator: Simulator) -> Device {
+    Device {
+        kind: if simulator.physical {
+            DeviceKind::Physical
+        } else {
+            DeviceKind::Emulator
+        },
+        id: simulator.udid,
+        name: simulator.name,
+        runtime: simulator.runtime,
+        state: simulator.state,
+    }
 }
+
+/// Whom a call is for. A phone is somebody's own, so other machines get to
+/// see and use this one's only with `share_phones`; every way to a device
+/// goes through [`Known`] or [`named`], which see to that.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Asker {
+    /// A client of this machine: the app, the CLI, an agent.
+    Client,
+    /// Another machine, through the `android.*` methods, or a member of the
+    /// organization using the hub from elsewhere, its owner included.
+    Peer,
+}
+
+impl Asker {
+    pub(crate) fn of(caller: &Caller) -> Self {
+        if caller.local {
+            Asker::Client
+        } else {
+            Asker::Peer
+        }
+    }
+
+    /// Whom the current request is for. Outside one it is another machine,
+    /// so that a forgotten `principal::carry` hides a phone, not shows it.
+    pub(crate) fn here() -> Self {
+        Self::of(&principal::caller())
+    }
+
+    fn may_use(self, state: &ServerState, device: &Device) -> bool {
+        self == Asker::Client
+            || state.node_config.share_phones
+            || device.kind != DeviceKind::Physical
+    }
+}
+
+/// This machine's devices, as far as the asker may know of them.
+struct Known {
+    devices: Vec<Device>,
+    /// Phones that are not for the asker.
+    private: Vec<Device>,
+}
+
+impl Known {
+    async fn ask(state: &ServerState, android: &Android, asker: Asker) -> Result<Self, RpcError> {
+        let all = android.devices().await.map_err(failed)?;
+        let (devices, private) = all.into_iter().partition(|d| asker.may_use(state, d));
+        Ok(Self { devices, private })
+    }
+
+    /// The device `wanted` names; says so when it is a private one.
+    fn find(&self, wanted: &str) -> Result<Device, RpcError> {
+        let name = wanted.strip_prefix("avd:").unwrap_or(wanted);
+        find(&self.devices, wanted).map_err(|e| {
+            let meant =
+                |d: &Device| d.id.eq_ignore_ascii_case(wanted) || d.name.eq_ignore_ascii_case(name);
+            if self.private.iter().any(meant) {
+                private_phone(wanted)
+            } else {
+                e
+            }
+        })
+    }
+}
+
+fn private_phone(wanted: &str) -> RpcError {
+    RpcError::failed(format!(
+        "{wanted} is a phone that its machine keeps to itself; its owner can share it with \
+         `share_phones = true` under [node] in that machine's rig config, then restart rigd"
+    ))
+}
+
+/// Added when a phone was looked for on another machine and not found.
+pub(crate) const PHONES_ARE_PRIVATE: &str = "another machine's phones show up only with \
+     `share_phones = true` under [node] in its rig config";
 
 /// The device `wanted` names. `avd:<name>` also finds that emulator once
 /// it runs, under its serial.
@@ -99,102 +193,47 @@ fn find(devices: &[Device], wanted: &str) -> Result<Device, RpcError> {
 
 /// [`find`], asking only that device when `wanted` is its serial, as it is
 /// for a click on the preview: listing them all takes a second or more.
-async fn named(android: &Android, wanted: &str) -> Result<Device, RpcError> {
+async fn named(
+    state: &ServerState,
+    android: &Android,
+    asker: Asker,
+    wanted: &str,
+) -> Result<Device, RpcError> {
     if !is_avd_id(wanted)
         && let Ok(Some(device)) = android.device(wanted).await
     {
-        return Ok(device);
+        return if asker.may_use(state, &device) {
+            Ok(device)
+        } else {
+            Err(private_phone(wanted))
+        };
     }
-    find(&devices(android).await?, wanted)
+    Known::ask(state, android, asker).await?.find(wanted)
 }
 
-/// Whether `wanted` names one of this machine's Android devices.
-async fn names_device(android: &Android, wanted: &str) -> bool {
-    looks_android(wanted)
-        || matches!(android.device(wanted).await, Ok(Some(_)))
-        || android.devices().await.is_ok_and(|devices| {
-            devices
-                .iter()
-                .any(|d| d.id == wanted || d.name.eq_ignore_ascii_case(wanted))
-        })
-}
-
-/// Whether a `sim.*` call (naming `node` and `simulator`) is about this
-/// machine's Android devices rather than a node's iOS simulators: it names
-/// this machine or an Android device, or no Mac is paired.
-pub(crate) async fn is_local(
-    state: &ServerState,
-    node: Option<&str>,
-    simulator: Option<&str>,
-) -> bool {
-    let Some(android) = &state.android else {
-        return false;
-    };
-    if let Some(node) = node {
-        return node == state.name();
-    }
-    match simulator {
-        Some(wanted) => names_device(android, wanted).await || state.nodes.is_empty(),
-        None => state.nodes.is_empty(),
-    }
-}
-
-/// The target of a `run.start`: the one asked for; else Android when the
-/// simulator named is an Android device or this machine is the node named;
-/// else iOS when a Mac is paired; else the Android emulator when there is
-/// an SDK.
-pub(crate) async fn run_target(
-    state: &ServerState,
-    params: &RunStartParams,
-) -> Result<&'static str, RpcError> {
-    if let Some(target) = &params.target {
-        let target = TARGETS.into_iter().find(|t| t == target).ok_or_else(|| {
-            RpcError::invalid_params(format!(
-                "unknown target {target}; use {}",
-                TARGETS.join(", ")
-            ))
-        })?;
-        if target != TARGET_IOS_SIM
-            && let Some(node) = &params.node
-            && node != state.name()
-        {
-            return Err(RpcError::invalid_params(format!(
-                "{target} runs on this machine ({}), not on {node}; leave the node out",
-                state.name()
-            )));
-        }
-        return Ok(target);
-    }
-    if is_local(state, params.node.as_deref(), params.simulator.as_deref()).await {
-        return Ok(TARGET_ANDROID_EMU);
-    }
-    if params.node.is_some() || !state.nodes.is_empty() {
-        return Ok(TARGET_IOS_SIM);
-    }
-    Err(RpcError::failed(
-        "nothing to run on: pair a Mac for iOS (`rig pair` on the Mac, then `rig node add`), \
-         or install the Android SDK (or set ANDROID_HOME) for Android",
-    ))
-}
-
-/// `sim.list`, Android half.
-pub(crate) async fn list(state: &ServerState) -> Result<Vec<Simulator>, RpcError> {
+/// This machine's emulators and devices.
+pub(crate) async fn list(state: &ServerState, asker: Asker) -> Result<Vec<Simulator>, RpcError> {
     let android = sdk(state)?;
-    Ok(devices(&android)
+    Ok(Known::ask(state, &android, asker)
         .await?
+        .devices
         .into_iter()
         .map(to_simulator)
         .collect())
 }
 
-/// `sim.boot` for an Android device: the one named, else the one a run
-/// would use.
-pub(crate) async fn boot(state: &ServerState, wanted: Option<&str>) -> Result<Simulator, RpcError> {
+/// Starts the emulator named, else the one a run would use, and waits
+/// until it is ready.
+pub(crate) async fn boot(
+    state: &ServerState,
+    asker: Asker,
+    wanted: Option<&str>,
+) -> Result<Simulator, RpcError> {
     let android = sdk(state)?;
-    let devices = devices(&android).await?;
+    let known = Known::ask(state, &android, asker).await?;
     let device = match wanted {
-        Some(wanted) => find(&devices, wanted)?,
-        None => Android::choose(&devices, None).map_err(failed)?,
+        Some(wanted) => known.find(wanted)?,
+        None => choose_for_run(&known.devices, None, TARGET_ANDROID_EMU)?,
     };
     if has_serial(&device) && device.state == "Booted" {
         return Ok(to_simulator(device));
@@ -210,12 +249,16 @@ pub(crate) async fn boot(state: &ServerState, wanted: Option<&str>) -> Result<Si
     Ok(to_simulator(booted.map_err(failed)?))
 }
 
-/// The device to look at: the one named, else a booted emulator, else a
-/// booted device.
-async fn looked_at(android: &Android, wanted: Option<&str>) -> Result<Device, RpcError> {
+/// The device to look at: the one named, else a booted emulator.
+async fn looked_at(
+    state: &ServerState,
+    android: &Android,
+    asker: Asker,
+    wanted: Option<&str>,
+) -> Result<Device, RpcError> {
     let device = match wanted {
-        Some(wanted) => named(android, wanted).await?,
-        None => choose_booted(&devices(android).await?)?,
+        Some(wanted) => named(state, android, asker, wanted).await?,
+        None => choose_booted(&Known::ask(state, android, asker).await?.devices)?,
     };
     match device.trouble() {
         Some(trouble) => Err(RpcError::failed(trouble)),
@@ -223,23 +266,51 @@ async fn looked_at(android: &Android, wanted: Option<&str>) -> Result<Device, Rp
     }
 }
 
+/// [`looked_at`] in a machine's list, for a device that has to run.
+pub(crate) fn choose_to_look_at(
+    simulators: Vec<Simulator>,
+    wanted: Option<&str>,
+) -> Result<Simulator, RpcError> {
+    let devices: Vec<Device> = simulators.into_iter().map(to_device).collect();
+    let device = match wanted {
+        Some(wanted) => find(&devices, wanted)?,
+        None => choose_booted(&devices)?,
+    };
+    if let Some(trouble) = device.trouble() {
+        return Err(RpcError::failed(trouble));
+    }
+    if !has_serial(&device) {
+        return Err(not_running(&device));
+    }
+    Ok(to_simulator(device))
+}
+
+/// The emulator that runs. A phone is somebody's own, with all their apps
+/// on it, so it is never picked unasked.
 fn choose_booted(devices: &[Device]) -> Result<Device, RpcError> {
     let booted = |kind| {
         devices
             .iter()
             .find(|d| d.kind == kind && d.state == "Booted" && has_serial(d))
     };
-    booted(DeviceKind::Emulator)
-        .or_else(|| booted(DeviceKind::Physical))
-        .cloned()
-        .ok_or_else(|| {
-            let trouble = devices.iter().find_map(Device::trouble);
-            RpcError::failed(trouble.unwrap_or_else(|| {
+    if let Some(emulator) = booted(DeviceKind::Emulator) {
+        return Ok(emulator.clone());
+    }
+    Err(RpcError::failed(
+        if let Some(phone) = booted(DeviceKind::Physical) {
+            format!(
+                "no run is going and no emulator is running; to use the phone {} ({}), start \
+                 the app on it with `rig run`, or name it",
+                phone.name, phone.id
+            )
+        } else {
+            devices.iter().find_map(Device::trouble).unwrap_or_else(|| {
                 "no Android emulator or device is running; start the app with `rig run`, or \
-                 name a device"
+                     name a device"
                     .to_owned()
-            }))
-        })
+            })
+        },
+    ))
 }
 
 fn not_running(device: &Device) -> RpcError {
@@ -249,35 +320,64 @@ fn not_running(device: &Device) -> RpcError {
     ))
 }
 
-/// The device whose UI to read or drive: the one named (or the run's),
-/// else a booted emulator. A phone is somebody's own, with all their apps
-/// on it, so it is never picked unasked.
+/// The device whose UI to read or drive: the one named, else a booted
+/// emulator.
 pub(crate) async fn ui_device(
     state: &ServerState,
+    asker: Asker,
     wanted: Option<&str>,
 ) -> Result<(Arc<Android>, Simulator), RpcError> {
+    if !state.node_config.ui_control {
+        return Err(RpcError::failed(
+            "UI control is off on this machine: set `ui_control = true` under [node] in its rig \
+             config and restart rigd",
+        ));
+    }
     let android = sdk(state)?;
-    let device = looked_at(&android, wanted).await?;
+    let device = looked_at(state, &android, asker, wanted).await?;
     if !has_serial(&device) {
         return Err(not_running(&device));
-    }
-    if wanted.is_none() && device.kind == DeviceKind::Physical {
-        return Err(RpcError::failed(format!(
-            "no run is going and no emulator is running; to read or drive the phone {}, start \
-             the app on it with `rig run`, or name it: {}",
-            device.name, device.id
-        )));
     }
     Ok((android, to_simulator(device)))
 }
 
-/// `sim.screenshot` for an Android device: a PNG, base64.
+/// The elements on a device's screen. `patient` waits longer for a screen
+/// that keeps moving.
+pub(crate) async fn snapshot(
+    state: &ServerState,
+    asker: Asker,
+    wanted: Option<&str>,
+    patient: bool,
+) -> Result<UiSnapshot, RpcError> {
+    let (android, simulator) = ui_device(state, asker, wanted).await?;
+    let tree = android
+        .ui_snapshot(&simulator.udid, patient)
+        .await
+        .map_err(failed)?;
+    Ok(UiSnapshot { simulator, tree })
+}
+
+pub(crate) async fn act(
+    state: &ServerState,
+    asker: Asker,
+    params: AndroidActParams,
+) -> Result<UiActed, RpcError> {
+    let (android, simulator) = ui_device(state, asker, params.device.as_deref()).await?;
+    let done = android
+        .ui_act(&simulator.udid, &params.action)
+        .await
+        .map_err(failed)?;
+    Ok(UiActed { simulator, done })
+}
+
+/// A device's screen: a PNG, base64.
 pub(crate) async fn screenshot(
     state: &ServerState,
+    asker: Asker,
     wanted: Option<&str>,
 ) -> Result<Screenshot, RpcError> {
     let android = sdk(state)?;
-    let device = looked_at(&android, wanted).await?;
+    let device = looked_at(state, &android, asker, wanted).await?;
     if !has_serial(&device) {
         return Err(not_running(&device));
     }
@@ -288,20 +388,20 @@ pub(crate) async fn screenshot(
     })
 }
 
-/// `sim.stream.start` for an Android device: its screen as PNG frames,
-/// tagged `local_id`, while the returned task runs. An emulator still
-/// starting is fine: the stream waits for it.
+/// A device's screen as PNG frames, tagged `stream`, while the returned
+/// task runs. An emulator still starting is fine: the stream waits for it.
 pub(crate) async fn stream_start(
     state: &ServerState,
+    asker: Asker,
     wanted: Option<&str>,
     frames: mpsc::Sender<Vec<u8>>,
-    local_id: u32,
-) -> Result<(SimStream, JoinHandle<()>), RpcError> {
+    stream: u32,
+) -> Result<(Simulator, JoinHandle<()>), RpcError> {
     let android = sdk(state)?;
-    let device = looked_at(&android, wanted).await?;
+    let device = looked_at(state, &android, asker, wanted).await?;
     let name = device.name.clone();
     let serial = Arc::new(Mutex::new(has_serial(&device).then(|| device.id.clone())));
-    let task = sim::screen_loop(frames, local_id, device.id.clone(), move || {
+    let task = sim::screen_loop(frames, stream, device.id.clone(), move || {
         let android = Arc::clone(&android);
         let serial = Arc::clone(&serial);
         let name = name.clone();
@@ -309,12 +409,13 @@ pub(crate) async fn stream_start(
             let known = serial.lock().unwrap_or_else(|p| p.into_inner()).clone();
             let id = match known {
                 Some(id) => id,
-                // Started from its AVD: find its serial once it runs.
+                // Started from its AVD: find its serial once it runs. A
+                // phone may go by the same name.
                 None => {
                     let devices = android.devices().await.map_err(|e| e.to_string())?;
                     let running = devices
                         .into_iter()
-                        .find(|d| d.name == name && has_serial(d))
+                        .find(|d| d.kind == DeviceKind::Emulator && d.name == name && has_serial(d))
                         .ok_or_else(|| format!("{name} is not running yet"))?;
                     *serial.lock().unwrap_or_else(|p| p.into_inner()) = Some(running.id.clone());
                     running.id
@@ -323,13 +424,7 @@ pub(crate) async fn stream_start(
             android.screenshot(&id).await.map_err(|e| e.to_string())
         }
     });
-    Ok((
-        SimStream {
-            stream: local_id,
-            simulator: to_simulator(device),
-        },
-        task,
-    ))
+    Ok((to_simulator(device), task))
 }
 
 /// The device for a run: the one named, else (by `target`) an emulator or
@@ -351,8 +446,7 @@ fn choose_for_run(
     if pool.is_empty() {
         return Err(RpcError::failed(match kind {
             DeviceKind::Emulator => {
-                "no Android emulator on this machine; create one in Android Studio › Device \
-                 Manager"
+                "no Android emulator there; create one in Android Studio › Device Manager"
             }
             DeviceKind::Physical => {
                 "no Android device is connected; plug one in with USB debugging on, or pair \
@@ -363,126 +457,211 @@ fn choose_for_run(
     Android::choose(&pool, None).map_err(failed)
 }
 
-/// `run.start` with an Android target: returns the job at once; the work
-/// goes on in a task.
+/// `run.start` with an Android target, on `machine`: returns the job at
+/// once; the work goes on in a task.
 pub(crate) async fn run_start(
     state: &Arc<ServerState>,
     params: RunStartParams,
     target: &str,
+    machine: Machine,
 ) -> Result<JobInfo, RpcError> {
-    let android = sdk(state)?;
-    let dir =
+    let folder =
         std::path::absolute(&params.path).map_err(|e| RpcError::invalid_params(e.to_string()))?;
-    if !dir.is_dir() {
+    if !folder.is_dir() {
         return Err(RpcError::failed(format!(
             "{} is not a folder",
-            dir.display()
+            folder.display()
         )));
     }
-    // The job's project is the repository, as for iOS, and `prefix` the
-    // Gradle project's folder in it; a Gradle project outside one is fine
-    // too.
-    let (root, prefix) = build::locate(state, &params.path)
-        .await
-        .unwrap_or_else(|_| (dir.clone(), String::new()));
-    let device = choose_for_run(
-        &devices(&android).await?,
-        params.simulator.as_deref(),
-        target,
-    )?;
+    // The job's project is the repository, as for iOS, and `dir` the Gradle
+    // project's folder in it.
+    let (root, dir) = build::locate_on(state, &machine, &params.path).await?;
+    let devices: Vec<Device> = sim::sims_on(state, Platform::Android, &machine)
+        .await?
+        .into_iter()
+        .map(to_device)
+        .collect();
+    let device =
+        choose_for_run(&devices, params.simulator.as_deref(), target).map_err(|mut e| {
+            let phone = params.simulator.is_some() || target == TARGET_ANDROID_DEVICE;
+            if phone && (machine.link().is_some() || Asker::here() == Asker::Peer) {
+                e.message = format!("{} ({PHONES_ARE_PRIVATE})", e.message);
+            }
+            e
+        })?;
     // Now, not after minutes of Gradle.
     if let Some(trouble) = device.trouble() {
         return Err(RpcError::failed(trouble));
     }
     let app = params.build.scheme.clone().unwrap_or_else(|| {
-        dir.file_name().map_or_else(
+        folder.file_name().map_or_else(
             || "project".to_owned(),
             |f| f.to_string_lossy().into_owned(),
         )
     });
-    let node = state.name().to_owned();
     let (info, cancel) = state.jobs.create(
         "run",
         root.to_string_lossy().into_owned(),
-        node.clone(),
+        machine.name.clone(),
         format!("{app} on {}", device.name),
-        Some(to_simulator(device.clone())),
+        Some(machine.tag(to_simulator(device.clone()))),
     );
-    let request = BuildRequest {
+    let key = (
+        root.clone(),
+        machine.name.clone(),
+        Platform::Android,
+        sim::run_owner(&info),
+    );
+    let work = Work {
+        root,
         dir,
-        configuration: params
-            .build
-            .configuration
-            .unwrap_or_else(|| "Debug".to_owned()),
-        module: params.build.scheme,
-    };
-    sim::spawn_run(
-        state,
-        &info,
-        (root.clone(), node),
-        cancel,
-        move |state, id, cancel| async move {
-            run(&state, &android, &id, device, request, &prefix, cancel).await
+        what: What::RunAndroid {
+            device: device.id,
+            build: params.build,
         },
-    );
+        hello: String::new(),
+    };
+    sim::spawn_run(state, &info, key, machine, work, cancel);
     Ok(info)
 }
 
-/// Boots (while building), builds, installs, launches, then follows the
-/// app's output until it ends or the job is cancelled.
-async fn run(
+/// `android.run` on the node: starts the run and returns its cancel handle.
+/// Dropping the handle (the link did) stops it too.
+pub(crate) fn node_run(
     state: &Arc<ServerState>,
+    out: mpsc::UnboundedSender<String>,
+    guest: Guest,
+    params: AndroidRunParams,
+) -> Result<oneshot::Sender<()>, RpcError> {
+    let folders = build::synced(state, &guest.name, &params.project, &params.dir)?;
+    let out = JobOut::new(state, out, params.job_id);
+    let (device, build) = (params.device, params.build);
+    run_in(state, out, Asker::Peer, &guest, folders, device, build)
+}
+
+/// Builds in `folders` when the job's turn comes, then launches on
+/// `device`, telling `out`.
+pub(crate) fn run_in(
+    state: &Arc<ServerState>,
+    out: JobOut,
+    asker: Asker,
+    guest: &Guest,
+    folders: Folders,
+    device: String,
+    options: BuildOptions,
+) -> Result<oneshot::Sender<()>, RpcError> {
+    let android = sdk(state)?;
+    let limits = queue::limits(state, Lane::Android);
+    let queue = &state.node_builds.queue;
+    let mut ticket = queue.take(guest, &out.id, Lane::Android, limits)?;
+    let (cancel, mut cancelled) = oneshot::channel();
+    tracing::info!(job = out.id, peer = guest.name, root = %folders.root.display(), device, "run started");
+    let state = Arc::clone(state);
+    tokio::spawn(async move {
+        let started = Instant::now();
+        if !out.turn(&mut ticket, &mut cancelled).await {
+            out.done(started, JobStatus::Cancelled, (0, 0), None);
+            return;
+        }
+        let mut counts = (0, 0);
+        let result = async {
+            let guard = build::claim(&state, &folders.root, Lane::Android)?;
+            let device = named(&state, &android, asker, &device)
+                .await
+                .map_err(|e| e.message)?;
+            let built = build_and_boot(
+                &android,
+                &out,
+                device,
+                &folders,
+                options,
+                &mut counts,
+                &mut cancelled,
+            )
+            .await;
+            // The next build may start; this app only runs from here on.
+            drop(guard);
+            drop(ticket);
+            match built? {
+                Built::Ended(status) => Ok(status),
+                Built::Ready { apk, name, booting } => {
+                    launch(&android, &out, &apk, &name, booting, &mut cancelled).await
+                }
+            }
+        }
+        .await;
+        match result {
+            Ok(status) => out.done(started, status, counts, None),
+            Err(error) => out.done(started, JobStatus::Failed, counts, Some(error)),
+        }
+    });
+    Ok(cancel)
+}
+
+enum Built {
+    /// It failed or was cancelled.
+    Ended(JobStatus),
+    Ready {
+        apk: std::path::PathBuf,
+        /// The device's name.
+        name: String,
+        booting: Boot,
+    },
+}
+
+/// Builds, booting the device meanwhile: both take a while.
+async fn build_and_boot(
     android: &Arc<Android>,
-    id: &str,
+    out: &JobOut,
     device: Device,
-    request: BuildRequest,
-    prefix: &str,
-    mut cancel: oneshot::Receiver<()>,
-) -> Result<JobStatus, String> {
-    let jobs = &state.jobs;
+    folders: &Folders,
+    options: BuildOptions,
+    counts: &mut (u32, u32),
+    cancel: &mut oneshot::Receiver<()>,
+) -> Result<Built, String> {
     let runtime = if device.runtime.is_empty() {
         String::new()
     } else {
         format!("{}, ", device.runtime)
     };
-    jobs.log(
-        id,
-        format!("rig: running on {} ({runtime}{})\n", device.name, device.id),
-    );
-
-    // Boot while building: both take a while.
+    out.log(format!(
+        "rig: running on {} ({runtime}{})\n",
+        device.name, device.id
+    ));
     let name = device.name.clone();
     let booting = if has_serial(&device) && device.state == "Booted" {
         Boot::Ready(device.id)
     } else {
-        let (state, android, id) = (Arc::clone(state), Arc::clone(android), id.to_owned());
+        let (android, out) = (Arc::clone(android), out.clone());
         let (log, lines) = mpsc::unbounded_channel();
         Boot::Pending(tokio::spawn(async move {
-            pump_into(
-                |text| state.jobs.log(&id, text),
-                lines,
-                android.boot(&device, BOOT_TIMEOUT, log),
-            )
-            .await
+            out.pump(lines, android.boot(&device, BOOT_TIMEOUT, log))
+                .await
         }))
     };
 
+    let request = BuildRequest {
+        dir: folders.dir.clone(),
+        configuration: options.configuration.unwrap_or_else(|| "Debug".to_owned()),
+        module: options.scheme,
+    };
     let (log, lines) = mpsc::unbounded_channel();
     let (stop, stopped) = oneshot::channel();
     let mut cancelled = false;
-    let built = pump_into(|text| jobs.log(id, text), lines, async {
-        let build = android.build(&request, log, stopped);
-        tokio::pin!(build);
-        tokio::select! {
-            outcome = &mut build => outcome,
-            _ = &mut cancel => {
-                cancelled = true;
-                let _ = stop.send(());
-                build.await
+    let built = out
+        .pump(lines, async {
+            let build = android.build(&request, log, stopped);
+            tokio::pin!(build);
+            tokio::select! {
+                outcome = &mut build => outcome,
+                _ = &mut *cancel => {
+                    cancelled = true;
+                    let _ = stop.send(());
+                    build.await
+                }
             }
-        }
-    })
-    .await;
+        })
+        .await;
     let built = match built {
         Ok(built) => built,
         Err(e) => {
@@ -490,34 +669,45 @@ async fn run(
             return Err(e.to_string());
         }
     };
-    for diagnostic in built.diagnostics {
-        jobs.diagnostic(id, to_local(diagnostic, &request.dir, prefix));
-    }
+    let local = |d| from_root(d, &folders.dir, &folders.inside);
+    *counts = out.diagnostics(built.diagnostics.into_iter().map(local).collect());
     if cancelled || built.status != JobStatus::Succeeded {
         booting.abort();
-        return Ok(if cancelled {
+        return Ok(Built::Ended(if cancelled {
             JobStatus::Cancelled
         } else {
             built.status
-        });
+        }));
     }
     let Some(apk) = built.apk else {
         booting.abort();
         return Err("the build succeeded but made no APK".to_owned());
     };
-    let app = match android.app_id(&apk).await {
+    Ok(Built::Ready { apk, name, booting })
+}
+
+/// Installs and launches once the device has booted, then follows the
+/// app's output until it ends or the job is cancelled.
+async fn launch(
+    android: &Android,
+    out: &JobOut,
+    apk: &Path,
+    name: &str,
+    booting: Boot,
+    cancel: &mut oneshot::Receiver<()>,
+) -> Result<JobStatus, String> {
+    let app = match android.app_id(apk).await {
         Ok(app) => app,
         Err(e) => {
             booting.abort();
             return Err(e.to_string());
         }
     };
-
     let serial = match booting {
         Boot::Ready(serial) => serial,
         Boot::Pending(mut task) => {
             if !task.is_finished() {
-                jobs.log(id, format!("rig: waiting for {name} to boot\n"));
+                out.log(format!("rig: waiting for {name} to boot\n"));
             }
             tokio::select! {
                 booted = &mut task => match booted {
@@ -525,7 +715,7 @@ async fn run(
                     Ok(Err(e)) => return Err(format!("cannot boot {name}: {e}")),
                     Err(e) => return Err(e.to_string()),
                 },
-                _ = &mut cancel => {
+                _ = &mut *cancel => {
                     task.abort();
                     return Ok(JobStatus::Cancelled);
                 }
@@ -537,11 +727,13 @@ async fn run(
         || apk.display().to_string(),
         |n| n.to_string_lossy().into_owned(),
     );
-    jobs.log(id, format!("rig: installing {apk_name}\n"));
+    out.log(format!("rig: installing {apk_name}\n"));
     let launched = tokio::select! {
-        launched = android.install_and_launch(&serial, &apk) => launched.map_err(|e| e.to_string())?,
-        _ = &mut cancel => {
-            stop_app(state, android, id, &serial, &app.package).await;
+        launched = android.install_and_launch(&serial, apk) => {
+            launched.map_err(|e| e.to_string())?
+        }
+        _ = &mut *cancel => {
+            stop_app(android, out, &serial, &app.package).await;
             return Ok(JobStatus::Cancelled);
         }
     };
@@ -549,7 +741,7 @@ async fn run(
     // `simctl launch`: clients (`rig run --detach`, MCP `run`) give the app
     // a few seconds from this line to print, and installing can take that
     // long by itself. Output already read waits in the channel, after it.
-    jobs.log(id, format!("{LAUNCH_MARK}{}\n", app.package));
+    out.log(format!("{LAUNCH_MARK}{}\n", app.package));
     let mut output = launched.output;
     loop {
         tokio::select! {
@@ -565,10 +757,10 @@ async fn run(
                         Err(_) => break,
                     }
                 }
-                jobs.log(id, text);
+                out.log(text);
             }
-            _ = &mut cancel => {
-                stop_app(state, android, id, &serial, &app.package).await;
+            _ = &mut *cancel => {
+                stop_app(android, out, &serial, &app.package).await;
                 return Ok(JobStatus::Cancelled);
             }
         }
@@ -591,12 +783,10 @@ impl Boot {
     }
 }
 
-async fn stop_app(state: &ServerState, android: &Android, id: &str, serial: &str, package: &str) {
-    state.jobs.log(id, format!("rig: stopping {package}\n"));
+async fn stop_app(android: &Android, out: &JobOut, serial: &str, package: &str) {
+    out.log(format!("rig: stopping {package}\n"));
     if let Err(e) = android.stop(serial, package).await {
-        state
-            .jobs
-            .log(id, format!("rig: cannot stop {package}: {e}\n"));
+        out.log(format!("rig: cannot stop {package}: {e}\n"));
     }
 }
 
@@ -609,24 +799,32 @@ fn push_line(text: &mut String, line: &str) {
 /// OS's separators) becomes relative to the job's project, as for iOS:
 /// `prefix` (the Gradle project's folder in it, `/`-joined) then the file,
 /// with `/` separators. Its `path` is the file on this machine.
-fn to_local(mut diagnostic: Diagnostic, dir: &Path, prefix: &str) -> Diagnostic {
-    if let Some(file) = &diagnostic.file {
-        let file = Path::new(file);
-        if file.is_absolute() {
-            diagnostic.path = Some(file.to_string_lossy().into_owned());
-        } else {
-            let parts = file
-                .components()
-                .map(|c| c.as_os_str().to_string_lossy().into_owned());
-            let relative: Vec<String> = (!prefix.is_empty())
-                .then(|| prefix.to_owned())
-                .into_iter()
-                .chain(parts)
-                .collect();
-            diagnostic.path = Some(dir.join(file).to_string_lossy().into_owned());
-            diagnostic.file = Some(relative.join("/"));
-        }
-    }
+fn from_root(mut diagnostic: Diagnostic, dir: &Path, prefix: &str) -> Diagnostic {
+    let Some(file) = diagnostic.file.as_deref().map(Path::new) else {
+        return diagnostic;
+    };
+    let inside = if file.is_absolute() {
+        // Gradle names real paths; `dir` may lead there through a symlink.
+        std::fs::canonicalize(dir)
+            .ok()
+            .and_then(|real| Some(file.strip_prefix(real).ok()?.to_owned()))
+    } else {
+        Some(file.to_owned())
+    };
+    let Some(inside) = inside else {
+        diagnostic.path = Some(file.to_string_lossy().into_owned());
+        return diagnostic;
+    };
+    let parts = inside
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned());
+    let relative: Vec<String> = (!prefix.is_empty())
+        .then(|| prefix.to_owned())
+        .into_iter()
+        .chain(parts)
+        .collect();
+    diagnostic.path = Some(dir.join(&inside).to_string_lossy().into_owned());
+    diagnostic.file = Some(relative.join("/"));
     diagnostic
 }
 
@@ -675,6 +873,10 @@ mod tests {
         let phone = device("R58M", "Galaxy", DeviceKind::Physical, "Unauthorized");
         let error = choose_booted(std::slice::from_ref(&phone)).unwrap_err();
         assert!(error.message.contains("has not allowed"), "{error}");
+        // One that is ready is named, not picked.
+        let ready = device("R58N", "Pixel", DeviceKind::Physical, "Booted");
+        let error = choose_booted(&[phone.clone(), ready]).unwrap_err();
+        assert!(error.message.contains("Pixel (R58N)"), "{error}");
         let error = choose_for_run(&[phone], None, TARGET_ANDROID_DEVICE).unwrap_err();
         assert!(error.message.contains("has not allowed"), "{error}");
     }
@@ -693,6 +895,40 @@ mod tests {
         assert!(error.message.contains("Device Manager"), "{error}");
     }
 
+    /// The link to the machine that asked is what holds the handle.
+    #[tokio::test]
+    async fn an_app_stops_when_nobody_holds_its_handle() {
+        let home = tempfile::tempdir().unwrap();
+        let tokens = rig_core::auth::ensure_local_token(home.path()).unwrap();
+        let state = ServerState::new(tokens, home.path().to_owned())
+            .unwrap()
+            .with_android(Some(Android::replay()));
+        let (state, project) = (Arc::new(state), tempfile::tempdir().unwrap());
+        let folders = Folders::here(&state, project.path(), "").unwrap();
+        let (tx, mut notes) = mpsc::unbounded_channel();
+        let out = JobOut::new(&state, tx, "1".into());
+        let device = "emulator-5554".to_owned();
+        let handle = run_in(
+            &state,
+            out,
+            Asker::Peer,
+            &Guest::default(),
+            folders,
+            device,
+            BuildOptions::default(),
+        );
+        let mut handle = Some(handle.unwrap());
+        let mut heard = String::new();
+        while let Some(note) = notes.recv().await {
+            heard.push_str(&note);
+            if note.contains("HelloRig started") {
+                handle.take();
+            }
+        }
+        assert!(heard.contains("rig: stopping dev.rig.hellorig"), "{heard}");
+        assert!(heard.contains("\"status\":\"cancelled\""), "{heard}");
+    }
+
     #[test]
     fn diagnostics_become_project_relative() {
         let dir = Path::new("work").join("repo").join("android");
@@ -706,13 +942,13 @@ mod tests {
             column: Some(13),
             category: None,
         };
-        let local = to_local(d.clone(), &dir, "android");
+        let local = from_root(d.clone(), &dir, "android");
         assert_eq!(local.file.as_deref(), Some("android/app/src/Main.kt"));
         assert_eq!(
             local.path.as_deref(),
             Some(&*dir.join(&file).to_string_lossy())
         );
-        let at_root = to_local(d, &dir, "");
+        let at_root = from_root(d, &dir, "");
         assert_eq!(at_root.file.as_deref(), Some("app/src/Main.kt"));
     }
 }

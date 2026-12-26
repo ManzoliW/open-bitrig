@@ -5,7 +5,12 @@ export type RunStartParams = {
  * The folder holding the Xcode project, inside a git repository; for
  * Android, the folder holding the Gradle project (`gradlew`).
  */
-path: string, node?: string, 
+path: string, 
+/**
+ * Machine name, this one's included; may be left out when only one can
+ * run the app.
+ */
+node?: string, 
 /**
  * A simulator's UDID or name, or an Android device's id
  * (`emulator-5554`, `avd:<name>`) or name. Default: a booted iPhone,
@@ -14,9 +19,10 @@ path: string, node?: string,
  */
 simulator?: string, 
 /**
- * `ios-sim`, `android-emu` or `android-device`. Default: Android when
- * `simulator` names an Android device; else `ios-sim` when a Mac is
- * paired; else `android-emu` when this machine has an Android SDK.
+ * `ios-sim`, `android-emu` or `android-device`. Default: what
+ * `simulator` is, when named; else what the folder holds (an Xcode or
+ * a Gradle project); else `ios-sim` when a machine can run it; else
+ * `android-emu`.
  * For Android, `scheme` names the Gradle module (default: the app's).
  */
 target?: string, 

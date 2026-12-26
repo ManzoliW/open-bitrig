@@ -5,9 +5,9 @@ import type { NodeListResult } from "../proto/NodeListResult";
 
 /** Run targets, in the order rig-proto lists them, with names for people. */
 export const TARGET_NAMES: [string, string][] = [
-  ["ios-sim", "iOS Simulator (Mac)"],
-  ["android-emu", "Android emulator (this machine)"],
-  ["android-device", "Android device (this machine)"],
+  ["ios-sim", "iOS Simulator"],
+  ["android-emu", "Android emulator"],
+  ["android-device", "Android device"],
 ];
 
 /**
@@ -34,6 +34,24 @@ export function availableTargets(node: NodeInfo | null, nodes: NodeListResult | 
     if (paired.link.state === "connected") paired.link.info.targets.forEach((t) => all.add(t));
   }
   return TARGET_NAMES.map(([target]) => target).filter((target) => all.has(target));
+}
+
+/**
+ * The machines that can run `target` ("" for any target), this one first,
+ * by the name `node` params take. rigd asks for one when several can.
+ */
+export function machinesFor(
+  target: string,
+  node: NodeInfo | null,
+  nodes: NodeListResult | null,
+): { name: string; label: string }[] {
+  const fits = (targets: string[]) =>
+    target === "" ? targets.length > 0 : targetAvailable(target, targets);
+  const machines = node && fits(node.targets) ? [{ name: node.name, label: `${node.name} (this machine)` }] : [];
+  for (const { name, link } of nodes?.paired ?? []) {
+    if (link.state === "connected" && fits(link.info.targets)) machines.push({ name, label: name });
+  }
+  return machines;
 }
 
 export function targetName(target: string): string {

@@ -1,6 +1,6 @@
 // The schemes of the folder the toolbar builds, from `project.schemes`
-// (rigd syncs the project to the Mac and runs `xcodebuild -list` there, in
-// exactly that folder). Cached per folder for the session.
+// (rigd runs `xcodebuild -list` in exactly that folder, here or, synced, on
+// a paired Mac). Cached per folder and machine for the session.
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { RigClient } from "../../lib/rpc";
@@ -13,36 +13,39 @@ export type Schemes = {
   reload: () => void;
 };
 
-export function useSchemes(client: RigClient, path: string | null, enabled: boolean): Schemes {
+/** `node` is the Mac to ask, or "" for the only one. */
+export function useSchemes(client: RigClient, path: string | null, node: string, enabled: boolean): Schemes {
+  const key = path === null ? null : JSON.stringify([path, node]);
   const cache = useRef(new Map<string, XcodeList | string>());
   const [, bump] = useState(0);
   const [loading, setLoading] = useState<string | null>(null);
 
   const fetchList = useCallback(
-    async (p: string) => {
-      setLoading(p);
+    async (k: string) => {
+      const [p, on] = JSON.parse(k) as [string, string];
+      setLoading(k);
       try {
-        cache.current.set(p, await client.call("project.schemes", { path: p }));
+        cache.current.set(k, await client.call("project.schemes", { path: p, node: on || undefined }));
       } catch (e) {
-        cache.current.set(p, e instanceof Error ? e.message : String(e));
+        cache.current.set(k, e instanceof Error ? e.message : String(e));
       }
-      setLoading((l) => (l === p ? null : l));
+      setLoading((l) => (l === k ? null : l));
       bump((n) => n + 1);
     },
     [client],
   );
 
   useEffect(() => {
-    if (path && enabled && !cache.current.has(path)) void fetchList(path);
-  }, [path, enabled, fetchList]);
+    if (key && enabled && !cache.current.has(key)) void fetchList(key);
+  }, [key, enabled, fetchList]);
 
-  const hit = path ? cache.current.get(path) : undefined;
+  const hit = key ? cache.current.get(key) : undefined;
   return {
     list: typeof hit === "object" ? hit : null,
     error: typeof hit === "string" ? hit : null,
-    loading: path !== null && loading === path,
+    loading: key !== null && loading === key,
     reload: () => {
-      if (path) void fetchList(path);
+      if (key) void fetchList(key);
     },
   };
 }

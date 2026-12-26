@@ -66,6 +66,8 @@ export type BuildChoice = {
   target: string;
   /** A device rig emulates (`iphone-duo`), or "" / left out for none. */
   device?: string;
+  /** The machine to do it, or "" / left out to let rigd pick the only one that can. */
+  node?: string;
 };
 
 export type Workspace = {
@@ -315,6 +317,7 @@ export function WorkspaceProvider({ client, children }: { client: RigClient; chi
       try {
         const job = await client.call("build.start", {
           path,
+          node: options.node || undefined,
           scheme: options.scheme.trim() || undefined,
           destination: options.destination || undefined,
           configuration: options.configuration,
@@ -331,6 +334,7 @@ export function WorkspaceProvider({ client, children }: { client: RigClient; chi
       try {
         const job = await client.call("run.start", {
           path,
+          node: options.node || undefined,
           scheme: options.scheme.trim() || undefined,
           configuration: options.configuration,
           target: options.target || undefined,

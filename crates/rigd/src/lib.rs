@@ -31,30 +31,33 @@ use rig_core::tls::Identity;
 use rig_core::wire::{Duplex, Gone, PING_EVERY, Wire};
 use rig_core::worktree;
 use rig_proto::frame::{FrameKind, decode_frame};
-use rig_proto::hub::{InviteClaim, MemberRef};
+use rig_proto::hub::{InviteClaim, MemberRef, Role};
 use rig_proto::methods::{
     AGENT_DIFF_MAX_PATCH, AgentAttach, AgentAttachResult, AgentCommit, AgentCommitParams,
     AgentDetach, AgentDiff, AgentDiscard, AgentDiscardParams, AgentExit, AgentExitParams,
     AgentIdParams, AgentInput, AgentInputParams, AgentKill, AgentList, AgentMerge, AgentOutput,
     AgentOutputParams, AgentPr, AgentPrParams, AgentResize, AgentResizeParams, AgentSeen,
-    AgentShipInfo, AgentSpawn, AgentSpawnParams, AuditReport, Auth, AuthParams, AuthResult,
-    BuildCancel, BuildStart, BuildStartParams, CodexAccount, CodexCancelParams, CodexCapabilities,
-    CodexLoginStart, CodexModels, CodexStart, CodexStop, CodexThreadParams, CodexThreadStart,
-    CodexTurnCancel, CodexTurnParams, CodexTurnStart, CodexUserInputRespond,
+    AgentShipInfo, AgentSpawn, AgentSpawnParams, AndroidAct, AndroidActParams, AndroidBoot,
+    AndroidDeviceParams, AndroidList, AndroidRun, AndroidRunParams, AndroidScreenshot,
+    AndroidSnapshot, AndroidStreamParams, AndroidStreamStart, AuditReport, Auth, AuthParams,
+    AuthResult, BuildCancel, BuildStart, BuildStartParams, CodexAccount, CodexCancelParams,
+    CodexCapabilities, CodexLoginStart, CodexModels, CodexStart, CodexStop, CodexThreadParams,
+    CodexThreadStart, CodexTurnCancel, CodexTurnParams, CodexTurnStart, CodexUserInputRespond,
     CodexUserInputResponse, CodexWorktreeCreate, CodexWorktreeParams, JobGet, JobIdParams, JobList,
     Method, NodeAdd, NodeAddParams, NodeChanged, NodeInfo, NodeInfoMethod, NodeList,
     NodeListResult, NodeNameParams, NodeParams, NodeRemove, NotificationMethod, PairClaim,
     PairClaimParams, PairStart, Project, ProjectAudit, ProjectChanged, ProjectChangedParams,
     ProjectClose, ProjectList, ProjectOpen, ProjectPathParams, ProjectSchemes,
-    ProjectSchemesParams, ProviderDetect, RunStart, RunStartParams, RunStop, SimAct, SimActParams,
-    SimBoot, SimList, SimParams, SimScreenshot, SimSnapshot, SimStreamStart, SimStreamStop,
-    SimWait, SimWaitParams, SimctlAct, SimctlActParams, SimctlBoot, SimctlDuo, SimctlList,
-    SimctlRun, SimctlRunParams, SimctlScreenshot, SimctlSnapshot, SimctlStreamParams,
-    SimctlStreamStart, SimctlStreamStop, StreamParams, SyncBegin, SyncBeginResult, SyncCommit,
-    SyncCommitParams, SyncCommitResult, SyncFilesParams, SyncManifest, SyncManifestResult, SyncRun,
-    SyncRunParams, UdidParams, WorktreeDiff, WorktreeDiffParams, WorktreeFiles,
-    WorktreeFilesParams, WorktreeList, WorktreeRead, WorktreeSearch, WorktreeSearchParams,
-    XcodeBuild, XcodeBuildParams, XcodeCancel, XcodeListMethod, XcodeListParams,
+    ProjectSchemesParams, ProviderDetect, QueueEnter, QueueEnterParams, RunStart, RunStartParams,
+    RunStop, SimAct, SimActParams, SimBoot, SimList, SimParams, SimScreenshot, SimSnapshot,
+    SimStreamStart, SimStreamStop, SimWait, SimWaitParams, SimctlAct, SimctlActParams, SimctlBoot,
+    SimctlDuo, SimctlList, SimctlRun, SimctlRunParams, SimctlScreenshot, SimctlSnapshot,
+    SimctlStreamParams, SimctlStreamStart, SimctlStreamStop, StreamParams, SyncBegin,
+    SyncBeginResult, SyncCommit, SyncCommitParams, SyncCommitResult, SyncFilesParams, SyncManifest,
+    SyncManifestResult, SyncRun, SyncRunParams, UdidParams, WorktreeDiff, WorktreeDiffParams,
+    WorktreeFiles, WorktreeFilesParams, WorktreeList, WorktreeRead, WorktreeSearch,
+    WorktreeSearchParams, XcodeBuild, XcodeBuildParams, XcodeCancel, XcodeListMethod,
+    XcodeListParams,
 };
 use rig_proto::rpc::{Message, Notification, Request, Response, RpcError};
 use serde::Serialize;
@@ -74,11 +77,13 @@ pub mod events;
 pub mod hub;
 pub mod jobs;
 pub mod joined;
+mod machines;
 pub mod node_server;
 pub mod nodes;
 mod people;
 pub mod principal;
 mod providers;
+mod queue;
 mod sessions;
 pub mod sim;
 pub mod sync;
@@ -89,6 +94,7 @@ mod worktree_files;
 mod worktree_search;
 
 use agents::Agents;
+use android::Asker;
 use discovery::Discovery;
 use events::Events;
 use jobs::Jobs;
@@ -439,6 +445,8 @@ struct Connection {
     /// Its entry in [`Sessions`], for a member's connection.
     session: Option<u64>,
     uploads: HashMap<u32, UploadSlot>,
+    /// How those get on; a peer's places in the build queue depend on it.
+    progress: Arc<queue::Progress>,
     next_stream: u32,
     /// Builds this peer started here, by job id; dropping one cancels it.
     builds: HashMap<String, tokio::sync::oneshot::Sender<()>>,
@@ -583,6 +591,7 @@ async fn answer(
         principal,
         session: session.as_ref().map(|s| s.id),
         uploads: HashMap::new(),
+        progress: Arc::default(),
         next_stream: 1,
         builds: HashMap::new(),
         forwards: Vec::new(),
@@ -647,6 +656,7 @@ async fn answer(
                     let caller = Caller {
                         member: acting_member(&state, &conn),
                         session: conn.session,
+                        local: conn.principal == Principal::Local,
                     };
                     let work = dispatch(&state, &mut conn, request);
                     let reply = principal::acting_for(caller, work).await;
@@ -676,6 +686,12 @@ async fn answer(
     };
     if removed {
         tracing::info!("closed a connection whose access was removed");
+        // What it started while they were being removed.
+        if let Principal::Member(member) = &conn.principal
+            && hub::has_left(&state, &member.id)
+        {
+            state.jobs.cancel_started_by(&member.id);
+        }
         let _ = cut.send(());
     }
     drop(conn);
@@ -824,6 +840,31 @@ fn on_this_machine(state: &ServerState, conn: &Connection) -> bool {
     state.loopback_only && conn.principal == Principal::Local
 }
 
+/// Whether the caller may stop job `id`: it is theirs, it runs on a machine
+/// of theirs, or they run the organization.
+fn may_stop(state: &ServerState, principal: &Principal, id: &str) -> Result<(), RpcError> {
+    let Principal::Member(me) = principal else {
+        return Ok(());
+    };
+    let job = state.jobs.get(id)?.info;
+    let owner = if job.node == state.name() {
+        state.hub.as_ref().and_then(hub::Hub::local_member)
+    } else {
+        state.nodes.owner_of(&job.node)
+    };
+    if me.role >= Role::Admin
+        || [job.started_by, owner]
+            .iter()
+            .flatten()
+            .any(|m| m.id == me.id)
+    {
+        return Ok(());
+    }
+    Err(RpcError::forbidden(
+        "only whoever started a job, the owner of its machine, and admins may stop it",
+    ))
+}
+
 /// Whether `path` is in an open project or in a worktree made here: all of
 /// this machine that members may name.
 async fn in_a_project(state: &ServerState, path: &str) -> bool {
@@ -935,6 +976,7 @@ async fn dispatch(state: &Arc<ServerState>, conn: &mut Connection, request: Requ
             Err(error) => Response::err(Some(id), error),
         };
     }
+    let asker = Asker::of(&principal::caller());
     let result = match request.method.as_str() {
         NodeInfoMethod::NAME => to_value(state.node_info()),
         // PATH entries and symlinks can lead to slow network volumes.
@@ -1322,8 +1364,11 @@ async fn dispatch(state: &Arc<ServerState>, conn: &mut Connection, request: Requ
             Ok(p) => build::start(state, p).await.and_then(to_value),
             Err(e) => Err(e),
         },
-        BuildCancel::NAME => parse_params::<JobIdParams>(&request)
-            .and_then(|p| state.jobs.cancel(&p.job_id))
+        BuildCancel::NAME | RunStop::NAME => parse_params::<JobIdParams>(&request)
+            .and_then(|p| {
+                may_stop(state, &conn.principal, &p.job_id)?;
+                state.jobs.cancel(&p.job_id)
+            })
             .and_then(to_value),
         JobList::NAME => to_value(state.jobs.list()),
         JobGet::NAME => parse_params::<JobIdParams>(&request)
@@ -1344,15 +1389,87 @@ async fn dispatch(state: &Arc<ServerState>, conn: &mut Connection, request: Requ
                 )));
             }
             let id = p.job_id.clone();
-            let peer = conn.principal.peer_name();
-            let cancel = build::node_build(state, conn.out.clone(), peer, p)?;
+            let cancel = build::node_build(state, conn.out.clone(), conn.principal.guest(), p)?;
             conn.builds.insert(id, cancel);
             to_value(())
         }),
         XcodeCancel::NAME => parse_params::<JobIdParams>(&request).and_then(|p| {
-            if let Some(cancel) = conn.builds.remove(&p.job_id) {
+            let place = conn.builds.remove(&queue::place_key(&p.job_id));
+            for cancel in [conn.builds.remove(&p.job_id), place].into_iter().flatten() {
                 let _ = cancel.send(());
             }
+            to_value(())
+        }),
+        QueueEnter::NAME => parse_params::<QueueEnterParams>(&request).and_then(|p| {
+            conn.builds.retain(|_, cancel| !cancel.is_closed());
+            let key = queue::place_key(&p.job_id);
+            let leave = queue::node_enter(
+                state,
+                conn.out.clone(),
+                conn.principal.guest(),
+                Arc::clone(&conn.progress),
+                p,
+            )?;
+            conn.builds.insert(key, leave);
+            to_value(())
+        }),
+        AndroidList::NAME => android::list(state, asker).await.and_then(to_value),
+        AndroidBoot::NAME => match parse_params::<AndroidDeviceParams>(&request) {
+            Ok(p) => android::boot(state, asker, p.device.as_deref())
+                .await
+                .and_then(to_value),
+            Err(e) => Err(e),
+        },
+        AndroidScreenshot::NAME => match parse_params::<AndroidDeviceParams>(&request) {
+            Ok(p) => android::screenshot(state, asker, p.device.as_deref())
+                .await
+                .and_then(to_value),
+            Err(e) => Err(e),
+        },
+        AndroidSnapshot::NAME => match parse_params::<AndroidDeviceParams>(&request) {
+            Ok(p) => android::snapshot(state, asker, p.device.as_deref(), !p.quick)
+                .await
+                .and_then(to_value),
+            Err(e) => Err(e),
+        },
+        AndroidAct::NAME => match parse_params::<AndroidActParams>(&request) {
+            Ok(p) => android::act(state, asker, p).await.and_then(to_value),
+            Err(e) => Err(e),
+        },
+        AndroidStreamStart::NAME => match parse_params::<AndroidStreamParams>(&request) {
+            Ok(p) => {
+                conn.streams.retain(|_, task| !task.is_finished());
+                if conn.streams.contains_key(&p.stream) {
+                    Err(RpcError::invalid_params(format!(
+                        "stream {} is already running",
+                        p.stream
+                    )))
+                } else {
+                    let frames = conn.frames.clone();
+                    match android::stream_start(state, asker, p.device.as_deref(), frames, p.stream)
+                        .await
+                    {
+                        Ok((simulator, task)) => {
+                            conn.streams.insert(p.stream, task);
+                            to_value(simulator)
+                        }
+                        Err(e) => Err(e),
+                    }
+                }
+            }
+            Err(e) => Err(e),
+        },
+        AndroidRun::NAME => parse_params::<AndroidRunParams>(&request).and_then(|p| {
+            conn.builds.retain(|_, cancel| !cancel.is_closed());
+            if conn.builds.contains_key(&p.job_id) {
+                return Err(RpcError::invalid_params(format!(
+                    "job {} is already running",
+                    p.job_id
+                )));
+            }
+            let id = p.job_id.clone();
+            let cancel = android::node_run(state, conn.out.clone(), conn.principal.guest(), p)?;
+            conn.builds.insert(id, cancel);
             to_value(())
         }),
         SimList::NAME => match parse_params::<NodeParams>(&request) {
@@ -1411,9 +1528,6 @@ async fn dispatch(state: &Arc<ServerState>, conn: &mut Connection, request: Requ
             Ok(p) => sim::run_start(state, p).await.and_then(to_value),
             Err(e) => Err(e),
         },
-        RunStop::NAME => parse_params::<JobIdParams>(&request)
-            .and_then(|p| state.jobs.cancel(&p.job_id))
-            .and_then(to_value),
         SimctlList::NAME => sim::node_list(state).await.and_then(to_value),
         SimctlDuo::NAME => sim::node_duo(state).await.and_then(to_value),
         SimctlBoot::NAME => match parse_params::<UdidParams>(&request) {
@@ -1448,8 +1562,7 @@ async fn dispatch(state: &Arc<ServerState>, conn: &mut Connection, request: Requ
                 )));
             }
             let id = p.job_id.clone();
-            let peer = conn.principal.peer_name();
-            let cancel = sim::node_run(state, conn.out.clone(), peer, p)?;
+            let cancel = sim::node_run(state, conn.out.clone(), conn.principal.guest(), p)?;
             conn.builds.insert(id, cancel);
             to_value(())
         }),
@@ -1576,6 +1689,7 @@ async fn sync_manifest(
     conn: &Connection,
     p: SyncFilesParams,
 ) -> Result<SyncManifestResult, RpcError> {
+    let _working = conn.progress.working();
     let store = state.sync_store.clone();
     let peer = rig_core::sync::peer_folder(conn.principal.peer_name());
     blocking(move || {
@@ -1592,6 +1706,7 @@ async fn sync_begin(
     conn: &mut Connection,
     p: SyncFilesParams,
 ) -> Result<SyncBeginResult, RpcError> {
+    let _working = conn.progress.working();
     let store = state.sync_store.clone();
     let peer = rig_core::sync::peer_folder(conn.principal.peer_name());
     let upload =
@@ -1607,6 +1722,7 @@ async fn sync_commit(
     conn: &mut Connection,
     p: SyncCommitParams,
 ) -> Result<SyncCommitResult, RpcError> {
+    let _working = conn.progress.working();
     let peer = rig_core::sync::peer_folder(conn.principal.peer_name());
     let upload = match p.stream {
         None => None,
@@ -1653,10 +1769,11 @@ fn receive_frame(conn: &mut Connection, bytes: &[u8]) {
         tracing::debug!(stream = header.stream_id, "ignoring a chunk for no upload");
         return;
     };
-    if let UploadSlot::Open(upload) = slot
-        && let Err(e) = upload.write(payload)
-    {
-        *slot = UploadSlot::Failed(e.to_string());
+    if let UploadSlot::Open(upload) = slot {
+        match upload.write(payload) {
+            Ok(()) => conn.progress.received(payload.len()),
+            Err(e) => *slot = UploadSlot::Failed(e.to_string()),
+        }
     }
 }
 

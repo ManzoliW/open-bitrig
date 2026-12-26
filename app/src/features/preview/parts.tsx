@@ -88,6 +88,7 @@ export function lastFrameAsPng(img: HTMLImageElement | null): Promise<Blob> {
  */
 export function useScreenshots(
   client: RigClient,
+  node: string,
   udid: string,
   fileName: string,
   live: boolean,
@@ -98,7 +99,7 @@ export function useScreenshots(
 
   const screenshot = async (): Promise<Blob> => {
     if (live) {
-      const shot = await client.call("sim.screenshot", { simulator: udid });
+      const shot = await client.call("sim.screenshot", { node, simulator: udid });
       const bytes = Uint8Array.from(atob(shot.png), (c) => c.charCodeAt(0));
       return new Blob([bytes], { type: "image/png" });
     }

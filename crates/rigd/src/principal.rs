@@ -24,7 +24,7 @@ pub enum Principal {
 }
 
 /// What a build node does for its peers.
-const NODE_ONLY: [&str; 15] = [
+const NODE_ONLY: [&str; 23] = [
     SyncManifest::NAME,
     SyncBegin::NAME,
     SyncCommit::NAME,
@@ -40,6 +40,14 @@ const NODE_ONLY: [&str; 15] = [
     SimctlDuo::NAME,
     SimctlSnapshot::NAME,
     SimctlAct::NAME,
+    QueueEnter::NAME,
+    AndroidList::NAME,
+    AndroidBoot::NAME,
+    AndroidScreenshot::NAME,
+    AndroidStreamStart::NAME,
+    AndroidSnapshot::NAME,
+    AndroidAct::NAME,
+    AndroidRun::NAME,
 ];
 
 /// What a member may call on the hub, over the internet. A list of what is
@@ -137,6 +145,27 @@ impl Principal {
             _ => "local",
         }
     }
+
+    /// This caller, as the work it has done here knows it.
+    pub fn guest(&self) -> Guest {
+        match self {
+            Principal::Peer { name, member } => Guest {
+                name: name.clone(),
+                counted: member.as_ref().map_or(name, |m| &m.id).clone(),
+            },
+            _ => Guest::default(),
+        }
+    }
+}
+
+/// Whom this machine builds for. The default is its own user.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Guest {
+    /// Keeps synced copies and job ids of different callers apart.
+    pub name: String,
+    /// Whose places in the build queue are counted together: a member, from
+    /// whichever machine, or a paired machine. Empty for nobody.
+    pub counted: String,
 }
 
 /// Whom the current request is for. `dispatch` sets it, so that starting a
@@ -148,6 +177,20 @@ pub struct Caller {
     pub member: Option<MemberRef>,
     /// The connection's entry in `Sessions`, if it has one.
     pub session: Option<u64>,
+    /// A program of this machine's own user. Never set for members and other
+    /// machines, whoever they act for.
+    pub local: bool,
+}
+
+impl Caller {
+    /// The caller, for work done here without a node link in between.
+    pub fn guest(&self) -> Guest {
+        let member = self.member.as_ref().filter(|_| !self.local);
+        Guest {
+            name: String::new(),
+            counted: member.map(|m| m.id.clone()).unwrap_or_default(),
+        }
+    }
 }
 
 tokio::task_local! {
@@ -203,6 +246,9 @@ mod tests {
             "machine.share",
             "machine.allow",
             "xcode.build",
+            "queue.enter",
+            "android.list",
+            "android.run",
             "sync.commit",
             "relay.open",
             "link.open",
@@ -223,7 +269,11 @@ mod tests {
         };
         assert!(peer.allows("xcode.build") && peer.allows("node.info"));
         assert!(!peer.allows("build.start") && !peer.allows("member.list"));
-        assert!(!Principal::Local.allows("xcode.build"));
+        for method in NODE_ONLY {
+            assert!(peer.allows(method), "{method}");
+            assert!(!Principal::Local.allows(method), "{method}");
+            assert!(!member(Role::Owner).allows(method), "{method}");
+        }
         assert!(!Principal::Local.allows("relay.accept"));
         let Principal::Member(owner) = member(Role::Owner) else {
             unreachable!()
@@ -242,7 +292,7 @@ mod tests {
                 id: "u-1".into(),
                 name: "Ana".into(),
             }),
-            session: None,
+            ..Caller::default()
         };
         let id = || caller().member.map(|m| m.id);
         acting_for(ana, async {

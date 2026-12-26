@@ -49,4 +49,10 @@ simulator?: Simulator,
  * standing in for its two displays. `simulator` is then the cover's,
  * for clients that show one screen.
  */
-duo?: DuoSimulators, };
+duo?: DuoSimulators, 
+/**
+ * Set while the job waits for its turn on `node`: how many builds are
+ * ahead of it there. Its `status` is `running` meanwhile, so clients
+ * that do not know the queue still read it.
+ */
+queued?: number, };

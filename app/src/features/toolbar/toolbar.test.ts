@@ -18,7 +18,9 @@ import {
   type Store,
 } from "./selection";
 import { foldKeyLabel, keyLabel, shortcutFor, shortcutLabel, type KeyLike } from "./shortcuts";
-import { DUO_TARGET, runTarget, targetAvailable, targetName } from "../../lib/targets";
+import { DUO_TARGET, machinesFor, runTarget, targetAvailable, targetName } from "../../lib/targets";
+import type { NodeInfo } from "../../proto/NodeInfo";
+import type { NodeListResult } from "../../proto/NodeListResult";
 
 function memory(): Store & { data: Map<string, string> } {
   const data = new Map<string, string>();
@@ -38,6 +40,33 @@ const broken: Store = {
   },
 };
 
+describe("machines", () => {
+  const info = (name: string, targets: string[]): NodeInfo => ({
+    name, targets, version: "0.1.0", protocol_version: 1, os: "linux", arch: "x86_64", uptime_ms: 0,
+  });
+  const paired = (name: string, link: NodeListResult["paired"][number]["link"]) => ({
+    name, host: name, port: 7421, fingerprint: "", link,
+  });
+  const nodes: NodeListResult = {
+    paired: [
+      paired("mac", { state: "connected", info: info("mac.local", ["ios-sim", "android-emu"]) }),
+      paired("old", { state: "offline", error: "gone" }),
+    ],
+    discovered: [],
+  };
+
+  it("offers the connected ones that can run the target", () => {
+    const names = (target: string) => machinesFor(target, info("pc", ["android-emu"]), nodes).map((m) => m.name);
+    expect(names("android-emu")).toEqual(["pc", "mac"]);
+    expect(names("ios-sim")).toEqual(["mac"]);
+    expect(names(DUO_TARGET)).toEqual(["mac"]);
+    expect(names("")).toEqual(["pc", "mac"]);
+    expect(names("android-device")).toEqual([]);
+    expect(machinesFor("", info("pc", []), null)).toEqual([]);
+    expect(machinesFor("android-emu", info("pc", ["android-emu"]), null)[0].label).toBe("pc (this machine)");
+  });
+});
+
 describe("selection storage", () => {
   it("accepts only a project-relative build folder", () => {
     for (const path of ["", "app/ios", "app\\ios", "my.app/src"]) expect(isProjectRelativeFolder(path)).toBe(true);
@@ -45,7 +74,7 @@ describe("selection storage", () => {
   });
   it("round-trips per project", () => {
     const store = memory();
-    const sel = { folder: "ios", scheme: "App", target: "ios-sim", configuration: "Release" } as const;
+    const sel = { folder: "ios", scheme: "App", target: "ios-sim", node: "mac", configuration: "Release" } as const;
     expect(saveSelection("/a", sel, store)).toBe(true);
     expect(loadSelection("/a", store)).toEqual(sel);
     expect(loadSelection("/b", store)).toEqual(DEFAULT_SELECTION);

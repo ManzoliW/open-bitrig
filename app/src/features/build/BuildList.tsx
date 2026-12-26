@@ -25,7 +25,7 @@ export function BuildList({
         {jobs.map((job) => {
           const { info } = job;
           const Kind = info.kind === "run" ? Play : Hammer;
-          const status = statusText(info.status, info.kind);
+          const status = statusText(info.status, info.kind, info.queued);
           return (
             <li key={info.id}>
               <button
@@ -54,5 +54,5 @@ export function BuildList({
 
 export function JobDot({ job }: { job?: JobState }) {
   const status = job?.info.status ?? "cancelled";
-  return <span className={`dot job-${status}`} title={statusText(status, job?.info.kind)} />;
+  return <span className={`dot job-${status}`} title={statusText(status, job?.info.kind, job?.info.queued)} />;
 }
