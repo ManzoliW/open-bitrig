@@ -17,6 +17,8 @@ use rigd::ServerState;
 use tokio::net::TcpListener;
 
 pub struct Server {
+    /// Where a hub serves people.
+    pub people: Option<String>,
     pub url: String,
     pub token: String,
     pub home: tempfile::TempDir,
@@ -48,15 +50,18 @@ pub async fn start_with(adjust: impl FnOnce(ServerState) -> ServerState) -> Serv
     let state = Arc::new(adjust(
         ServerState::new(tokens, home.path().to_owned())
             .unwrap()
-            .with_android(None),
+            .with_android(None)
+            .with_local_addr(listener.local_addr().unwrap()),
     ));
     state.start().await.unwrap();
+    let people = state.people_url();
     tokio::spawn(rigd::serve(listener, state, async {
         let _ = stopped.await;
     }));
     Server {
         url,
         token,
+        people,
         home,
         stop: Some(stop),
     }

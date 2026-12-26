@@ -16,13 +16,15 @@ use tokio::sync::oneshot;
 pub struct Parties {
     pub members: Vec<String>,
     pub machines: Vec<String>,
+    /// The chat turn whose agent this is.
+    pub turn: Option<String>,
 }
 
 impl Parties {
     pub fn member(id: &str) -> Self {
         Self {
             members: vec![id.to_owned()],
-            machines: Vec::new(),
+            ..Self::default()
         }
     }
 
@@ -30,6 +32,7 @@ impl Parties {
         Self {
             members: vec![owner.to_owned()],
             machines: vec![id.to_owned()],
+            turn: None,
         }
     }
 

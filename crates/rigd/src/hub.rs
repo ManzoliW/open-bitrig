@@ -135,6 +135,8 @@ impl Hub {
         })
     }
 
+    /// Where it serves people: `hub.public_url`, or else an address of this
+    /// machine, which means nothing on others.
     pub fn public(&self) -> Option<&PublicUrl> {
         self.public.get()
     }
@@ -197,6 +199,7 @@ pub async fn start(state: &Arc<ServerState>) -> Result<(), RpcError> {
     let Some(hub) = &state.hub else {
         return Ok(());
     };
+    crate::chat::start(state, hub)?;
     let failed = |e: std::io::Error| {
         RpcError::failed(format!("cannot listen for people on {}: {e}", hub.listen))
     };
@@ -553,6 +556,7 @@ pub(crate) async fn tunnel(
     let parties = Parties {
         members: vec![member.id.clone(), target.owner.id.clone()],
         machines: vec![target.id.clone()],
+        turn: None,
     };
     let mut session = state.sessions.open(parties);
     if hub.db.member(&member.id).map_err(db_error)?.is_none() {
@@ -706,6 +710,9 @@ pub(crate) async fn call(
             state.jobs.cancel_started_by(&gone.id);
             // Machines carry their owner, so this closes theirs too.
             end_member(state, &gone.id);
+            if let Some(chat) = state.chat.get() {
+                chat.member_removed(&gone.id);
+            }
             for asked in lock(&hub.requests).values_mut() {
                 asked.remove(&gone.id);
             }
@@ -755,6 +762,10 @@ pub(crate) fn still_valid(state: &ServerState, principal: &Principal) -> bool {
             matches!(hub.db.member(&member.id), Ok(Some(now)) if now == *member)
         }
         (Principal::Member(_), None) => false,
+        (Principal::Agent(turn), _) => {
+            let runs = state.chat.get().is_some_and(|chat| chat.runs(turn));
+            runs && !has_left(state, &turn.member.id)
+        }
         _ => true,
     }
 }
@@ -770,7 +781,7 @@ fn info(state: &ServerState, principal: &Principal) -> Result<OrgInfo, RpcError>
     Ok(OrgInfo {
         hub: HubRole::Hub,
         org: hub.db.org().map_err(db_error)?,
-        public_url: hub.public().map(ToString::to_string),
+        public_url: hub.configured_url.as_ref().map(ToString::to_string),
         role: me.as_ref().map(|m| m.role),
         me: me.as_ref().map(reference),
         machine: None,
@@ -807,10 +818,11 @@ async fn with_code(
         None => format!("{}:{port}", public.host_name()),
     };
     let fingerprint = node_server::identity(state)?.fingerprint.clone();
-    let code = InviteCode::new(addr, fingerprint, public.to_string(), secret).encode();
+    let url = hub.configured_url.as_ref().map(ToString::to_string);
+    let code = InviteCode::new(addr, fingerprint, url.clone().unwrap_or_default(), secret).encode();
     Ok(InviteCreated {
         invite,
-        url: format!("{public}{JOIN_PATH}#{code}"),
+        url: url.map(|url| format!("{url}{JOIN_PATH}#{code}")),
         code,
     })
 }

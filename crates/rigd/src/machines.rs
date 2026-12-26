@@ -18,7 +18,7 @@ use rig_proto::methods::{
 };
 use rig_proto::rpc::{RpcError, code};
 
-use crate::{ServerState, android, build, principal, sim};
+use crate::{ServerState, android, build, chat, principal, sim};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Platform {
@@ -277,8 +277,32 @@ fn several(what: &str, machines: &[&Machine]) -> RpcError {
     ))
 }
 
+/// `machine`, once an agent's member lets it use another one than the hub
+/// itself, where it runs already. See `crate::chat::may_use`.
+async fn granted(state: &ServerState, machine: Machine) -> Result<Machine, RpcError> {
+    if machine.link().is_some() {
+        chat::may_use(state, &machine.name).await?;
+    }
+    Ok(machine)
+}
+
+async fn granted_place(state: &ServerState, place: Place) -> Result<Place, RpcError> {
+    Ok(Place {
+        machine: granted(state, place.machine).await?,
+        ..place
+    })
+}
+
 /// The machine for `platform`: the one named, else the only one that fits.
 pub(crate) async fn pick(
+    state: &ServerState,
+    platform: Platform,
+    node: Option<&str>,
+) -> Result<Machine, RpcError> {
+    granted(state, fitting_one(state, platform, node).await?).await
+}
+
+async fn fitting_one(
     state: &ServerState,
     platform: Platform,
     node: Option<&str>,
@@ -423,13 +447,12 @@ pub(crate) async fn find(
     node: Option<&str>,
     simulator: Option<&str>,
 ) -> Result<Place, RpcError> {
-    if let Some(place) = of_a_run(state, node, simulator).await {
-        return Ok(place);
-    }
-    match simulator {
-        Some(wanted) => holder(state, None, node, wanted).await,
-        None => booted(state, node).await,
-    }
+    let place = match (of_a_run(state, node, simulator).await, simulator) {
+        (Some(place), _) => place,
+        (None, Some(wanted)) => holder(state, None, node, wanted).await?,
+        (None, None) => booted(state, node).await?,
+    };
+    granted_place(state, place).await
 }
 
 /// The machine (on `platform`, of `node`, when given) that has `wanted`.
@@ -553,10 +576,11 @@ pub(crate) async fn find_to_boot(
     simulator: Option<&str>,
 ) -> Result<Place, RpcError> {
     if let Some(wanted) = simulator {
-        return match of_a_run(state, node, simulator).await {
-            Some(place) => Ok(place),
-            None => holder(state, None, node, wanted).await,
+        let place = match of_a_run(state, node, simulator).await {
+            Some(place) => place,
+            None => holder(state, None, node, wanted).await?,
         };
+        return granted_place(state, place).await;
     }
     let platform = all(state, None, node).await?[0].0;
     Ok(Place {
@@ -593,6 +617,14 @@ fn platform_of_folder(dir: &Path) -> Option<Platform> {
 /// for; else what the simulator named is; else what the folder holds; else
 /// iOS when a machine can run it; else the Android emulator.
 pub(crate) async fn for_run(
+    state: &ServerState,
+    params: &RunStartParams,
+) -> Result<(&'static str, Machine), RpcError> {
+    let (target, machine) = target_and_machine(state, params).await?;
+    Ok((target, granted(state, machine).await?))
+}
+
+async fn target_and_machine(
     state: &ServerState,
     params: &RunStartParams,
 ) -> Result<(&'static str, Machine), RpcError> {

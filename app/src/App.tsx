@@ -2,7 +2,7 @@
 // In the desktop app, a rigd that is not running is started first
 // (docs/decisions/011-packaging.md).
 
-import { lazy, Suspense, useCallback, useEffect, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import type { FormEvent } from "react";
 import { RigClient } from "./lib/rpc";
@@ -21,7 +21,11 @@ type Phase =
   | { kind: "starting" }
   | { kind: "need-token"; url: string; error?: string }
   | { kind: "offline"; url: string; error: string }
-  | { kind: "ready"; client: RigClient };
+  /** `lost` says why the connection ended, while the workspace stays for its shared chats. */
+  | { kind: "ready"; client: RigClient; lost?: string };
+
+/** Waits between tries to come back to a workspace that is still on screen. */
+const RETRY_MS = [500, 1000, 2000, 4000, 8000, 15_000];
 
 export function App() {
   return <TooltipProvider delayDuration={450}><AppContent /></TooltipProvider>;
@@ -29,6 +33,20 @@ export function App() {
 
 function AppContent() {
   const [phase, setPhase] = useState<Phase>({ kind: "connecting" });
+  // A shared chat has a connection of its own and shows its own state, so
+  // the page around it stays when only the main connection drops.
+  const chatOpen = useRef(false);
+  const onChatOpen = useCallback((open: boolean) => { chatOpen.current = open; }, []);
+
+  const adopt = useCallback((client: RigClient, url: string) => {
+    client.onClose((reason) =>
+      setPhase((now) => {
+        if (now.kind !== "ready" || now.client !== client) return now;
+        return chatOpen.current ? { ...now, lost: reason } : { kind: "offline", url, error: reason };
+      }),
+    );
+    setPhase({ kind: "ready", client });
+  }, []);
 
   const connect = useCallback(async (tokenOverride?: string) => {
     setPhase({ kind: "connecting" });
@@ -43,8 +61,7 @@ function AppContent() {
       }
       const client = await RigClient.connect(url, token);
       if (tokenOverride) saveToken(tokenOverride);
-      client.onClose((reason) => setPhase({ kind: "offline", url, error: reason }));
-      setPhase({ kind: "ready", client });
+      adopt(client, url);
     } catch (e) {
       const error = e instanceof Error ? e.message : String(e);
       if (/unauthorized/i.test(error)) {
@@ -54,7 +71,36 @@ function AppContent() {
         setPhase({ kind: "offline", url, error });
       }
     }
-  }, []);
+  }, [adopt]);
+
+  const lost = phase.kind === "ready" ? phase.lost : undefined;
+  const [tryNow, setTryNow] = useState(0);
+  useEffect(() => {
+    if (lost === undefined) return;
+    let ended = false;
+    let attempt = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const again = async () => {
+      let url = "";
+      try {
+        const found = await findConnection();
+        url = found.url;
+        const client = await RigClient.connect(url, found.token ?? "");
+        if (ended) client.close();
+        else adopt(client, url);
+      } catch (e) {
+        if (ended) return;
+        if (/unauthorized/i.test(e instanceof Error ? e.message : String(e))) {
+          forgetToken();
+          setPhase({ kind: "need-token", url, error: `rigd refused that token (${lost}).` });
+          return;
+        }
+        timer = setTimeout(() => void again(), RETRY_MS[Math.min(attempt++, RETRY_MS.length - 1)]);
+      }
+    };
+    timer = setTimeout(() => void again(), tryNow > 0 ? 0 : RETRY_MS[0]);
+    return () => { ended = true; clearTimeout(timer); };
+  }, [lost, tryNow, adopt]);
 
   useEffect(() => {
     // Packaging (decision 011): a quiet update check, desktop app only.
@@ -104,7 +150,15 @@ function AppContent() {
     case "ready":
       return (
         <Suspense fallback={<Centered>Connecting to rigd…</Centered>}>
-          <Workspace client={phase.client} />
+          <div className="connected">
+            <div className="connected-workspace"><Workspace client={phase.client} onChatOpen={onChatOpen} /></div>
+            {lost !== undefined && (
+              <div className="banner" role="status" aria-label="Connection">
+                <span>Not connected to rigd ({lost}). Reconnecting… Shared chats keep working while their own connection is up.</span>
+                <button onClick={() => setTryNow((n) => n + 1)}>Try now</button>
+              </div>
+            )}
+          </div>
         </Suspense>
       );
   }

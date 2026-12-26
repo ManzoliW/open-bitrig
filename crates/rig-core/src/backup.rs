@@ -6,6 +6,7 @@
 //!
 //! Left out, because it is large and made again or tied to one machine:
 //! agents' worktrees, other machines' synced copies, logs and copies of rigd.
+//! Also the members' own sign-ins to agents: they sign in again.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -21,7 +22,7 @@ const MANIFEST: &str = "rig-backup.json";
 const FORMAT: u32 = 1;
 
 /// Folders in the rig home that are not in a backup. Restoring leaves them.
-pub const LEFT_OUT: &[&str] = &["worktrees", "sync", "logs", "bin"];
+pub const LEFT_OUT: &[&str] = &["worktrees", "sync", "logs", "bin", "chat-logins"];
 
 /// Where restoring puts what it replaces, with the time after it.
 const ASIDE: &str = "before-restore-";

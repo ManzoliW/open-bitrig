@@ -10,7 +10,7 @@ export type OrgInfo = { hub: HubRole,
  */
 org?: string, 
 /**
- * Where people open the hub.
+ * Where people open the hub; not set while it has no domain.
  */
 public_url?: string, 
 /**

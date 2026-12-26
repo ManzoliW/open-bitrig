@@ -3,6 +3,8 @@
 //! be able to do.
 
 mod common;
+#[path = "hub/shared_chat.rs"]
+mod shared_chat;
 
 use std::path::Path;
 use std::time::Duration;
@@ -80,9 +82,9 @@ async fn found(server: Server) -> Hub {
     let info = local.call::<OrgInfoMethod>(()).await.unwrap();
     assert_eq!(info.org.as_deref(), Some("Acme"));
     Hub {
+        public: server.people.clone().unwrap(),
         server,
         local,
-        public: info.public_url.unwrap(),
         owner: created.owner,
         first: created.invite,
     }
@@ -286,6 +288,31 @@ async fn finished(client: &Client, job: &str) -> JobDetail {
         (detail.info.status != JobStatus::Running).then_some(detail)
     })
     .await
+}
+
+#[tokio::test]
+async fn without_a_domain_no_link_is_offered_that_works_nowhere_else() {
+    let hub = hub().await;
+    assert_eq!(hub.first.url, None);
+    let info = hub.local.call::<OrgInfoMethod>(()).await.unwrap();
+    assert_eq!(info.public_url, None);
+    let (_pc, pc) = joined("pc", None, &hub.first.code, "Olga").await;
+    let info = pc.call::<OrgInfoMethod>(()).await.unwrap();
+    assert_eq!(info.public_url, None);
+
+    let config = HubConfig {
+        enabled: true,
+        listen: "127.0.0.1:0".into(),
+        public_url: Some("https://rig.example.com".into()),
+        node_address: Some("203.0.113.7:7421".into()),
+        ..HubConfig::default()
+    };
+    let named = start_with(|s| s.with_node_config(node_config()).with_hub(config).unwrap()).await;
+    let named = found(named).await;
+    let code = InviteCode::parse(&named.first.code).unwrap();
+    assert_eq!(code.addr, "203.0.113.7:7421");
+    let link = format!("https://rig.example.com/join#{}", named.first.code);
+    assert_eq!(named.first.url, Some(link));
 }
 
 /// The end-to-end check: neither machine listens for the other, or for the
@@ -629,7 +656,13 @@ async fn a_local_listener_open_to_the_network_gives_no_hub_rights() {
     })
     .await;
     let client = local(&server).await;
-    for method in [OrgCreate::NAME, OrgInfoMethod::NAME, HubJoin::NAME] {
+    for method in [
+        OrgCreate::NAME,
+        OrgInfoMethod::NAME,
+        HubJoin::NAME,
+        "chat.list",
+        "chat.login.list",
+    ] {
         refused(
             client.call_raw(method, serde_json::json!({})).await,
             code::METHOD_NOT_FOUND,

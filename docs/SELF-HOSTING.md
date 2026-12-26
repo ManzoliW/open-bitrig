@@ -41,9 +41,13 @@ Any VPS with 2 GB of memory (more for builds and several agents) and Ubuntu
 22.04, Debian 12 or newer, or another Linux with systemd and glibc 2.35.
 
 Point a domain at it: an `A` record, such as `rig.example.com`, with the
-server's address. Browsers need it for HTTPS, and invites name it. (Without a
-domain, machines can still join: set `node_address = "<the server's IP>:7421"`
-under `[hub]` in the settings.)
+server's address. Browsers need it for HTTPS, and invites name it.
+
+Without a domain the hub runs, and other computers can join it, but no browser
+elsewhere can open it. Leave out `--url` (with Docker: run the image without
+`RIG_PUBLIC_URL`, publishing 7421), then set
+`node_address = "<the server's IP>:7421"` under `[hub]` in the settings and
+restart it. The comments there say what to add when you have a domain.
 
 Then pick **A** or **B**.
 
@@ -153,7 +157,14 @@ sudo runuser -u rig -- env HOME=/var/lib/rig bash -c 'cd && curl -fsSL https://c
 ```
 
 (Docker: `docker compose exec hub bash -c 'curl -fsSL https://claude.ai/install.sh | bash'`.)
-What they log in with can be used by every member.
+
+Each member then signs in for themselves, in the app: the key next to **Shared
+chats**. They paste an API key, or sign in with their own subscription through
+the agent's own sign-in. A chat runs on the login of whoever started it. With
+an API key everyone who can write in the chat uses it; with a subscription
+only its owner can send messages. The app never shows a key again, but
+[another member's agent could read it](#read-this-first-what-a-member-can-do):
+use keys with a spending limit.
 
 ## Looking after it
 

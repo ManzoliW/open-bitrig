@@ -70,6 +70,7 @@ pub mod agents;
 pub mod android;
 pub mod attention;
 pub mod build;
+pub mod chat;
 pub mod codex;
 pub mod discovery;
 pub mod env;
@@ -159,6 +160,13 @@ pub struct ServerState {
     throttle: throttle::Throttle,
     knocking: tokio::sync::Semaphore,
     doors: Arc<Doors>,
+    // The shared chat (docs/decisions/027), on a hub.
+    chat: OnceLock<chat::HubChat>,
+    chat_setup: std::sync::Mutex<Option<chat::ChatSetup>>,
+    /// What `projects` lists.
+    open_projects: chat::OpenProjects,
+    /// Where programs of this machine reach this `rigd`.
+    local_url: OnceLock<String>,
 }
 
 /// Errors from setting up a [`ServerState`].
@@ -183,12 +191,17 @@ impl ServerState {
         let host = gethostname::gethostname().to_string_lossy().into_owned();
         let name = host.trim_end_matches(".local").to_owned();
         let events = Events::default();
+        let projects = ProjectStore::load(&home)?;
         Ok(Self {
+            chat: OnceLock::new(),
+            chat_setup: std::sync::Mutex::default(),
+            open_projects: RwLock::new(projects.list()),
+            local_url: OnceLock::new(),
             tokens: RwLock::new(tokens),
             started: Instant::now(),
             agents: Agents::new(home.join("worktrees"), events.clone()),
             events,
-            projects: tokio::sync::Mutex::new(ProjectStore::load(&home)?),
+            projects: tokio::sync::Mutex::new(projects),
             node_config: NodeConfig::default(),
             identity: OnceLock::new(),
             node_listener: tokio::sync::Mutex::new(None),
@@ -231,8 +244,34 @@ impl ServerState {
         Ok(self)
     }
 
-    /// Where people open this hub, once it has started.
-    pub fn public_url(&self) -> Option<String> {
+    /// The agents of the shared chat: Codex and Claude Code by default, which
+    /// tests replace.
+    #[must_use]
+    pub fn with_chat(self, setup: chat::ChatSetup) -> Self {
+        *self.chat_setup.lock().unwrap_or_else(|p| p.into_inner()) = Some(setup);
+        self
+    }
+
+    /// Where the loopback listener is. Without it, the agents of the shared
+    /// chat get no `rig` tools.
+    #[must_use]
+    pub fn with_local_addr(self, addr: std::net::SocketAddr) -> Self {
+        let _ = self.local_url.set(rig_core::client::local_url(addr.port()));
+        self
+    }
+
+    /// Ends the agents this `rigd` started; those of shared threads get time
+    /// to finish what they are writing.
+    pub async fn shut_down(&self) {
+        self.agents.kill_all();
+        if let Some(chat) = self.chat.get() {
+            chat.shut_down().await;
+        }
+    }
+
+    /// Where this hub serves people, once it has started. Without a
+    /// `hub.public_url` this is an address of this machine only.
+    pub fn people_url(&self) -> Option<String> {
         Some(self.hub.as_ref()?.public()?.to_string())
     }
 
@@ -463,7 +502,8 @@ enum UploadSlot {
 struct Connection {
     /// Text messages to send; a writer task drains it into the socket.
     out: mpsc::UnboundedSender<String>,
-    /// Bounded Codex notifications: a slow socket backpressures its process.
+    /// Bounded notifications of Codex and of the shared chat: a slow socket
+    /// makes their sender wait.
     codex_out: mpsc::Sender<String>,
     /// Tasks forwarding agent output to this client, by session id.
     attached: HashMap<String, JoinHandle<()>>,
@@ -491,6 +531,10 @@ struct Connection {
     /// ends it.
     search: worktree_search::Running,
     listing: worktree_search::Running,
+    chat: Option<chat::Line>,
+    /// Told when what this client had open on the hub is gone, so that it
+    /// connects again.
+    lost: Arc<tokio::sync::Notify>,
 }
 
 impl Connection {
@@ -567,6 +611,17 @@ async fn handle_socket(
                 answer(socket, state, principal, Some(session), true).await;
             }
         }
+        Principal::Agent(turn) => {
+            let session = state.sessions.open(Parties {
+                turn: Some(turn.turn.clone()),
+                ..Parties::member(&turn.member.id)
+            });
+            let principal = Principal::Agent(turn);
+            // Ended since the token was checked?
+            if hub::still_valid(&state, &principal) {
+                answer(socket, state, principal, Some(session), false).await;
+            }
+        }
         principal => answer(socket, state, principal, None, false).await,
     }
 }
@@ -614,7 +669,10 @@ async fn answer(
         let _ = sink.send(Wire::Close(goodbye)).await;
         let _ = sink.close().await;
     });
+    let lost = Arc::new(tokio::sync::Notify::new());
     let mut conn = Connection {
+        chat: None,
+        lost: Arc::clone(&lost),
         out,
         codex_out,
         attached: HashMap::new(),
@@ -663,6 +721,15 @@ async fn answer(
                 ),
             ];
         }
+        // For the builds and runs it starts.
+        Principal::Agent(_) => {
+            conn.forwards = vec![forward(
+                state.jobs.subscribe(),
+                conn.out.clone(),
+                "job",
+                Some,
+            )];
+        }
         Principal::Peer { .. } | Principal::Machine { .. } => {}
     }
 
@@ -681,12 +748,19 @@ async fn answer(
                 Ok(Message::Request(request)) if searches(&state, &conn, &request) => {
                     start_search(&state, &mut conn, request);
                 }
+                Ok(Message::Request(request)) if chat::is_chat_method(&request.method) => {
+                    chat::accept(&state, &mut conn, request).await;
+                }
                 Ok(Message::Request(request)) => {
                     let member_change = request.method.starts_with("member.");
                     let caller = Caller {
                         member: acting_member(&state, &conn),
                         session: conn.session,
                         local: conn.principal == Principal::Local,
+                        turn: match &conn.principal {
+                            Principal::Agent(turn) => Some(Arc::clone(turn)),
+                            _ => None,
+                        },
                     };
                     let work = dispatch(&state, &mut conn, request);
                     let reply = principal::acting_for(caller, work).await;
@@ -713,14 +787,18 @@ async fn answer(
     let removed = tokio::select! {
         removed = ended => removed,
         removed = serving => removed,
+        () = lost.notified() => false,
     };
     if removed {
         tracing::info!("closed a connection whose access was removed");
         // What it started while they were being removed.
-        if let Principal::Member(member) = &conn.principal
-            && hub::has_left(&state, &member.id)
-        {
-            state.jobs.cancel_started_by(&member.id);
+        let member = match &conn.principal {
+            Principal::Member(member) => Some(&member.id),
+            Principal::Agent(turn) => Some(&turn.member.id),
+            _ => None,
+        };
+        if let Some(member) = member.filter(|id| hub::has_left(&state, id)) {
+            state.jobs.cancel_started_by(member);
         }
         let _ = cut.send(());
     }
@@ -744,6 +822,7 @@ fn acting_member(state: &ServerState, conn: &Connection) -> Option<MemberRef> {
             id: member.id.clone(),
             name: member.name.clone(),
         }),
+        Principal::Agent(turn) => Some(turn.member.clone()),
         Principal::Machine { .. } => None,
     }
 }
@@ -812,8 +891,13 @@ fn who(state: &ServerState, origin: Origin, token: &str) -> Option<Principal> {
     // its own listener only, and that listener takes no other.
     let name = state.tokens().verify(token).map(str::to_owned);
     match (origin, name) {
-        (Origin::Local, name) => {
-            return (name.as_deref() == Some("local")).then_some(Principal::Local);
+        (Origin::Local, None) => {
+            // Or an agent of the shared chat, which runs on this machine.
+            let chat = state.chat.get().filter(|_| state.loopback_only)?;
+            return chat.turn_of(token).map(Principal::Agent);
+        }
+        (Origin::Local, Some(name)) => {
+            return (name == "local").then_some(Principal::Local);
         }
         (Origin::Node, Some(name)) if name.starts_with(node_server::PEER_PREFIX) => {
             return Some(Principal::Peer { name, member: None });
@@ -873,8 +957,10 @@ fn on_this_machine(state: &ServerState, conn: &Connection) -> bool {
 /// Whether the caller may stop job `id`: it is theirs, it runs on a machine
 /// of theirs, or they run the organization.
 fn may_stop(state: &ServerState, principal: &Principal, id: &str) -> Result<(), RpcError> {
-    let Principal::Member(me) = principal else {
-        return Ok(());
+    let me = match principal {
+        Principal::Member(me) => me,
+        Principal::Agent(turn) => return its_job(state, turn, id),
+        _ => return Ok(()),
     };
     let job = state.jobs.get(id)?.info;
     let owner = if job.node == state.name() {
@@ -895,19 +981,22 @@ fn may_stop(state: &ServerState, principal: &Principal, id: &str) -> Result<(), 
     ))
 }
 
+/// Whether an agent may know of job `id`: only its member's own.
+fn its_job(state: &ServerState, turn: &chat::AgentTurn, id: &str) -> Result<(), RpcError> {
+    let started_by = state.jobs.get(id)?.info.started_by;
+    if started_by.is_some_and(|m| m.id == turn.member.id) {
+        return Ok(());
+    }
+    Err(RpcError::not_found(format!("no job {id}")))
+}
+
 /// Whether `path` is in an open project or in a worktree made here: all of
 /// this machine that members may name.
 async fn in_a_project(state: &ServerState, path: &str) -> bool {
     let Ok(path) = dunce::canonicalize(path) else {
         return false;
     };
-    let mut roots: Vec<PathBuf> = state
-        .chat_worktrees
-        .read()
-        .unwrap_or_else(|p| p.into_inner())
-        .keys()
-        .cloned()
-        .collect();
+    let mut roots = chat::worktrees(state);
     let projects = state.projects.lock().await.list();
     roots.extend(projects.into_iter().map(|p| p.path.into()));
     roots.extend(state.agents.list().into_iter().map(|a| a.worktree.into()));
@@ -993,7 +1082,19 @@ async fn dispatch(state: &Arc<ServerState>, conn: &mut Connection, request: Requ
     {
         return Response::err(Some(id), RpcError::method_not_found(&request.method));
     }
-    if conn.principal.must_stay_in_projects(&request.method) {
+    if let Principal::Agent(turn) = &conn.principal {
+        if !hub::still_valid(state, &conn.principal) {
+            return Response::err(Some(id), RpcError::unauthorized());
+        }
+        let path = request.params.get("path").and_then(|p| p.as_str());
+        if conn.principal.must_stay_in_projects(&request.method)
+            && !dunce::canonicalize(path.unwrap_or_default())
+                .is_ok_and(|path| path.starts_with(&turn.worktree))
+        {
+            let error = RpcError::forbidden("that folder is not in this thread's worktree");
+            return Response::err(Some(id), error);
+        }
+    } else if conn.principal.must_stay_in_projects(&request.method) {
         let path = request.params.get("path").and_then(|p| p.as_str());
         if !in_a_project(state, path.unwrap_or_default()).await {
             let error = RpcError::forbidden("open a project of the hub; that folder is not in one");
@@ -1090,17 +1191,8 @@ async fn dispatch(state: &Arc<ServerState>, conn: &mut Connection, request: Requ
                         .checkout
                         .or_else(|| project.and_then(|p| p.selected_checkout.clone()))
                         .unwrap_or_else(|| repo.to_string_lossy().into_owned());
-                    let root = state.home.join("worktrees");
-                    let _guard = state.codex_worktree_lock.lock().await;
-                    match create_chat_worktree(&repo, Path::new(&source), &root).await {
+                    match new_chat_worktree(state, &repo, Path::new(&source), "rig/codex-").await {
                         Ok(result) => {
-                            if let Ok(path) = dunce::canonicalize(&result.path) {
-                                state
-                                    .chat_worktrees
-                                    .write()
-                                    .expect("worktree registry")
-                                    .insert(path, (repo.clone(), result.base_commit.clone()));
-                            }
                             conn.codex_worktrees.push(PathBuf::from(&result.path));
                             to_value(result)
                         }
@@ -1400,9 +1492,21 @@ async fn dispatch(state: &Arc<ServerState>, conn: &mut Connection, request: Requ
                 state.jobs.cancel(&p.job_id)
             })
             .and_then(to_value),
-        JobList::NAME => to_value(state.jobs.list()),
+        JobList::NAME => {
+            let mut jobs = state.jobs.list();
+            if let Principal::Agent(turn) = &conn.principal {
+                let its = |m: &MemberRef| m.id == turn.member.id;
+                jobs.retain(|job| job.started_by.as_ref().is_some_and(its));
+            }
+            to_value(jobs)
+        }
         JobGet::NAME => parse_params::<JobIdParams>(&request)
-            .and_then(|p| state.jobs.get(&p.job_id))
+            .and_then(|p| {
+                if let Principal::Agent(turn) = &conn.principal {
+                    its_job(state, turn, &p.job_id)?;
+                }
+                state.jobs.get(&p.job_id)
+            })
             .and_then(to_value),
         XcodeListMethod::NAME => match parse_params::<XcodeListParams>(&request) {
             Ok(p) => build::node_list(state, conn.principal.peer_name(), p)
@@ -1844,12 +1948,33 @@ async fn checkout_root(path: &Path) -> Result<PathBuf, RpcError> {
         .map_err(|_| RpcError::failed("Cannot open checkout"))
 }
 
+/// Makes a worktree for a chat, and remembers what it started from.
+async fn new_chat_worktree(
+    state: &ServerState,
+    repo: &Path,
+    source: &Path,
+    prefix: &str,
+) -> Result<rig_proto::methods::CodexWorktreeResult, RpcError> {
+    let root = state.home.join("worktrees");
+    let _guard = state.codex_worktree_lock.lock().await;
+    let made = create_chat_worktree(repo, source, &root, prefix).await?;
+    if let Ok(path) = dunce::canonicalize(&made.path) {
+        state
+            .chat_worktrees
+            .write()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(path, (repo.to_owned(), made.base_commit.clone()));
+    }
+    Ok(made)
+}
+
 /// Start a new chat at the selected checkout's committed HEAD, not the main
 /// checkout's HEAD. Uncommitted and untracked files are never copied.
 async fn create_chat_worktree(
     repo: &Path,
     source: &Path,
     root: &Path,
+    prefix: &str,
 ) -> Result<rig_proto::methods::CodexWorktreeResult, RpcError> {
     let source = checkout_root(source).await?;
     let common = git_read_with_timeout(
@@ -1881,7 +2006,7 @@ async fn create_chat_worktree(
     .await?;
     let branch = git_read_with_timeout(
         async {
-            worktree::free_branch(&repo, "rig/codex-", root)
+            worktree::free_branch(&repo, prefix, root)
                 .await
                 .map_err(|_| RpcError::failed("Could not create the worktree"))
         },
@@ -1921,6 +2046,7 @@ async fn open_project(state: &ServerState, path: &str) -> Result<Project, RpcErr
         projects
             .save(&state.home)
             .map_err(|e| RpcError::failed(error_chain(&e)))?;
+        projects_changed(state, &projects);
         tracing::info!(path = project.path, "opened project");
         state.events.push::<ProjectChanged>(ProjectChangedParams {
             projects: projects.list(),
@@ -1941,12 +2067,28 @@ async fn close_project(state: &ServerState, path: &str) -> Result<(), RpcError> 
         return Err(RpcError::not_found(format!("no open project at {path}")));
     }
     // The list changed even if saving it fails.
+    projects_changed(state, &projects);
     state.events.push::<ProjectChanged>(ProjectChangedParams {
         projects: projects.list(),
     });
     projects
         .save(&state.home)
         .map_err(|e| RpcError::failed(error_chain(&e)))
+}
+
+fn projects_changed(state: &ServerState, projects: &ProjectStore) {
+    let now = projects.list();
+    let mut open = state
+        .open_projects
+        .write()
+        .unwrap_or_else(|p| p.into_inner());
+    let before = std::mem::replace(&mut *open, now);
+    let closed = before
+        .iter()
+        .filter(|p| open.iter().all(|now| now.path != p.path));
+    if let Some(chat) = state.chat.get() {
+        closed.for_each(|project| chat.project_closed(&project.path));
+    }
 }
 
 /// Pushes `node.changed` whenever what `node.list` returns changes: pairing,
@@ -2204,9 +2346,10 @@ mod tests {
         std::fs::write(linked.join("file"), "uncommitted\n").unwrap();
         std::fs::write(linked.join("untracked"), "private\n").unwrap();
 
-        let result = super::create_chat_worktree(&repo, &linked, &temp.path().join("chat"))
-            .await
-            .unwrap();
+        let result =
+            super::create_chat_worktree(&repo, &linked, &temp.path().join("chat"), "rig/codex-")
+                .await
+                .unwrap();
         let created = std::path::Path::new(&result.path);
         assert_eq!(result.base_commit, linked_head);
         assert_eq!(git(created, &["rev-parse", "HEAD"]), linked_head);
@@ -2223,7 +2366,7 @@ mod tests {
         std::fs::create_dir(&other).unwrap();
         git(&other, &["init", "-q"]);
         assert!(
-            super::create_chat_worktree(&repo, &other, &temp.path().join("chat"))
+            super::create_chat_worktree(&repo, &other, &temp.path().join("chat"), "rig/codex-")
                 .await
                 .is_err()
         );

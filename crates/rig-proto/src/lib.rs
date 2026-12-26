@@ -9,6 +9,7 @@
 //! `cargo test`; CI fails if they are out of date.
 
 pub mod audit;
+pub mod chat;
 pub mod frame;
 pub mod hub;
 pub mod methods;

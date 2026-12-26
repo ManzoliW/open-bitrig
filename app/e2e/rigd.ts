@@ -23,8 +23,8 @@ export function freePort(): Promise<number> {
   });
 }
 
-/** `extra` is added to the end of its config.toml. */
-export async function startRigd(extra = ""): Promise<Rigd> {
+/** `extra` is added to the end of its config.toml, `env` to its environment. */
+export async function startRigd(extra = "", env: Record<string, string> = {}): Promise<Rigd> {
   // RIGD_BIN points at a rigd built elsewhere (for example the main
   // checkout's, from a git worktree that has not built its own).
   const binary = process.env.RIGD_BIN || join(root, "target", "debug", exe);
@@ -42,7 +42,7 @@ export async function startRigd(extra = ""): Promise<Rigd> {
     `[daemon]\nbind = "127.0.0.1"\nport = ${port}\nui_dir = '${ui}'\n[node]\nbind = "127.0.0.1"\ndiscovery = false\nport = ${await freePort()}\n${extra}`,
   );
   const child: ChildProcess = spawn(binary, ["--config", join(home, "config.toml")], {
-    env: { ...process.env, RIG_HOME: home, RUST_LOG: "info" },
+    env: { ...process.env, ...env, RIG_HOME: home, RUST_LOG: "info" },
     stdio: ["ignore", "ignore", "pipe"],
   });
   let log = "";
@@ -70,6 +70,27 @@ export async function startRigd(extra = ""): Promise<Rigd> {
         child.kill(process.platform === "win32" ? "SIGTERM" : "SIGINT");
       }),
   };
+}
+
+/** Calls rigd as a program of its own machine, as `rig` does. */
+export async function local(base: string, token: string, method: string, params: unknown): Promise<any> {
+  const socket = new WebSocket(`${base.replace("http", "ws")}/rpc`);
+  const replies = new Map<number, (reply: any) => void>();
+  socket.onmessage = (event) => {
+    const reply = JSON.parse(String(event.data));
+    replies.get(reply.id)?.(reply);
+  };
+  await new Promise((done) => (socket.onopen = done));
+  const call = (id: number, method: string, params: unknown) =>
+    new Promise<any>((done) => {
+      replies.set(id, done);
+      socket.send(JSON.stringify({ jsonrpc: "2.0", id, method, params }));
+    });
+  await call(1, "auth", { token });
+  const reply = await call(2, method, params);
+  socket.close();
+  if (reply.error) throw new Error(`${method}: ${reply.error.message}`);
+  return reply.result;
 }
 
 /** A git repository with one commit. */

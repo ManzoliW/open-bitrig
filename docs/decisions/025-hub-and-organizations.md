@@ -47,7 +47,8 @@ readable by its user only.
   tokens only. `rigd` refuses to bind it to a non-loopback address unless
   `[hub] behind_proxy = true` (containers), and refuses a `public_url` that
   is not `https` unless it is a loopback address. Without a `public_url`, it
-  answers at the address it listens on. The proxy must pass `Host` through
+  answers at the address it listens on, and invites and `org.info` name no
+  address for browsers: that one means nothing on another computer. The proxy must pass `Host` through
   and set `X-Forwarded-For`; its last entry is the client's address.
 
 The local token works on the local listener only, and that listener takes no
@@ -129,7 +130,10 @@ projects hold scripts. So:
   there; only admins open and close projects.
 - Members may use shared chats, projects, builds and jobs of the hub. Agents
   on the hub run as `rigd`'s user, so membership means shell access to the
-  hub; the invite screen says so.
+  hub; the invite screen says so. Decision 028 proposes how to change that.
+- An agent in a shared chat has the access of the member whose message it
+  works on, for that turn and that worktree (`principal::FOR_AGENTS`,
+  decision 027).
 - The audit log names the member's id next to their name: members choose
   their names, and two may choose the same.
 - `admin` adds invites, revoking and audit; only `owner` changes roles.

@@ -526,6 +526,7 @@ level = "info"       # RUST_LOG overrides this
 | `crates/rig-core` | Config, logging, tokens, protocol client, git worktrees, projects, TLS identity, pairing codes, sync |
 | `crates/rig-apple` | `xcodebuild`, `simctl`, `xcresulttool` wrappers (macOS only) |
 | `crates/rig-agent` | Agent sessions in pseudo-terminals (ConPTY on Windows) |
+| `crates/rig-chat` | Threads that members of a hub share with one agent: storage, queue, approvals, Codex and Claude Code |
 | `crates/rig-mcp` | MCP stdio server for coding agents |
 | `crates/rigd` | The daemon binary |
 | `crates/rig-cli` | The `rig` binary |

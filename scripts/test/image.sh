@@ -10,7 +10,7 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 tmp=$(mktemp -d)
 cleanup() {
     docker rm -f "$name" >/dev/null 2>&1 || true
-    docker volume rm "$name" "$name-new" >/dev/null 2>&1 || true
+    docker volume rm "$name" "$name-new" "$name-bare" >/dev/null 2>&1 || true
     rm -rf "$tmp"
 }
 trap cleanup EXIT
@@ -21,7 +21,7 @@ fail() {
 }
 start() {
     docker run -d --name "$name" --cap-drop ALL --security-opt no-new-privileges \
-        -e RIG_PUBLIC_URL=https://rig.example.com -v "$1:/data" "$image" >/dev/null
+        -e RIG_PUBLIC_URL="${2-https://rig.example.com}" -v "$1:/data" "$image" >/dev/null
     for _ in $(seq 90); do
         state=$(docker inspect -f '{{.State.Health.Status}}' "$name")
         [ "$state" != healthy ] || return 0
@@ -48,6 +48,12 @@ time docker stop "$name" >/dev/null
 docker rm "$name" >/dev/null
 start "$name-new"
 [ "$(docker exec "$name" cat /data/.rig/local-token)" = "$token" ] || fail "not what was backed up"
+
+# Without a domain it starts too, and offers no link that works nowhere.
+docker rm -f "$name" >/dev/null
+start "$name-bare" ""
+docker exec "$name" rig org create Acme --owner Ana | grep -q 'no link for a browser' ||
+    fail "it offers a link without having a domain"
 
 # The compose example: valid, with only the two ports.
 ports=$(RIG_DOMAIN=rig.example.com docker compose -f "$root/deploy/docker-compose.yml" config |

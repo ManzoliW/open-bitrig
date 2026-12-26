@@ -88,12 +88,13 @@ async fn run(args: &Args) -> anyhow::Result<()> {
         };
         anyhow::Error::new(e).context(format!("cannot listen on {addr}{hint}"))
     })?;
+    let local = listener.local_addr()?;
     let shutdown = shutdown_signal(service::terminated());
 
     tracing::info!(
         version = env!("CARGO_PKG_VERSION"),
         protocol = rig_proto::PROTOCOL_VERSION,
-        addr = %listener.local_addr()?,
+        addr = %local,
         "rigd listening"
     );
     if rigd::env::started_from_claude_tool_shell() {
@@ -118,6 +119,7 @@ async fn run(args: &Args) -> anyhow::Result<()> {
         .context("loading rigd's state")?
         .with_ui_dir(ui_dir)
         .with_loopback_only(bind.is_loopback())
+        .with_local_addr(local)
         .with_node_config(config.node.clone())
         .with_hub(config.hub.clone())
         .context("loading the hub")?
@@ -127,7 +129,7 @@ async fn run(args: &Args) -> anyhow::Result<()> {
         tracing::error!("cannot open rigd's other listeners: {}", e.message);
     }
     rigd::serve(listener, Arc::clone(&state), shutdown).await?;
-    state.agents().kill_all();
+    state.shut_down().await;
     tracing::info!("rigd stopped");
     Ok(())
 }

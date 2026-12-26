@@ -1701,6 +1701,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "rig-chat"
+version = "0.1.0-rc.5"
+dependencies = [
+ "blake3",
+ "futures-util",
+ "getrandom 0.4.4",
+ "rig-proto",
+ "rusqlite",
+ "rustix",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "rig-cli"
 version = "0.1.0-rc.5"
 dependencies = [
@@ -1794,6 +1812,7 @@ dependencies = [
  "rig-agent",
  "rig-android",
  "rig-apple",
+ "rig-chat",
  "rig-core",
  "rig-mcp",
  "rig-proto",

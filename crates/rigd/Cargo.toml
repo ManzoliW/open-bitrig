@@ -25,6 +25,7 @@ regex.workspace = true
 rig-agent.workspace = true
 rig-android.workspace = true
 rig-apple.workspace = true
+rig-chat.workspace = true
 rig-core.workspace = true
 rig-proto.workspace = true
 rustls.workspace = true

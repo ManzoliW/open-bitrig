@@ -7,6 +7,6 @@ export type InviteCreated = { invite: Invite,
  */
 code: string, 
 /**
- * The same code as a page to open in a browser.
+ * The same code as a page to open in a browser, if the hub has a domain.
  */
-url: string, };
+url?: string, };

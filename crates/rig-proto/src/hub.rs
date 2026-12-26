@@ -177,7 +177,7 @@ pub struct OrgInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub org: Option<String>,
-    /// Where people open the hub.
+    /// Where people open the hub; not set while it has no domain.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub public_url: Option<String>,
@@ -269,8 +269,10 @@ pub struct InviteCreated {
     pub invite: Invite,
     /// `rig1.…`, for `rig join`. Holds the secret; shown only once.
     pub code: String,
-    /// The same code as a page to open in a browser.
-    pub url: String,
+    /// The same code as a page to open in a browser, if the hub has a domain.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub url: Option<String>,
 }
 
 method!(

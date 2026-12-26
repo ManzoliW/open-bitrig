@@ -9,4 +9,5 @@
 .project-dialog-destination { display: flex; align-items: center; gap: var(--space-3); padding: 6px 0; }
 .project-dialog-destination span { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--muted); font-size: 13px; }
 .project-dialog-error { color: var(--red, #d75050); margin: 0; font-size: 13px; }
+.project-dialog-note { margin: 0; color: var(--muted); font-size: 12px; }
 .project-dialog-actions { display: flex; justify-content: flex-end; gap: var(--space-2); margin-top: 14px; }

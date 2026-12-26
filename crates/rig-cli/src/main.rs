@@ -686,6 +686,14 @@ async fn main() -> anyhow::Result<()> {
             force,
         }),
         Command::Mcp => {
+            let cwd = std::env::current_dir().context("cannot read the working folder")?;
+            // Set by a hub for the agent of a shared thread.
+            let given = |name| std::env::var(name).ok().filter(|v| !v.is_empty());
+            if let (Some(url), Some(token)) = (given(auth::MCP_URL_ENV), given(auth::MCP_TOKEN_ENV))
+            {
+                let server = rig_mcp::RigMcp::new(url, token, cwd).keeping_runs();
+                return rig_mcp::serve_stdio(server).await;
+            }
             let home = config::rig_home()?;
             let token = auth::read_local_token(&home).with_context(|| {
                 format!(
@@ -693,7 +701,6 @@ async fn main() -> anyhow::Result<()> {
                     home.display()
                 )
             })?;
-            let cwd = std::env::current_dir().context("cannot read the working folder")?;
             let server = rig_mcp::RigMcp::new(local_url(config.daemon.port), token, cwd);
             rig_mcp::serve_stdio(server).await
         }

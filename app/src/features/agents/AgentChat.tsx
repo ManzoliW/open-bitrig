@@ -2,7 +2,6 @@ import { useEffect, useId, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { ArrowUp, MessageSquare, Square } from "lucide-react";
-import Markdown from "react-markdown";
 import { Message as MessageRoot, MessageContent, MessageHeader } from "../../components/ui/message";
 import { Bubble, BubbleContent } from "../../components/ui/bubble";
 import { InputGroup, InputGroupAddon, InputGroupButton } from "../../components/ui/input-group";
@@ -14,6 +13,7 @@ import { playFeedback } from "@/lib/feedback";
 import type { CodexEventParams } from "../../proto/CodexEventParams";
 import { ModelControls, type AvailableModel } from "./ModelControls";
 import { ProviderSetup } from "../providers/ProviderSetup";
+import { ChatMarkdown } from "./ChatMarkdown";
 import { AgentQuestionnaire, type AgentQuestionRequest } from "./AgentQuestionnaire";
 import "./chat.css";
 
@@ -232,16 +232,7 @@ export function AgentChat({ repo, checkout, visible, initialDraft = "", initialM
               {message.role === "user" ? (
                 <Bubble align="end" variant="muted"><BubbleContent>{message.text}</BubbleContent></Bubble>
               ) : (
-                <div className="chat-markdown"><Markdown skipHtml disallowedElements={["img"]} components={{ a: ({ href, children }) => {
-                  // Model output is untrusted; accept only credential-free HTTP(S) links.
-                  try {
-                    const url = new URL(href ?? "");
-                    if ((url.protocol === "https:" || url.protocol === "http:") && !url.username && !url.password) {
-                      return <a href={url.href} target="_blank" rel="noopener noreferrer">{children}</a>;
-                    }
-                  } catch { /* Show text without making it a link. */ }
-                  return <span>{children}</span>;
-                } }}>{message.text}</Markdown></div>
+                <ChatMarkdown text={message.text} />
               )}
             </MessageContent>
           </MessageRoot>

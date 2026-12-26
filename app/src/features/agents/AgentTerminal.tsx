@@ -8,14 +8,14 @@ import "@xterm/xterm/css/xterm.css";
 import type { RigClient } from "../../lib/rpc";
 import { fromBase64, latin1, toBase64, utf8 } from "../../lib/bytes";
 
-const FONT =
+export const FONT =
   'ui-monospace, "SF Mono", SFMono-Regular, Menlo, "Cascadia Mono", Consolas, "Liberation Mono", monospace';
 
 /** Resizing reflows the whole scrollback, so wait for the drag to settle. */
 const RESIZE_DEBOUNCE_MS = 120;
 
 /** xterm colours from the app's design tokens, so the terminal follows the theme. */
-function terminalTheme(): ITheme {
+export function terminalTheme(): ITheme {
   const css = getComputedStyle(document.documentElement);
   const v = (name: string) => css.getPropertyValue(name).trim();
   const light = css.colorScheme.includes("light");
