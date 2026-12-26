@@ -20,6 +20,19 @@ import type { AuditReport } from "./AuditReport";
 import type { AuthParams } from "./AuthParams";
 import type { AuthResult } from "./AuthResult";
 import type { BuildStartParams } from "./BuildStartParams";
+import type { ChatApproveParams } from "./ChatApproveParams";
+import type { ChatApproveResult } from "./ChatApproveResult";
+import type { ChatCreateParams } from "./ChatCreateParams";
+import type { ChatEventParams } from "./ChatEventParams";
+import type { ChatOpenParams } from "./ChatOpenParams";
+import type { ChatOpenResult } from "./ChatOpenResult";
+import type { ChatPresenceParams } from "./ChatPresenceParams";
+import type { ChatQueueEditParams } from "./ChatQueueEditParams";
+import type { ChatQueueItemParams } from "./ChatQueueItemParams";
+import type { ChatSendParams } from "./ChatSendParams";
+import type { ChatSendResult } from "./ChatSendResult";
+import type { ChatThread } from "./ChatThread";
+import type { ChatThreadParams } from "./ChatThreadParams";
 import type { CodexAccountResult } from "./CodexAccountResult";
 import type { CodexCancelParams } from "./CodexCancelParams";
 import type { CodexCapabilitiesResult } from "./CodexCapabilitiesResult";
@@ -162,6 +175,17 @@ export type Methods = {
   "agent.discard": { params: AgentDiscardParams; result: null };
   "agent.pr": { params: AgentPrParams; result: AgentPrResult };
   "agent.seen": { params: AgentIdParams; result: null };
+  "chat.list": { params: null; result: Array<ChatThread> };
+  "chat.create": { params: ChatCreateParams; result: ChatThread };
+  "chat.open": { params: ChatOpenParams; result: ChatOpenResult };
+  "chat.close": { params: ChatThreadParams; result: null };
+  "chat.send": { params: ChatSendParams; result: ChatSendResult };
+  "chat.queue.edit": { params: ChatQueueEditParams; result: null };
+  "chat.queue.cancel": { params: ChatQueueItemParams; result: null };
+  "chat.queue.resume": { params: ChatThreadParams; result: null };
+  "chat.stop": { params: ChatThreadParams; result: null };
+  "chat.approve": { params: ChatApproveParams; result: ChatApproveResult };
+  "chat.presence": { params: ChatPresenceParams; result: null };
 };
 
 /** Every notification rigd pushes: its params. */
@@ -177,4 +201,5 @@ export type Notifications = {
   "agent.removed": AgentIdParams;
   "project.changed": ProjectChangedParams;
   "node.changed": NodeListResult;
+  "chat.event": ChatEventParams;
 };

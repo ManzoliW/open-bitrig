@@ -8,6 +8,7 @@ use std::collections::BTreeSet;
 
 use ts_rs::{Config, TS, TypeVisitor};
 
+use crate::chat::*;
 use crate::methods::*;
 
 /// A TypeScript type expression and the exported types it names.
@@ -133,6 +134,17 @@ pub(crate) fn render(cfg: &Config) -> String {
         method::<AgentDiscard>(cfg, &mut imports),
         method::<AgentPr>(cfg, &mut imports),
         method::<AgentSeen>(cfg, &mut imports),
+        method::<ChatList>(cfg, &mut imports),
+        method::<ChatCreate>(cfg, &mut imports),
+        method::<ChatOpen>(cfg, &mut imports),
+        method::<ChatClose>(cfg, &mut imports),
+        method::<ChatSend>(cfg, &mut imports),
+        method::<ChatQueueEdit>(cfg, &mut imports),
+        method::<ChatQueueCancel>(cfg, &mut imports),
+        method::<ChatQueueResume>(cfg, &mut imports),
+        method::<ChatStop>(cfg, &mut imports),
+        method::<ChatApprove>(cfg, &mut imports),
+        method::<ChatPresenceSet>(cfg, &mut imports),
     ]
     .concat();
     let notifications = [
@@ -147,6 +159,7 @@ pub(crate) fn render(cfg: &Config) -> String {
         notification::<AgentRemoved>(cfg, &mut imports),
         notification::<ProjectChanged>(cfg, &mut imports),
         notification::<NodeChanged>(cfg, &mut imports),
+        notification::<ChatEventMsg>(cfg, &mut imports),
     ]
     .concat();
 
