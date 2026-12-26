@@ -90,7 +90,8 @@ in the queue was written by one member, but others can write into the thread
 the agent reads. Without the question they could use that member's own Mac
 through it. The machine then checks the member's access as always. The hub's
 own machine is not asked about, since members run programs there anyway. What
-the agent started goes on after the turn.
+the agent started goes on after the turn. The project's owner confirmed this
+rule on 2026-12-26.
 
 ## On a joined machine
 
