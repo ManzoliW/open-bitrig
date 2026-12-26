@@ -27,7 +27,7 @@ import {
 import { sortedJobs, type JobState } from "../../lib/jobs";
 import { DUO_TARGET, joinPath, runTarget, targetAvailable, targetName } from "../../lib/targets";
 import { requestFold } from "../preview/duoEvents";
-import { BUILD_TAB, useWorkspace } from "../../shell/store";
+import { BUILD_TAB, THREAD_TAB, useWorkspace } from "../../shell/store";
 import type { Command } from "../palette/Palette";
 import { Palette } from "../../shell/lazy";
 import { notificationsCommand } from "../palette/notifications";
@@ -113,7 +113,7 @@ export function Toolbar({ paletteOpen, setPaletteOpen, sidebarOpen, previewOpen,
   // after an agent's fix builds that fix.
   const [lastAgent, setLastAgent] = useState<string | null>(null);
   useEffect(() => {
-    if (ws.active && !ws.active.startsWith(BUILD_TAB)) setLastAgent(ws.active);
+    if (ws.active && !ws.active.startsWith(BUILD_TAB) && !ws.active.startsWith(THREAD_TAB)) setLastAgent(ws.active);
   }, [ws.active]);
   const [sourcePick, setSourcePick] = useState<SourcePick | null>(null);
   const agents = projectAgents(ws.agents, project);

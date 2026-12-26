@@ -1,13 +1,14 @@
 // The centre: a tab per open agent terminal or build, and their contents.
 // Every open tab stays mounted so terminals keep their state.
 
-import { useMemo, type ReactNode } from "react";
+import { Suspense, useMemo, type ReactNode } from "react";
 import { AgentView } from "../features/agents/AgentView";
 import { AgentChat } from "../features/agents/AgentChat";
 import { AttentionBadge, StatusDot } from "../features/agents/AgentList";
 import { BuildView } from "../features/build/BuildView";
 import { JobDot } from "../features/build/BuildList";
-import { BUILD_TAB, useWorkspace } from "./store";
+import { BUILD_TAB, THREAD_TAB, useWorkspace } from "./store";
+import { SharedThread } from "./lazy";
 import { IconTooltip } from "../components/ui/icon-tooltip";
 
 const chatParts = (id: string) => id.slice(5).split(":").map(decodeURIComponent);
@@ -30,6 +31,13 @@ export function Tabs({ home, initialDrafts = {}, initialModels = {}, initialEffo
               return <div key={id} className={`tab ${id === active ? "active" : ""}`}>
                 <button className="tab-label" onClick={() => ws.setActive(id)}>Chat · {project?.name ?? repo}</button>
                 <IconTooltip label="Close chat tab"><button className="tab-action" aria-label="Close chat tab" onClick={() => ws.closeTab(id)}>×</button></IconTooltip>
+              </div>;
+            }
+            if (id.startsWith(THREAD_TAB)) {
+              const thread = ws.threads?.find(item => item.id === id.slice(THREAD_TAB.length));
+              return <div key={id} className={`tab ${id === active ? "active" : ""}`}>
+                <button className="tab-label" onClick={() => ws.setActive(id)}>{thread?.title || "Shared chat"}</button>
+                <IconTooltip label="Close tab; the thread stays"><button className="tab-action" aria-label="Close shared chat tab" onClick={() => ws.closeTab(id)}>×</button></IconTooltip>
               </div>;
             }
             if (id.startsWith(BUILD_TAB)) {
@@ -78,6 +86,7 @@ export function Tabs({ home, initialDrafts = {}, initialModels = {}, initialEffo
       )}
       <div className="terminals">
         {tabs.filter(id => id.startsWith("chat:")).map(id => <AgentChat key={id} repo={chatRepo(id)} checkout={chatParts(id)[1]} visible={id === active} initialDraft={initialDrafts[id]} initialModel={initialModels[id]} initialEffort={initialEfforts[id]} initialPlan={initialPlans[id]} onWorktree={info => onWorktree?.(id, info)} onClaude={onClaude ? (model, draft) => onClaude(chatRepo(id), chatParts(id)[1], model, draft) : undefined} />)}
+        {tabs.filter(id => id.startsWith(THREAD_TAB)).map(id => <Suspense key={id} fallback={null}><SharedThread id={id.slice(THREAD_TAB.length)} visible={id === active} /></Suspense>)}
         {tabs.map((id) => {
           if (!id.startsWith(BUILD_TAB)) return null;
           const job = jobs[id.slice(BUILD_TAB.length)];
@@ -92,7 +101,7 @@ export function Tabs({ home, initialDrafts = {}, initialModels = {}, initialEffo
           ) : null;
         })}
         {tabs
-          .filter((id) => !id.startsWith(BUILD_TAB) && !id.startsWith("chat:"))
+          .filter((id) => !id.startsWith(BUILD_TAB) && !id.startsWith("chat:") && !id.startsWith(THREAD_TAB))
           .map((id) => (
             <AgentView
               key={id}

@@ -20,6 +20,7 @@ import { toBase64, utf8 } from "../lib/bytes"; // fix loop (stream A)
 import { pasteAndSubmit } from "../features/fix/fix"; // fix loop (stream A)
 import { useShipActions, type ShipActions } from "../features/agents/ship"; // ship (stream B)
 import { useAttention } from "../features/agents/useAttention"; // attention (stream C)
+import { useSharedThreads, type SharedThreads } from "../features/chat/threads";
 import { addAgent, removeAgent, upsertAgent } from "./lists"; // push (stream D)
 
 const visibleErrors = new Map<string, string | number>();
@@ -43,6 +44,8 @@ export function clearErrorNotifications() {
 
 /** Tabs show agents by id and builds as `build:<job id>`. */
 export const BUILD_TAB = "build:";
+/** Shared threads of a hub are `thread:<thread id>`. */
+export const THREAD_TAB = "thread:";
 
 /**
  * rigd pushes every change to the shared lists (`agent.changed`,
@@ -120,7 +123,7 @@ export type Workspace = {
   // --- fix loop (stream A) ---
   /** Types `text` into agent `id` as one bracketed paste plus Enter, then shows its tab. */
   sendToAgent: (id: string, text: string) => Promise<boolean>;
-};
+} & SharedThreads;
 
 const Context = createContext<Workspace | null>(null);
 
@@ -207,6 +210,7 @@ export function WorkspaceProvider({ client, children }: { client: RigClient; chi
   }, []);
 
   const targets = useMemo(() => availableTargets(node, nodes), [node, nodes]);
+  const shared = useSharedThreads(client);
   const ship = useShipActions(client, refresh, closeTab); // ship (stream B)
   // attention (stream C): title count, desktop notifications, agent.seen.
   const visibleAgent = active && !active.startsWith(BUILD_TAB) ? active : null;
@@ -338,6 +342,9 @@ export function WorkspaceProvider({ client, children }: { client: RigClient; chi
         return null;
       }
     },
+
+    // --- shared chat ---
+    ...shared,
 
     // --- ship (stream B) ---
     ship,

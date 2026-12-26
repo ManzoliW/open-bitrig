@@ -14,6 +14,7 @@ const loadNewAgentDialog = () => import("../features/agents/NewAgentDialog");
 const loadPalette = () => import("../features/palette/Palette");
 const loadPairDialog = () => import("../features/onboarding/PairDialog");
 const loadDuoPreview = () => import("../features/preview/DuoPreview");
+const loadSharedThread = () => import("../features/chat/SharedThread");
 
 /** xterm.js, its addons and its CSS. */
 export const AgentTerminal = lazy(() => loadAgentTerminal().then((m) => ({ default: m.AgentTerminal })));
@@ -24,6 +25,8 @@ export const Palette = lazy(() => loadPalette().then((m) => ({ default: m.Palett
 export const PairDialog = lazy(() => loadPairDialog().then((m) => ({ default: m.PairDialog })));
 /** The emulated iPhone Duo: two screens in a foldable frame (decision 012). Only for Duo runs. */
 export const DuoPreview = lazy(() => loadDuoPreview().then((m) => ({ default: m.DuoPreview })));
+/** A hub's shared thread (decision 025). */
+export const SharedThread = lazy(() => loadSharedThread().then((m) => ({ default: m.SharedThread })));
 
 /**
  * Fetch the likely-next chunks once the browser is idle, so the first
