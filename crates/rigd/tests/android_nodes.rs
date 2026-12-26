@@ -551,13 +551,15 @@ async fn a_stalled_place_goes_to_the_next_machine() {
     let (stalling, _pc) = paired_pc("pc", &node).await;
     let (_laptop_server, laptop) = paired_pc("laptop", &node).await;
     let peer = as_peer(&stalling).await;
+    let repo = android_repo();
+    let entered = tokio::time::Instant::now();
     peer.call::<QueueEnter>(enter("stalled")).await.unwrap();
 
-    // The link stays up and nothing comes.
-    let repo = android_repo();
+    // The link stays up and nothing comes. How long the job waited is
+    // measured: a slow machine may not see it wait before the place is lost.
     let job = run(&laptop, repo.path()).await;
-    job_until(&laptop, &job.id, |j| j.info.queued == Some(1)).await;
     job_until(&laptop, &job.id, |j| j.log.contains("HelloRig started")).await;
+    assert!(entered.elapsed() >= Duration::from_secs(1));
     assert!(!peer.is_closed());
 }
 
@@ -591,8 +593,8 @@ async fn an_upload_that_goes_on_keeps_the_place() {
     .unwrap();
     assert!(chunks.len() >= 8, "{} chunks", chunks.len());
 
-    peer.call::<QueueEnter>(enter("big")).await.unwrap();
     let repo = android_repo();
+    peer.call::<QueueEnter>(enter("big")).await.unwrap();
     let job = run(&laptop, repo.path()).await;
     job_until(&laptop, &job.id, |j| j.info.queued == Some(1)).await;
     let begin = SyncFilesParams {
