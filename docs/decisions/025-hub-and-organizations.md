@@ -58,7 +58,10 @@ Ten wrong secrets from one address (one /64 for IPv6) within a minute stop
 that address from claiming invites and pairing codes for the rest of it.
 Tokens stay accepted: they are 256 random bits, and refusing them would lock
 out everyone behind the same router. At most 128 connections from other
-machines may be authenticating at once.
+machines may be authenticating at once, and one address may have 16 that have
+not authenticated yet, within which it may send 64 KiB (`rigd/src/gate.rs`).
+After that a message may be 16 MiB on the TLS listener, where file lists of
+big projects come in, and 1 MiB on the one for people.
 
 ## Joining
 

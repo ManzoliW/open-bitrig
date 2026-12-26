@@ -74,6 +74,7 @@ pub mod codex;
 pub mod discovery;
 pub mod env;
 pub mod events;
+mod gate;
 pub mod hub;
 pub mod jobs;
 pub mod joined;
@@ -97,6 +98,7 @@ use agents::Agents;
 use android::Asker;
 use discovery::Discovery;
 use events::Events;
+use gate::{Doors, Gate};
 use jobs::Jobs;
 use node_server::NodeListener;
 use nodes::Nodes;
@@ -112,6 +114,10 @@ const CLOSE_POLICY: u16 = 1008;
 /// Connections from other machines that may be authenticating at once; more
 /// wait. It bounds the memory strangers can make rigd use.
 const KNOCKING: usize = 128;
+
+/// Longest message from another machine once it has authenticated: a list of
+/// all the files of a big project. A chunk of a file is far smaller.
+const MAX_MESSAGE: usize = 16 << 20;
 
 /// Time a connection that is ending has to take its last messages.
 const LINGER: Duration = Duration::from_secs(5);
@@ -152,6 +158,7 @@ pub struct ServerState {
     sessions: Sessions,
     throttle: throttle::Throttle,
     knocking: tokio::sync::Semaphore,
+    doors: Arc<Doors>,
 }
 
 /// Errors from setting up a [`ServerState`].
@@ -201,6 +208,7 @@ impl ServerState {
             sessions: Sessions::default(),
             throttle: throttle::Throttle::default(),
             knocking: tokio::sync::Semaphore::new(KNOCKING),
+            doors: Arc::default(),
             name,
             home,
             ui_dir: None,
@@ -386,10 +394,14 @@ async fn rpc_upgrade(ws: WebSocketUpgrade, State(state): State<Arc<ServerState>>
 pub(crate) async fn node_rpc_upgrade(
     ws: WebSocketUpgrade,
     State(state): State<Arc<ServerState>>,
-    ConnectInfo(from): ConnectInfo<node_server::PeerAddr>,
+    ConnectInfo(from): ConnectInfo<gate::Visitor>,
 ) -> HttpResponse {
-    let ip = Some(from.0.ip());
-    ws.on_upgrade(move |socket| handle_socket(socket, state, Origin::Node, ip))
+    ws.max_message_size(MAX_MESSAGE)
+        .max_frame_size(MAX_MESSAGE)
+        .on_upgrade(move |socket| {
+            let from = Some((from.addr.ip(), from.gate));
+            handle_socket(socket, state, Origin::Node, from)
+        })
 }
 
 /// Which listener a connection came in on. It decides which tokens count;
@@ -515,15 +527,16 @@ impl Connection {
 /// Frames waiting for the socket, per connection.
 const FRAME_BACKLOG: usize = 2;
 
-/// Serves one accepted socket. `ip` is the other machine's address, unless
-/// the client is on this one.
+/// Serves one accepted socket. `from` is the other machine's address and the
+/// gate it stands at, unless the client is on this one.
 async fn handle_socket(
     socket: WebSocket,
     state: Arc<ServerState>,
     origin: Origin,
-    ip: Option<IpAddr>,
+    from: Option<(IpAddr, Gate)>,
 ) {
     let mut socket = accepted(socket);
+    let ip = from.as_ref().map(|(ip, _)| *ip);
     let entering = async {
         let _slot = match ip {
             Some(_) => state.knocking.acquire().await.ok(),
@@ -540,6 +553,9 @@ async fn handle_socket(
             return;
         }
     };
+    if let Some((_, gate)) = from {
+        gate.open();
+    }
     match principal {
         Principal::Machine { id, owner } => hub::serve_machine(state, socket, id, owner).await,
         Principal::Member(member) => {

@@ -20,7 +20,7 @@ const ADDRESSES: usize = 10_000;
 pub struct Throttle(Mutex<HashMap<IpAddr, (u32, Instant)>>);
 
 /// One home or server has a whole IPv6 /64 to itself.
-fn key(ip: IpAddr) -> IpAddr {
+pub(crate) fn key(ip: IpAddr) -> IpAddr {
     match ip.to_canonical() {
         IpAddr::V6(ip) => {
             let s = ip.segments();

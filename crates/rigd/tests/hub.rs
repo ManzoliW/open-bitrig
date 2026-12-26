@@ -1266,3 +1266,80 @@ async fn a_job_is_stopped_by_its_starter_its_machines_owner_or_an_admin() {
     let ended = finished(&ana, &info.id).await;
     assert_eq!(ended.info.status, JobStatus::Cancelled);
 }
+
+// ----------------------------------------------------- before a token
+
+/// Sends `text` first; whether the hub let the caller in.
+async fn answered(mut socket: Duplex, text: String) -> bool {
+    if socket.send_text(text).await.is_err() {
+        return false;
+    }
+    let reply = tokio::time::timeout(WAIT, socket.next_message()).await;
+    let Some(Wire::Text(reply)) = reply.expect("the hub answers or closes") else {
+        return false;
+    };
+    let reply: Response = serde_json::from_str(&reply).unwrap();
+    reply.into_result::<AuthResult>().is_ok()
+}
+
+#[tokio::test]
+async fn strangers_send_little_and_members_send_more() {
+    let hub = hub().await;
+    let ana = hub.member("Ana").await;
+    let padded = |bytes: usize| {
+        let params = serde_json::json!({ "token": ana.token, "pad": "x".repeat(bytes) });
+        serde_json::to_string(&Request::new(1, Auth::NAME, params)).unwrap()
+    };
+    // The token is right, so only the size is refused.
+    assert!(answered(hub.machine_socket().await, padded(1000)).await);
+    assert!(answered(hub.page().await, padded(1000)).await);
+    assert!(!answered(hub.machine_socket().await, padded(80 * 1024)).await);
+    assert!(!answered(hub.page().await, padded(80 * 1024)).await);
+
+    // Once signed in, a message as large as a big project's file list.
+    let mut client = Client::over(hub.machine_socket().await, false);
+    client.authenticate(&ana.token).await.unwrap();
+    let long = JobIdParams {
+        job_id: "x".repeat(5 << 20),
+    };
+    refused(client.call::<JobGet>(long).await, code::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn one_address_cannot_take_every_place_at_the_door() {
+    let hub = hub().await;
+    let ana = hub.member("Ana").await;
+    let from = |ip: &'static str| hub.page_with(&hub.public, Some(ip));
+    let mut held = Vec::new();
+    for _ in 0..16 {
+        held.push(from("203.0.113.1").await.unwrap());
+    }
+    let error = from("203.0.113.1").await.err().unwrap();
+    assert!(error.contains("429"), "{error}");
+    // Others are let in, and so is that address once one of its own is.
+    from("203.0.113.2").await.unwrap();
+    auth(&mut held[0], &ana.token).await.unwrap();
+    let freed = until("a place to be free", || async {
+        from("203.0.113.1").await.ok()
+    });
+    freed.await;
+
+    // The TLS listener counts from the first byte.
+    let code = InviteCode::parse(&hub.first.code).unwrap();
+    let mut silent = Vec::new();
+    for _ in 0..16 {
+        silent.push(tokio::net::TcpStream::connect(&code.addr).await.unwrap());
+    }
+    let mut extra = tokio::net::TcpStream::connect(&code.addr).await.unwrap();
+    let mut byte = [0; 1];
+    let read = tokio::io::AsyncReadExt::read(&mut extra, &mut byte);
+    let closed = tokio::time::timeout(Duration::from_secs(5), read).await;
+    assert!(matches!(closed, Ok(Ok(0) | Err(_))), "{closed:?}");
+    drop(silent);
+    until("the places to be free again", || async {
+        let (host, port) = split_addr(&code.addr).unwrap();
+        let pin = std::sync::Arc::new(Pin::Exact(code.fingerprint.clone()));
+        dial_node(&host, port, pin).await.ok()
+    })
+    .await;
+}

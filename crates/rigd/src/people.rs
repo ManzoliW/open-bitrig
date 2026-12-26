@@ -17,6 +17,7 @@ use axum::routing::get;
 use rig_core::config::HubConfig;
 use tokio::net::TcpListener;
 
+use crate::gate::{HttpListener, Visitor};
 use crate::{Origin, ServerState, ui};
 
 /// Longest message a member sends: a prompt, not a file.
@@ -149,9 +150,9 @@ pub fn serve(listener: TcpListener, state: Arc<ServerState>) {
             check_host,
         ))
         .with_state(state)
-        .into_make_service_with_connect_info::<SocketAddr>();
+        .into_make_service_with_connect_info::<Visitor>();
     tokio::spawn(async move {
-        if let Err(e) = axum::serve(listener, router).await {
+        if let Err(e) = axum::serve(HttpListener(listener), router).await {
             tracing::error!("the hub's listener for people stopped: {e}");
         }
     });
@@ -188,7 +189,7 @@ async fn check_host(
 async fn rpc_upgrade(
     ws: WebSocketUpgrade,
     State(state): State<Arc<ServerState>>,
-    ConnectInfo(from): ConnectInfo<SocketAddr>,
+    ConnectInfo(from): ConnectInfo<Visitor>,
     headers: HeaderMap,
 ) -> Response {
     // Browsers always say which site opened the socket. Members' other
@@ -198,9 +199,16 @@ async fn rpc_upgrade(
         tracing::warn!(origin, "refused a socket opened by another site");
         return (StatusCode::FORBIDDEN, "wrong origin").into_response();
     }
-    let ip = client_ip(&headers, from.ip());
+    let ip = client_ip(&headers, from.addr.ip());
+    let Some(knock) = state.doors.knock(ip) else {
+        return (StatusCode::TOO_MANY_REQUESTS, "too many connections").into_response();
+    };
+    from.gate.close(knock);
     ws.max_message_size(MAX_MESSAGE)
-        .on_upgrade(move |socket| crate::handle_socket(socket, state, Origin::People, Some(ip)))
+        .max_frame_size(MAX_MESSAGE)
+        .on_upgrade(move |socket| {
+            crate::handle_socket(socket, state, Origin::People, Some((ip, from.gate)))
+        })
 }
 
 /// The address the reverse proxy saw: the last one in `X-Forwarded-For`,

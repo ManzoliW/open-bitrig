@@ -21,6 +21,7 @@ use tokio::task::JoinHandle;
 use tokio_rustls::server::TlsStream;
 
 use crate::ServerState;
+use crate::gate::{Gated, Visitor};
 
 /// Prefix of the token names given to paired machines.
 pub const PEER_PREFIX: &str = "node:";
@@ -52,22 +53,18 @@ impl Drop for NodeListener {
 /// TLS connections, handshaken concurrently so one slow client cannot hold
 /// up the others.
 struct TlsListener {
-    accepted: mpsc::Receiver<(TlsStream<TcpStream>, SocketAddr)>,
+    accepted: mpsc::Receiver<(Gated<TlsStream<TcpStream>>, SocketAddr)>,
     local: SocketAddr,
 }
 
-/// The address a connection to the node listener came from.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct PeerAddr(pub SocketAddr);
-
-impl Connected<IncomingStream<'_, TlsListener>> for PeerAddr {
+impl Connected<IncomingStream<'_, TlsListener>> for Visitor {
     fn connect_info(stream: IncomingStream<'_, TlsListener>) -> Self {
-        Self(*stream.remote_addr())
+        Self::of(stream.io(), *stream.remote_addr())
     }
 }
 
 impl axum::serve::Listener for TlsListener {
-    type Io = TlsStream<TcpStream>;
+    type Io = Gated<TlsStream<TcpStream>>;
     type Addr = SocketAddr;
 
     async fn accept(&mut self) -> (Self::Io, Self::Addr) {
@@ -125,6 +122,7 @@ async fn open_listener(state: &Arc<ServerState>) -> Result<u16, RpcError> {
 
     let (tx, accepted) = mpsc::channel(16);
     let acceptor = tokio_rustls::TlsAcceptor::from(tls);
+    let doors = Arc::clone(&state.doors);
     let accept_task = tokio::spawn(async move {
         loop {
             let (stream, peer) = match tcp.accept().await {
@@ -135,13 +133,16 @@ async fn open_listener(state: &Arc<ServerState>) -> Result<u16, RpcError> {
                     continue;
                 }
             };
+            let Some(knock) = doors.knock(peer.ip()) else {
+                continue;
+            };
             let _ = stream.set_nodelay(true);
             let acceptor = acceptor.clone();
             let tx = tx.clone();
             tokio::spawn(async move {
                 match tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(stream)).await {
                     Ok(Ok(tls)) => {
-                        let _ = tx.send((tls, peer)).await;
+                        let _ = tx.send((Gated::closed(tls, knock), peer)).await;
                     }
                     Ok(Err(e)) => tracing::debug!(%peer, "TLS handshake failed: {e}"),
                     Err(_) => tracing::debug!(%peer, "TLS handshake timed out"),
@@ -155,7 +156,7 @@ async fn open_listener(state: &Arc<ServerState>) -> Result<u16, RpcError> {
             rig_proto::RPC_PATH,
             get(crate::node_rpc_upgrade).with_state(Arc::clone(state)),
         )
-        .into_make_service_with_connect_info::<PeerAddr>();
+        .into_make_service_with_connect_info::<Visitor>();
     let serve_task = tokio::spawn(async move {
         let listener = TlsListener { accepted, local };
         if let Err(e) = axum::serve(listener, router).await {
