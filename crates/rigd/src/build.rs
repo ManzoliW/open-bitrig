@@ -1,13 +1,14 @@
-//! Builds, from both ends.
+//! Builds, from both ends, and what every job on a machine shares.
 //!
-//! On the PC, `build.start` makes a job, syncs the project to a node and
-//! asks it to build with `xcode.build`; the node's `job.*` notifications come
-//! back over the node link and are relayed to local clients, with
-//! diagnostic paths turned into this machine's paths.
+//! `build.start` makes a job and picks its machine. When that is a node, it
+//! takes a place in the node's queue, syncs the project and asks the node
+//! to build with `xcode.build`; the node's `job.*` notifications come back
+//! over the link and are relayed to local clients, with diagnostic paths
+//! turned into this machine's paths. When it is this machine, the same
+//! notifications come from a task here, and the project is built in place.
 //!
-//! On the node (the Mac), `xcode.build` runs [`rig_apple::Xcode`] in the
-//! synced copy and pushes the log as it comes, then the diagnostics, then
-//! `job.done`.
+//! `xcode.build` on a node runs [`rig_apple::Xcode`] in the synced copy and
+//! pushes the log as it comes, then the diagnostics, then `job.done`.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -15,19 +16,23 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use rig_apple::BuildRequest;
+use rig_core::client::Client;
 use rig_core::worktree;
 use rig_proto::methods::{
-    BuildOptions, BuildStartParams, Diagnostic, JobDiagnostic, JobDiagnosticParams, JobDone,
-    JobDoneParams, JobIdParams, JobInfo, JobLog, JobLogParams, JobStatus, NotificationMethod,
-    ProjectSchemesParams, Severity, SyncRunParams, XcodeBuild, XcodeBuildParams, XcodeCancel,
-    XcodeList, XcodeListMethod, XcodeListParams,
+    AndroidRun, AndroidRunParams, BuildOptions, BuildStartParams, Diagnostic, JobDiagnostic,
+    JobDiagnosticParams, JobDone, JobDoneParams, JobIdParams, JobInfo, JobLog, JobLogParams,
+    JobQueued, JobQueuedParams, JobStatus, NotificationMethod, ProjectSchemesParams, QueueEnter,
+    QueueEnterParams, RunDisplay, Severity, SimctlRun, SimctlRunParams, SyncRunParams, XcodeBuild,
+    XcodeBuildParams, XcodeCancel, XcodeList, XcodeListMethod, XcodeListParams,
 };
 use rig_proto::rpc::{Notification, RpcError};
 use tokio::sync::{mpsc, oneshot};
 
-use crate::{ServerState, notification, sync};
+use crate::machines::{self, Machine, Platform};
+use crate::queue::{self, Lane, Queue, Ticket};
+use crate::{ServerState, android, notification, sim, sync};
 
-/// How long to wait for a node to confirm a cancelled build ended.
+/// How long to wait for a machine to confirm a cancelled job ended.
 const CANCEL_WAIT: Duration = Duration::from_secs(20);
 /// Log lines sent in one `job.log` at most.
 const LINES_PER_NOTE: usize = 200;
@@ -93,6 +98,30 @@ pub(crate) fn job_name(build: &BuildOptions, root: &Path, dir: &str) -> String {
     })
 }
 
+/// [`locate`] for work done on this machine, where a folder outside any
+/// repository is fine too: it is its own root.
+pub(crate) async fn locate_on(
+    state: &ServerState,
+    machine: &Machine,
+    path: &str,
+) -> Result<(PathBuf, String), RpcError> {
+    match locate(state, path).await {
+        Err(_) if machine.link().is_none() => {
+            let dir =
+                std::path::absolute(path).map_err(|e| RpcError::invalid_params(e.to_string()))?;
+            if dir.is_dir() {
+                Ok((dir, String::new()))
+            } else {
+                Err(RpcError::failed(format!(
+                    "{} is not a folder",
+                    dir.display()
+                )))
+            }
+        }
+        located => located,
+    }
+}
+
 async fn sync_to(
     state: &Arc<ServerState>,
     root: &Path,
@@ -108,21 +137,22 @@ async fn sync_to(
     .await
 }
 
-/// `project.schemes`: sync, then `xcodebuild -list` on the node.
+/// `project.schemes`: `xcodebuild -list` here, or on the node after a sync.
 pub async fn schemes(
     state: &Arc<ServerState>,
     params: ProjectSchemesParams,
 ) -> Result<XcodeList, RpcError> {
-    let (node, client) = state.nodes.client(params.node.as_deref())?;
-    let (root, dir) = locate(state, &params.path).await?;
-    let report = sync_to(state, &root, &node).await?;
-    client
-        .call::<XcodeListMethod>(XcodeListParams {
-            project: report.project,
-            dir,
-        })
-        .await
-        .map_err(|e| RpcError::failed(format!("node {node}: {e}")))
+    let machine = machines::pick(state, Platform::Ios, params.node.as_deref())?;
+    let (root, dir) = locate_on(state, &machine, &params.path).await?;
+    let Some(client) = machine.link() else {
+        return list_schemes(state, &Folders::here(state, &root, &dir)?).await;
+    };
+    let report = sync_to(state, &root, &machine.name).await?;
+    let params = XcodeListParams {
+        project: report.project,
+        dir,
+    };
+    machines::call::<XcodeListMethod>(&machine.name, client, params).await
 }
 
 /// `build.start`: returns the job at once; the work goes on in a task.
@@ -130,9 +160,10 @@ pub async fn start(
     state: &Arc<ServerState>,
     params: BuildStartParams,
 ) -> Result<JobInfo, RpcError> {
-    // Fail now, not in the job, when there is no node or no repository.
-    let (node, _) = state.nodes.client(params.node.as_deref())?;
-    let (root, dir) = locate(state, &params.path).await?;
+    // Fail now, not in the job, when no machine fits or there is nothing
+    // to build.
+    let machine = machines::pick(state, Platform::Ios, params.node.as_deref())?;
+    let (root, dir) = locate_on(state, &machine, &params.path).await?;
     let title = format!(
         "{} ({})",
         job_name(&params.build, &root, &dir),
@@ -141,47 +172,258 @@ pub async fn start(
     let (info, cancel) = state.jobs.create(
         "build",
         root.to_string_lossy().into_owned(),
-        node.clone(),
+        machine.name.clone(),
         title,
         None,
     );
     let state = Arc::clone(state);
     let id = info.id.clone();
     tokio::spawn(async move {
-        let (status, error) = match run(&state, &id, &node, &root, dir, params, cancel).await {
-            Ok(status) => (status, None),
-            Err(error) => (JobStatus::Failed, Some(error)),
+        let work = Work {
+            root,
+            dir,
+            what: What::Build(params.build),
+            hello: String::new(),
         };
-        state.nodes.unroute(&id);
-        state.jobs.finish(&id, status, error);
+        let result = work_on(&state, &id, &machine, work, cancel).await;
+        finish(&state, &id, result);
     });
     Ok(info)
 }
 
-async fn run(
+/// Ends a job with what its work came to.
+pub(crate) fn finish(state: &ServerState, id: &str, result: Result<JobStatus, String>) {
+    let (status, error) = match result {
+        Ok(status) => (status, None),
+        Err(error) => (JobStatus::Failed, Some(error)),
+    };
+    state.nodes.unroute(id);
+    state.jobs.finish(id, status, error);
+}
+
+/// What a job asks of its machine.
+pub(crate) enum What {
+    Build(BuildOptions),
+    /// Build, then launch on a simulator (or on every one of `displays`).
+    RunIos {
+        udid: String,
+        displays: Vec<RunDisplay>,
+        build: BuildOptions,
+    },
+    /// Build, then launch on an Android device.
+    RunAndroid {
+        device: String,
+        build: BuildOptions,
+    },
+}
+
+impl What {
+    fn platform(&self) -> Platform {
+        match self {
+            What::Build(_) | What::RunIos { .. } => Platform::Ios,
+            What::RunAndroid { .. } => Platform::Android,
+        }
+    }
+}
+
+pub(crate) struct Work {
+    /// The checkout, on this machine.
+    pub(crate) root: PathBuf,
+    /// The folder to build in it, `/`-joined.
+    pub(crate) dir: String,
+    pub(crate) what: What,
+    /// Said in the log before the machine's own lines.
+    pub(crate) hello: String,
+}
+
+/// Has `machine` do a job's work, and follows it to its end.
+pub(crate) async fn work_on(
     state: &Arc<ServerState>,
     id: &str,
-    node: &str,
-    root: &Path,
-    dir: String,
-    params: BuildStartParams,
+    machine: &Machine,
+    work: Work,
     mut cancel: oneshot::Receiver<()>,
 ) -> Result<JobStatus, String> {
-    let Some(report) = sync_for_job(state, id, node, root, &mut cancel).await? else {
+    let node = &machine.name;
+    if machine.link().is_none() {
+        return work_here(state, id, machine, work, cancel).await;
+    }
+    // The link may have been renewed since the job was made.
+    let (_, client) = state.nodes.client(Some(node)).map_err(|e| e.message)?;
+    let mut notes = state.nodes.route(id);
+    let mut place = NodePlace::new(&client, id);
+    let platform = work.what.platform();
+    if !wait_turn(state, id, node, &client, platform, &mut notes, &mut cancel).await? {
+        return Ok(JobStatus::Cancelled);
+    }
+    let Some(report) = sync_for_job(state, id, node, &work.root, &mut cancel).await? else {
         return Ok(JobStatus::Cancelled);
     };
-    let (_, client) = state.nodes.client(Some(node)).map_err(|e| e.message)?;
-    let notes = state.nodes.route(id);
-    client
-        .call::<XcodeBuild>(XcodeBuildParams {
-            job_id: id.to_owned(),
-            project: report.project,
-            dir,
-            build: params.build,
-        })
-        .await
-        .map_err(|e| format!("node {node}: {e}"))?;
-    follow(state, id, node, root, &client, notes, cancel).await
+    state.jobs.log(id, work.hello);
+    let (job_id, project, dir) = (id.to_owned(), report.project, work.dir);
+    match work.what {
+        What::Build(build) => {
+            let params = XcodeBuildParams {
+                job_id,
+                project,
+                dir,
+                build,
+            };
+            machines::call::<XcodeBuild>(node, &client, params).await
+        }
+        What::RunIos {
+            udid,
+            displays,
+            build,
+        } => {
+            let params = SimctlRunParams {
+                job_id,
+                project,
+                dir,
+                udid,
+                displays,
+                build,
+            };
+            machines::call::<SimctlRun>(node, &client, params).await
+        }
+        What::RunAndroid { device, build } => {
+            let params = AndroidRunParams {
+                job_id,
+                project,
+                dir,
+                device,
+                build,
+            };
+            machines::call::<AndroidRun>(node, &client, params).await
+        }
+    }
+    .map_err(|e| e.message)?;
+    // The build has the place now; `follow` stops it when asked.
+    place.used = true;
+    let by = Doer::Node { node, client };
+    follow(state, id, &work.root, by, notes, cancel).await
+}
+
+async fn work_here(
+    state: &Arc<ServerState>,
+    id: &str,
+    machine: &Machine,
+    work: Work,
+    cancel: oneshot::Receiver<()>,
+) -> Result<JobStatus, String> {
+    let folders = Folders::here(state, &work.root, &work.dir).map_err(|e| e.message)?;
+    state.jobs.log(id, work.hello);
+    let (out, mut sent) = mpsc::unbounded_channel::<String>();
+    let out = JobOut {
+        out,
+        id: id.to_owned(),
+        machine: machine.name.clone(),
+    };
+    let stop = match work.what {
+        What::Build(build) => build_in(state, out, "", folders, build),
+        What::RunIos {
+            udid,
+            displays,
+            build,
+        } => sim::run_in(state, out, "", folders, udid, displays, build),
+        What::RunAndroid { device, build } => {
+            android::run_in(state, out, "", folders, device, build)
+        }
+    }
+    .map_err(|e| e.message)?;
+    // The same notifications a node would send.
+    let (tx, notes) = mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        while let Some(text) = sent.recv().await {
+            let Ok(note) = serde_json::from_str::<Notification>(&text) else {
+                continue;
+            };
+            if tx.send(note).is_err() {
+                break;
+            }
+        }
+    });
+    let by = Doer::Here { stop: Some(stop) };
+    follow(state, id, &work.root, by, notes, cancel).await
+}
+
+/// A job's place in a node's queue, given up when the job ends before the
+/// node has its build.
+struct NodePlace {
+    client: Arc<Client>,
+    id: String,
+    used: bool,
+}
+
+impl NodePlace {
+    fn new(client: &Arc<Client>, id: &str) -> Self {
+        Self {
+            client: Arc::clone(client),
+            id: id.to_owned(),
+            used: false,
+        }
+    }
+}
+
+impl Drop for NodePlace {
+    fn drop(&mut self) {
+        if self.used || self.client.is_closed() {
+            return;
+        }
+        let client = Arc::clone(&self.client);
+        let job_id = std::mem::take(&mut self.id);
+        tokio::spawn(async move {
+            let _ = client.call::<XcodeCancel>(JobIdParams { job_id }).await;
+        });
+    }
+}
+
+/// Waits for the job's turn on `node`; `false` when it was cancelled
+/// meanwhile. An older `rigd` has no queue: its turn is now.
+async fn wait_turn(
+    state: &ServerState,
+    id: &str,
+    node: &str,
+    client: &Client,
+    platform: Platform,
+    notes: &mut mpsc::UnboundedReceiver<Notification>,
+    cancel: &mut oneshot::Receiver<()>,
+) -> Result<bool, String> {
+    let enter = client.call::<QueueEnter>(QueueEnterParams {
+        job_id: id.to_owned(),
+        platform: platform.name().to_owned(),
+    });
+    let entered = tokio::select! {
+        entered = enter => entered,
+        _ = &mut *cancel => return Ok(false),
+    };
+    match entered {
+        Ok(()) => {}
+        Err(e) if machines::is_too_old(&e) => return Ok(true),
+        Err(e) => return Err(format!("node {node}: {e}")),
+    }
+    loop {
+        tokio::select! {
+            note = notes.recv() => {
+                let note = note.ok_or("lost track of the job")?;
+                let Some(ahead) = queued(&note) else { continue };
+                state.jobs.queued(id, ahead);
+                if ahead == 0 {
+                    return Ok(true);
+                }
+                state.jobs.log(id, queue::waiting_line(ahead, node));
+            }
+            () = client.closed() => return Err(format!("lost the link to {node}")),
+            _ = &mut *cancel => return Ok(false),
+        }
+    }
+}
+
+fn queued(note: &Notification) -> Option<u32> {
+    (note.method == JobQueued::NAME)
+        .then(|| serde_json::from_value::<JobQueuedParams>(note.params.clone()).ok())
+        .flatten()
+        .map(|p| p.ahead)
 }
 
 /// Syncs `root` to `node` as a job's first step, logging it; `None` when
@@ -212,17 +454,48 @@ pub(crate) async fn sync_for_job(
     Ok(Some(report))
 }
 
-/// Relays a node job's notifications until `job.done`, passing a cancel on.
-pub(crate) async fn follow(
+/// Who does a job's work, for [`follow`].
+enum Doer<'a> {
+    Here { stop: Option<oneshot::Sender<()>> },
+    Node { node: &'a str, client: Arc<Client> },
+}
+
+impl Doer<'_> {
+    /// Returns when the link to it drops, which this machine's never does.
+    async fn lost(&self) {
+        match self {
+            Doer::Here { .. } => std::future::pending().await,
+            Doer::Node { client, .. } => client.closed().await,
+        }
+    }
+
+    async fn stop(&mut self, id: &str) {
+        match self {
+            Doer::Here { stop } => {
+                if let Some(stop) = stop.take() {
+                    let _ = stop.send(());
+                }
+            }
+            Doer::Node { node, client } => {
+                let job_id = id.to_owned();
+                if let Err(e) = client.call::<XcodeCancel>(JobIdParams { job_id }).await {
+                    tracing::warn!(job = id, "cancel on {node} failed: {e}");
+                }
+            }
+        }
+    }
+}
+
+/// Relays a job's notifications until `job.done`, passing a cancel on.
+async fn follow(
     state: &Arc<ServerState>,
     id: &str,
-    node: &str,
     root: &Path,
-    client: &rig_core::client::Client,
+    mut by: Doer<'_>,
     mut notes: mpsc::UnboundedReceiver<Notification>,
     mut cancel: oneshot::Receiver<()>,
 ) -> Result<JobStatus, String> {
-    let jobs = &state.jobs;
+    let from_node = matches!(by, Doer::Node { .. });
     let mut cancelled_at: Option<Instant> = None;
     loop {
         let wait =
@@ -232,19 +505,18 @@ pub(crate) async fn follow(
                 let Some(note) = note else {
                     return Err("lost track of the job".to_owned());
                 };
-                if let Some(done) = relay(state, id, root, note) {
-                    return Ok(done);
+                if let Some(done) = relay(state, id, root, from_node, note) {
+                    return done;
                 }
             }
-            () = client.closed() => {
+            () = by.lost() => {
+                let Doer::Node { node, .. } = by else { continue };
                 return Err(format!("lost the link to {node}"));
             }
             _ = &mut cancel, if cancelled_at.is_none() => {
                 cancelled_at = Some(Instant::now());
-                jobs.log(id, "rig: cancelling\n".to_owned());
-                if let Err(e) = client.call::<XcodeCancel>(JobIdParams { job_id: id.to_owned() }).await {
-                    tracing::warn!(job = id, "cancel on {node} failed: {e}");
-                }
+                state.jobs.log(id, "rig: cancelling\n".to_owned());
+                by.stop(id).await;
             }
             () = tokio::time::sleep(wait), if cancelled_at.is_some() => {
                 return Ok(JobStatus::Cancelled);
@@ -253,11 +525,17 @@ pub(crate) async fn follow(
     }
 }
 
-/// Passes one node notification on; returns the status at `job.done`.
-fn relay(state: &ServerState, id: &str, root: &Path, note: Notification) -> Option<JobStatus> {
+/// Passes one notification on; returns how the job ended at `job.done`.
+fn relay(
+    state: &ServerState,
+    id: &str,
+    root: &Path,
+    from_node: bool,
+    note: Notification,
+) -> Option<Result<JobStatus, String>> {
     fn parse<N: NotificationMethod>(note: Notification) -> Option<N::Params> {
         serde_json::from_value(note.params)
-            .map_err(|e| tracing::warn!(method = N::NAME, "unreadable from node: {e}"))
+            .map_err(|e| tracing::warn!(method = N::NAME, "unreadable job note: {e}"))
             .ok()
     }
     match note.method.as_str() {
@@ -265,18 +543,29 @@ fn relay(state: &ServerState, id: &str, root: &Path, note: Notification) -> Opti
             let p = parse::<JobLog>(note)?;
             state.jobs.log(id, p.text);
         }
+        JobQueued::NAME => {
+            let p = parse::<JobQueued>(note)?;
+            state.jobs.queued(id, p.ahead);
+        }
         JobDiagnostic::NAME => {
-            let p = parse::<JobDiagnostic>(note)?;
-            state.jobs.diagnostic(id, to_local(p.diagnostic, root));
+            let mut diagnostic = parse::<JobDiagnostic>(note)?.diagnostic;
+            if from_node {
+                // Its path is no use here.
+                diagnostic.path = None;
+            }
+            if diagnostic.path.is_none() {
+                diagnostic = to_local(diagnostic, root);
+            }
+            state.jobs.diagnostic(id, diagnostic);
         }
         JobDone::NAME => {
             let p = parse::<JobDone>(note)?;
-            if let Some(error) = p.error {
-                state.jobs.log(id, format!("rig: {error}\n"));
-            }
-            return Some(p.status);
+            return Some(match p.error {
+                Some(error) if p.status == JobStatus::Failed => Err(error),
+                _ => Ok(p.status),
+            });
         }
-        other => tracing::debug!(method = other, "ignoring a node notification"),
+        other => tracing::debug!(method = other, "ignoring a job note"),
     }
     None
 }
@@ -294,33 +583,83 @@ fn to_local(mut diagnostic: Diagnostic, root: &Path) -> Diagnostic {
     diagnostic
 }
 
-// ----------------------------------------------------------------- node
+// ------------------------------------------------- the machine that builds
 
-/// Projects being built on this node, so two builds never share one copy.
+/// What this machine is building: its queue, and the folders in use, so
+/// two builds of one platform never share one.
 #[derive(Default)]
-pub struct Busy(Mutex<HashSet<PathBuf>>);
+pub struct Busy {
+    pub(crate) queue: Queue,
+    trees: Mutex<HashSet<(PathBuf, Lane)>>,
+}
 
 pub(crate) struct BusyGuard {
     state: Arc<ServerState>,
-    tree: PathBuf,
+    key: (PathBuf, Lane),
 }
 
 impl Drop for BusyGuard {
     fn drop(&mut self) {
         self.state
             .node_builds
-            .0
+            .trees
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .remove(&self.tree);
+            .remove(&self.key);
     }
 }
 
 pub(crate) fn xcode(state: &ServerState) -> Result<&rig_apple::Xcode, RpcError> {
-    state
+    let xcode = state
         .xcode
         .as_ref()
-        .ok_or_else(|| RpcError::failed("this machine cannot build Apple apps: it is not a Mac"))
+        .ok_or_else(|| RpcError::failed("this machine cannot build Apple apps: it is not a Mac"))?;
+    if xcode.is_installed() {
+        Ok(xcode)
+    } else {
+        Err(RpcError::failed(
+            "this Mac has no Xcode: install it from the App Store and open it once (if it is \
+             installed, choose it with `sudo xcode-select -s /Applications/Xcode.app`)",
+        ))
+    }
+}
+
+/// Where a job's files are on the machine that does it.
+pub(crate) struct Folders {
+    /// The checkout, or its synced copy.
+    pub(crate) root: PathBuf,
+    /// The folder to build in `root`, `/`-joined.
+    pub(crate) inside: String,
+    /// The same, as a path.
+    pub(crate) dir: PathBuf,
+    /// For derived data and results, outside `root`.
+    pub(crate) work: PathBuf,
+}
+
+impl Folders {
+    /// This machine's own checkout, built in place.
+    pub(crate) fn here(state: &ServerState, root: &Path, inside: &str) -> Result<Self, RpcError> {
+        let work = state
+            .home
+            .join("builds")
+            .join(rig_core::sync::project_id(root));
+        std::fs::create_dir_all(&work)
+            .map_err(|e| RpcError::failed(format!("cannot make {}: {e}", work.display())))?;
+        Ok(Self {
+            root: root.to_owned(),
+            inside: inside.to_owned(),
+            dir: join(root, inside),
+            work,
+        })
+    }
+}
+
+/// `root` with a `/`-joined path below it.
+fn join(root: &Path, inside: &str) -> PathBuf {
+    inside
+        .split('/')
+        .filter(|part| !part.is_empty())
+        .fold(root.to_owned(), |p, part| p.join(part))
 }
 
 /// The synced copy of `project` and the folder `dir` inside it.
@@ -329,7 +668,7 @@ pub(crate) fn synced(
     peer: &str,
     project: &str,
     dir: &str,
-) -> Result<(rig_core::sync::ProjectDirs, PathBuf), RpcError> {
+) -> Result<Folders, RpcError> {
     let peer = rig_core::sync::peer_folder(peer);
     let dirs = state
         .sync_store
@@ -340,14 +679,15 @@ pub(crate) fn synced(
             "{project} has not been synced to this node"
         )));
     }
-    let folder = if dir.is_empty() {
-        dirs.tree.clone()
-    } else {
+    if !dir.is_empty() {
         rig_core::sync::validate_path(dir).map_err(|e| RpcError::invalid_params(e.to_string()))?;
-        dir.split('/')
-            .fold(dirs.tree.clone(), |p, part| p.join(part))
-    };
-    Ok((dirs, folder))
+    }
+    Ok(Folders {
+        dir: join(&dirs.tree, dir),
+        inside: dir.to_owned(),
+        root: dirs.tree,
+        work: dirs.work,
+    })
 }
 
 /// `xcode.list` on the node.
@@ -356,104 +696,208 @@ pub async fn node_list(
     peer: &str,
     params: XcodeListParams,
 ) -> Result<XcodeList, RpcError> {
-    let xcode = xcode(state)?;
-    let (_, folder) = synced(state, peer, &params.project, &params.dir)?;
-    xcode
-        .list(&folder)
+    list_schemes(state, &synced(state, peer, &params.project, &params.dir)?).await
+}
+
+async fn list_schemes(state: &ServerState, folders: &Folders) -> Result<XcodeList, RpcError> {
+    xcode(state)?
+        .list(&folders.dir)
         .await
         .map_err(|e| RpcError::failed(e.to_string()))
 }
 
-/// Marks a synced copy as being built, until the guard drops.
+/// Marks a folder as being built, until the guard drops.
 pub(crate) fn claim(
     state: &Arc<ServerState>,
-    tree: &Path,
-    project: &str,
-) -> Result<BusyGuard, RpcError> {
-    let mut busy = state
+    root: &Path,
+    lane: Lane,
+) -> Result<BusyGuard, String> {
+    let key = (root.to_owned(), lane);
+    let mut trees = state
         .node_builds
-        .0
+        .trees
         .lock()
         .unwrap_or_else(|p| p.into_inner());
-    if !busy.insert(tree.to_owned()) {
-        return Err(RpcError::failed(format!(
-            "{project} is already being built"
-        )));
+    if !trees.insert(key.clone()) {
+        return Err(format!("{} is already being built", root.display()));
     }
     Ok(BusyGuard {
         state: Arc::clone(state),
-        tree: tree.to_owned(),
+        key,
     })
 }
 
+/// What a job says as it goes: `job.*` notifications, to the machine that
+/// asked for it, or to [`follow`] on this one.
+#[derive(Clone)]
+pub(crate) struct JobOut {
+    pub(crate) out: mpsc::UnboundedSender<String>,
+    pub(crate) id: String,
+    /// This machine's name.
+    pub(crate) machine: String,
+}
+
+impl JobOut {
+    pub(crate) fn new(
+        state: &ServerState,
+        out: mpsc::UnboundedSender<String>,
+        job_id: String,
+    ) -> Self {
+        Self {
+            out,
+            id: job_id,
+            machine: state.name().to_owned(),
+        }
+    }
+
+    fn send<N: NotificationMethod>(&self, params: N::Params) {
+        // Nobody listening any more: the job is being stopped.
+        let _ = self.out.send(notification::<N>(params));
+    }
+
+    /// `text` is whole lines, each ending in `\n`.
+    pub(crate) fn log(&self, text: String) {
+        self.send::<JobLog>(JobLogParams {
+            job_id: self.id.clone(),
+            text,
+        });
+    }
+
+    /// Runs `work` while sending the lines it logs as `job.log`, in
+    /// batches; every line is sent before this returns.
+    pub(crate) async fn pump<T>(
+        &self,
+        lines: mpsc::UnboundedReceiver<String>,
+        work: impl std::future::Future<Output = T>,
+    ) -> T {
+        pump_into(|text| self.log(text), lines, work).await
+    }
+
+    /// Sends each diagnostic; returns the error and warning counts.
+    pub(crate) fn diagnostics(&self, diagnostics: Vec<Diagnostic>) -> (u32, u32) {
+        let errors = count(&diagnostics, Severity::Error);
+        let warnings = count(&diagnostics, Severity::Warning);
+        for diagnostic in diagnostics {
+            self.send::<JobDiagnostic>(JobDiagnosticParams {
+                job_id: self.id.clone(),
+                diagnostic,
+            });
+        }
+        (errors, warnings)
+    }
+
+    pub(crate) fn done(
+        &self,
+        started: Instant,
+        status: JobStatus,
+        (errors, warnings): (u32, u32),
+        error: Option<String>,
+    ) {
+        let duration_ms = millis(started);
+        tracing::info!(
+            job = self.id,
+            ?status,
+            errors,
+            warnings,
+            ms = duration_ms,
+            error = error.as_deref(),
+            "job finished"
+        );
+        self.send::<JobDone>(JobDoneParams {
+            job_id: self.id.clone(),
+            status,
+            duration_ms,
+            errors,
+            warnings,
+            error,
+        });
+    }
+
+    /// Waits for `ticket`'s turn, saying so; `false` when the job was
+    /// cancelled meanwhile.
+    pub(crate) async fn turn(
+        &self,
+        ticket: &mut Ticket,
+        cancel: &mut oneshot::Receiver<()>,
+    ) -> bool {
+        let turn = ticket.turn(|ahead| {
+            self.send::<JobQueued>(JobQueuedParams {
+                job_id: self.id.clone(),
+                ahead,
+            });
+            if ahead > 0 {
+                self.log(queue::waiting_line(ahead, &self.machine));
+            }
+        });
+        tokio::select! {
+            // A cancel wins over a turn that comes with it.
+            biased;
+            _ = cancel => false,
+            () = turn => true,
+        }
+    }
+}
+
 /// `xcode.build` on the node: starts the build and returns its cancel
-/// handle. Dropping the handle (the PC disconnected) cancels too.
+/// handle. Dropping the handle (the link did) cancels too.
 pub fn node_build(
     state: &Arc<ServerState>,
     out: mpsc::UnboundedSender<String>,
     peer: &str,
     params: XcodeBuildParams,
 ) -> Result<oneshot::Sender<()>, RpcError> {
+    let folders = synced(state, peer, &params.project, &params.dir)?;
+    let out = JobOut::new(state, out, params.job_id);
+    build_in(state, out, peer, folders, params.build)
+}
+
+/// Builds in `folders` when the job's turn comes, telling `out`. `peer` is
+/// the machine that asked, empty for this one.
+fn build_in(
+    state: &Arc<ServerState>,
+    out: JobOut,
+    peer: &str,
+    folders: Folders,
+    options: BuildOptions,
+) -> Result<oneshot::Sender<()>, RpcError> {
     let xcode = xcode(state)?.clone();
-    let (dirs, folder) = synced(state, peer, &params.project, &params.dir)?;
-    let guard = claim(state, &dirs.tree, &params.project)?;
-    let request = BuildRequest {
-        root: dirs.tree,
-        dir: folder,
-        work: dirs.work,
-        options: params.build,
-    };
-    let (cancel, cancelled) = oneshot::channel();
-    let job_id = params.job_id;
-    tracing::info!(
-        job = job_id,
-        peer,
-        project = params.project,
-        "build started"
-    );
+    let slots = queue::slots(state, Lane::Apple);
+    let queue = &state.node_builds.queue;
+    let mut ticket = queue.take(peer, &out.id, Lane::Apple, slots);
+    let (cancel, mut cancelled) = oneshot::channel();
+    tracing::info!(job = out.id, peer, root = %folders.root.display(), "build started");
+    let state = Arc::clone(state);
     tokio::spawn(async move {
-        let _guard = guard;
         let started = Instant::now();
+        if !out.turn(&mut ticket, &mut cancelled).await {
+            out.done(started, JobStatus::Cancelled, (0, 0), None);
+            return;
+        }
+        let guard = match claim(&state, &folders.root, Lane::Apple) {
+            Ok(guard) => guard,
+            Err(e) => {
+                out.done(started, JobStatus::Failed, (0, 0), Some(e));
+                return;
+            }
+        };
+        let request = BuildRequest {
+            root: folders.root,
+            dir: folders.dir,
+            work: folders.work,
+            options,
+        };
         let (log, lines) = mpsc::unbounded_channel::<String>();
-        let outcome = pump(&out, &job_id, lines, xcode.build(request, log, cancelled)).await;
-        let (errors, warnings) = send_diagnostics(&out, &job_id, outcome.diagnostics);
-        let duration_ms = millis(started);
-        tracing::info!(job = job_id, status = ?outcome.status, errors, warnings, ms = duration_ms, "build finished");
-        let _ = out.send(notification::<JobDone>(JobDoneParams {
-            job_id,
-            status: outcome.status,
-            duration_ms,
-            errors,
-            warnings,
-            error: outcome.error,
-        }));
+        let outcome = out.pump(lines, xcode.build(request, log, cancelled)).await;
+        drop(guard);
+        drop(ticket);
+        let counts = out.diagnostics(outcome.diagnostics);
+        out.done(started, outcome.status, counts, outcome.error);
     });
     Ok(cancel)
 }
 
 pub(crate) fn millis(since: Instant) -> u64 {
     u64::try_from(since.elapsed().as_millis()).unwrap_or(u64::MAX)
-}
-
-/// Runs `work` while sending the lines it logs as `job.log`, in batches;
-/// every line is sent before this returns.
-pub(crate) async fn pump<T>(
-    out: &mpsc::UnboundedSender<String>,
-    job_id: &str,
-    lines: mpsc::UnboundedReceiver<String>,
-    work: impl std::future::Future<Output = T>,
-) -> T {
-    pump_into(
-        |text| {
-            let _ = out.send(notification::<JobLog>(JobLogParams {
-                job_id: job_id.to_owned(),
-                text,
-            }));
-        },
-        lines,
-        work,
-    )
-    .await
 }
 
 /// Runs `work` while passing the lines it logs to `sink`, in batches of
@@ -505,23 +949,6 @@ pub(crate) async fn pump_into<T>(
     }
     flush(&mut batch);
     result
-}
-
-/// Sends each diagnostic; returns the error and warning counts.
-pub(crate) fn send_diagnostics(
-    out: &mpsc::UnboundedSender<String>,
-    job_id: &str,
-    diagnostics: Vec<Diagnostic>,
-) -> (u32, u32) {
-    let errors = count(&diagnostics, Severity::Error);
-    let warnings = count(&diagnostics, Severity::Warning);
-    for diagnostic in diagnostics {
-        let _ = out.send(notification::<JobDiagnostic>(JobDiagnosticParams {
-            job_id: job_id.to_owned(),
-            diagnostic,
-        }));
-    }
-    (errors, warnings)
 }
 
 fn count(diagnostics: &[Diagnostic], severity: Severity) -> u32 {

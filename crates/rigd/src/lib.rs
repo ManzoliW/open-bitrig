@@ -33,24 +33,27 @@ use rig_proto::methods::{
     AgentDetach, AgentDiff, AgentDiscard, AgentDiscardParams, AgentExit, AgentExitParams,
     AgentIdParams, AgentInput, AgentInputParams, AgentKill, AgentList, AgentMerge, AgentOutput,
     AgentOutputParams, AgentPr, AgentPrParams, AgentResize, AgentResizeParams, AgentSeen,
-    AgentShipInfo, AgentSpawn, AgentSpawnParams, AuditReport, Auth, AuthParams, AuthResult,
-    BuildCancel, BuildStart, BuildStartParams, CodexAccount, CodexCancelParams, CodexCapabilities,
-    CodexLoginStart, CodexModels, CodexStart, CodexStop, CodexThreadParams, CodexThreadStart,
-    CodexTurnCancel, CodexTurnParams, CodexTurnStart, CodexUserInputRespond,
+    AgentShipInfo, AgentSpawn, AgentSpawnParams, AndroidAct, AndroidActParams, AndroidBoot,
+    AndroidDeviceParams, AndroidList, AndroidRun, AndroidRunParams, AndroidScreenshot,
+    AndroidSnapshot, AndroidStreamParams, AndroidStreamStart, AuditReport, Auth, AuthParams,
+    AuthResult, BuildCancel, BuildStart, BuildStartParams, CodexAccount, CodexCancelParams,
+    CodexCapabilities, CodexLoginStart, CodexModels, CodexStart, CodexStop, CodexThreadParams,
+    CodexThreadStart, CodexTurnCancel, CodexTurnParams, CodexTurnStart, CodexUserInputRespond,
     CodexUserInputResponse, CodexWorktreeCreate, CodexWorktreeParams, JobGet, JobIdParams, JobList,
     Method, NodeAdd, NodeAddParams, NodeChanged, NodeInfo, NodeInfoMethod, NodeList,
     NodeListResult, NodeNameParams, NodeParams, NodeRemove, NotificationMethod, PairClaim,
     PairClaimParams, PairStart, Project, ProjectAudit, ProjectChanged, ProjectChangedParams,
     ProjectClose, ProjectList, ProjectOpen, ProjectPathParams, ProjectSchemes,
-    ProjectSchemesParams, ProviderDetect, RunStart, RunStartParams, RunStop, SimAct, SimActParams,
-    SimBoot, SimList, SimParams, SimScreenshot, SimSnapshot, SimStreamStart, SimStreamStop,
-    SimWait, SimWaitParams, SimctlAct, SimctlActParams, SimctlBoot, SimctlDuo, SimctlList,
-    SimctlRun, SimctlRunParams, SimctlScreenshot, SimctlSnapshot, SimctlStreamParams,
-    SimctlStreamStart, SimctlStreamStop, StreamParams, SyncBegin, SyncBeginResult, SyncCommit,
-    SyncCommitParams, SyncCommitResult, SyncFilesParams, SyncManifest, SyncManifestResult, SyncRun,
-    SyncRunParams, UdidParams, WorktreeDiff, WorktreeDiffParams, WorktreeFiles,
-    WorktreeFilesParams, WorktreeList, WorktreeRead, WorktreeSearch, WorktreeSearchParams,
-    XcodeBuild, XcodeBuildParams, XcodeCancel, XcodeListMethod, XcodeListParams,
+    ProjectSchemesParams, ProviderDetect, QueueEnter, QueueEnterParams, RunStart, RunStartParams,
+    RunStop, SimAct, SimActParams, SimBoot, SimList, SimParams, SimScreenshot, SimSnapshot,
+    SimStreamStart, SimStreamStop, SimWait, SimWaitParams, SimctlAct, SimctlActParams, SimctlBoot,
+    SimctlDuo, SimctlList, SimctlRun, SimctlRunParams, SimctlScreenshot, SimctlSnapshot,
+    SimctlStreamParams, SimctlStreamStart, SimctlStreamStop, StreamParams, SyncBegin,
+    SyncBeginResult, SyncCommit, SyncCommitParams, SyncCommitResult, SyncFilesParams, SyncManifest,
+    SyncManifestResult, SyncRun, SyncRunParams, UdidParams, WorktreeDiff, WorktreeDiffParams,
+    WorktreeFiles, WorktreeFilesParams, WorktreeList, WorktreeRead, WorktreeSearch,
+    WorktreeSearchParams, XcodeBuild, XcodeBuildParams, XcodeCancel, XcodeListMethod,
+    XcodeListParams,
 };
 use rig_proto::rpc::{Message, Notification, Request, Response, RpcError};
 use serde::Serialize;
@@ -68,9 +71,11 @@ pub mod discovery;
 pub mod env;
 pub mod events;
 pub mod jobs;
+mod machines;
 pub mod node_server;
 pub mod nodes;
 mod providers;
+mod queue;
 pub mod sim;
 pub mod sync;
 pub mod ui;
@@ -320,7 +325,7 @@ impl Origin {
     /// Methods each listener serves. Paired machines get only what a build
     /// node needs; pairing and node management stay local.
     fn allows(self, method: &str) -> bool {
-        const NODE_ONLY: [&str; 15] = [
+        const NODE_ONLY: [&str; 23] = [
             SyncManifest::NAME,
             SyncBegin::NAME,
             SyncCommit::NAME,
@@ -336,6 +341,14 @@ impl Origin {
             SimctlDuo::NAME,
             SimctlSnapshot::NAME,
             SimctlAct::NAME,
+            QueueEnter::NAME,
+            AndroidList::NAME,
+            AndroidBoot::NAME,
+            AndroidScreenshot::NAME,
+            AndroidStreamStart::NAME,
+            AndroidSnapshot::NAME,
+            AndroidAct::NAME,
+            AndroidRun::NAME,
         ];
         match self {
             Origin::Local => !NODE_ONLY.contains(&method),
@@ -1068,9 +1081,75 @@ async fn dispatch(state: &Arc<ServerState>, conn: &mut Connection, request: Requ
             to_value(())
         }),
         XcodeCancel::NAME => parse_params::<JobIdParams>(&request).and_then(|p| {
-            if let Some(cancel) = conn.builds.remove(&p.job_id) {
+            let place = conn.builds.remove(&queue::place_key(&p.job_id));
+            for cancel in [conn.builds.remove(&p.job_id), place].into_iter().flatten() {
                 let _ = cancel.send(());
             }
+            to_value(())
+        }),
+        QueueEnter::NAME => parse_params::<QueueEnterParams>(&request).and_then(|p| {
+            conn.builds.retain(|_, cancel| !cancel.is_closed());
+            let key = queue::place_key(&p.job_id);
+            let leave = queue::node_enter(state, conn.out.clone(), &conn.peer, p)?;
+            conn.builds.insert(key, leave);
+            to_value(())
+        }),
+        AndroidList::NAME => android::list(state).await.and_then(to_value),
+        AndroidBoot::NAME => match parse_params::<AndroidDeviceParams>(&request) {
+            Ok(p) => android::boot(state, p.device.as_deref())
+                .await
+                .and_then(to_value),
+            Err(e) => Err(e),
+        },
+        AndroidScreenshot::NAME => match parse_params::<AndroidDeviceParams>(&request) {
+            Ok(p) => android::screenshot(state, p.device.as_deref())
+                .await
+                .and_then(to_value),
+            Err(e) => Err(e),
+        },
+        AndroidSnapshot::NAME => match parse_params::<AndroidDeviceParams>(&request) {
+            Ok(p) => android::snapshot(state, p.device.as_deref(), !p.quick)
+                .await
+                .and_then(to_value),
+            Err(e) => Err(e),
+        },
+        AndroidAct::NAME => match parse_params::<AndroidActParams>(&request) {
+            Ok(p) => android::act(state, p).await.and_then(to_value),
+            Err(e) => Err(e),
+        },
+        AndroidStreamStart::NAME => match parse_params::<AndroidStreamParams>(&request) {
+            Ok(p) => {
+                conn.streams.retain(|_, task| !task.is_finished());
+                if conn.streams.contains_key(&p.stream) {
+                    Err(RpcError::invalid_params(format!(
+                        "stream {} is already running",
+                        p.stream
+                    )))
+                } else {
+                    let frames = conn.frames.clone();
+                    match android::stream_start(state, p.device.as_deref(), frames, p.stream).await
+                    {
+                        Ok((simulator, task)) => {
+                            conn.streams.insert(p.stream, task);
+                            to_value(simulator)
+                        }
+                        Err(e) => Err(e),
+                    }
+                }
+            }
+            Err(e) => Err(e),
+        },
+        AndroidRun::NAME => parse_params::<AndroidRunParams>(&request).and_then(|p| {
+            conn.builds.retain(|_, cancel| !cancel.is_closed());
+            if conn.builds.contains_key(&p.job_id) {
+                return Err(RpcError::invalid_params(format!(
+                    "job {} is already running",
+                    p.job_id
+                )));
+            }
+            let id = p.job_id.clone();
+            let cancel = android::node_run(state, conn.out.clone(), &conn.peer, p)?;
+            conn.builds.insert(id, cancel);
             to_value(())
         }),
         SimList::NAME => match parse_params::<NodeParams>(&request) {

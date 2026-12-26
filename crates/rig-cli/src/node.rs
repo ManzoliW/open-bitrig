@@ -77,7 +77,9 @@ pub fn link_text(link: &NodeLink) -> String {
 fn format_list(nodes: &NodeListResult) -> String {
     let mut out = String::new();
     if nodes.paired.is_empty() {
-        out.push_str("No paired nodes. Run `rig pair` on the Mac, then `rig node add`.\n");
+        out.push_str(
+            "No paired nodes. Run `rig pair` on the other machine, then `rig node add`.\n",
+        );
     } else {
         out.push_str("Paired:\n");
         for node in &nodes.paired {

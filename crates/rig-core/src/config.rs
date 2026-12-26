@@ -62,6 +62,11 @@ pub struct NodeConfig {
     /// same for this machine's Android devices, through adb
     /// (docs/decisions/020-android-ui-control.md).
     pub ui_control: bool,
+    /// Apple builds this machine does at a time, its own and paired
+    /// machines' together; the others wait in order. 0 counts as 1.
+    pub apple_builds: usize,
+    /// The same for Android builds, which have a queue of their own.
+    pub android_builds: usize,
 }
 
 impl Default for NodeConfig {
@@ -72,6 +77,8 @@ impl Default for NodeConfig {
             discovery: true,
             cpu_preview: false,
             ui_control: true,
+            apple_builds: 1,
+            android_builds: 1,
         }
     }
 }
@@ -195,6 +202,10 @@ mod tests {
         assert!(
             config.node.discovery,
             "the other node keys keep their defaults"
+        );
+        assert_eq!(
+            (config.node.apple_builds, config.node.android_builds),
+            (1, 1)
         );
     }
 

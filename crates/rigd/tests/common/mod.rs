@@ -4,8 +4,14 @@
 
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use rig_core::auth::{self, TokenStore};
+use rig_core::client::Client;
+use rig_core::config::NodeConfig;
+use rig_proto::methods::{
+    JobDetail, JobGet, JobIdParams, NodeAdd, NodeAddParams, NodeLink, NodeList, PairStart,
+};
 use rigd::ServerState;
 use tokio::net::TcpListener;
 
@@ -52,6 +58,77 @@ pub async fn start_with(adjust: impl FnOnce(ServerState) -> ServerState) -> Serv
         token,
         home,
         stop: Some(stop),
+    }
+}
+
+/// A node's config for tests: loopback, any port, no announcements.
+pub fn node_config() -> NodeConfig {
+    NodeConfig {
+        bind: "127.0.0.1".into(),
+        port: 0,
+        discovery: false,
+        ..NodeConfig::default()
+    }
+}
+
+impl Server {
+    pub async fn client(&self) -> Client {
+        Client::connect(&self.url, &self.token).await.unwrap()
+    }
+}
+
+/// Pairs `pc` with the rigd `node` and waits for the link.
+pub async fn pair(pc: &Client, node: &Server) {
+    let code = node.client().await.call::<PairStart>(()).await.unwrap();
+    let before = pc.call::<NodeList>(()).await.unwrap().paired.len();
+    pc.call::<NodeAdd>(NodeAddParams {
+        host: "127.0.0.1".into(),
+        code: code.code.clone(),
+        port: Some(code.port),
+    })
+    .await
+    .unwrap();
+    for _ in 0..100 {
+        let paired = pc.call::<NodeList>(()).await.unwrap().paired;
+        if paired.len() > before
+            && paired
+                .iter()
+                .all(|n| matches!(n.link, NodeLink::Connected { .. }))
+        {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the node link did not come up");
+}
+
+/// A repository with a Gradle project in `android/`.
+pub fn android_repo() -> tempfile::TempDir {
+    let repo = test_repo();
+    let app = repo.path().join("android");
+    std::fs::create_dir_all(app.join("app")).unwrap();
+    std::fs::write(app.join("gradlew"), "#!/bin/sh\n").unwrap();
+    std::fs::write(app.join("gradlew.bat"), "@echo off\r\n").unwrap();
+    std::fs::write(app.join("settings.gradle.kts"), "include(\":app\")\n").unwrap();
+    repo
+}
+
+/// Asks for job `id` until `is` it; the log and state when it was.
+pub async fn job_until(pc: &Client, id: &str, is: impl Fn(&JobDetail) -> bool) -> JobDetail {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let job_id = id.to_owned();
+        let job = pc.call::<JobGet>(JobIdParams { job_id }).await.unwrap();
+        if is(&job) {
+            return job;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for {:?}; it logged:\n{}",
+            job.info,
+            job.log
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
 

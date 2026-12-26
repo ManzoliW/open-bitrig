@@ -5,12 +5,11 @@
  */
 export type NodeParams = { 
 /**
- * Node name; may be left out when exactly one node is paired.
+ * Machine name. Default: every machine that has some.
  */
 node?: string, 
 /**
- * For `sim.list`: only `ios` (the node's simulators) or only `android`
- * (this machine's emulators and devices). Default: both, as far as a
- * Mac is paired and this machine has an Android SDK.
+ * For `sim.list`: only `ios` or only `android`. Default: both, from
+ * every machine that has Xcode or an Android SDK.
  */
 platform?: string, };

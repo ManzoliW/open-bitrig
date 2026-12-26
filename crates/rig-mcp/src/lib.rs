@@ -1,12 +1,12 @@
 //! MCP stdio server: rig's tools for coding agents. An agent on any OS
-//! builds the Apple app it is editing on the paired Mac (`build`), runs it on
+//! builds the Apple app it is editing on a Mac (`build`), runs it on
 //! a simulator (`run`), looks at it (`screenshot`), reads its output
 //! (`logs`) and stops it (`stop`). It reads the app's screen as
 //! accessibility elements (`snapshot`) and drives it (`tap`, `fill`,
 //! `type`, `scroll`, `wait`). `run` also runs an Android app on an
-//! emulator on this machine. `audit` checks the project for known store
-//! problems. Each tool call is a short connection to the
-//! local `rigd`, which does the work.
+//! emulator. `audit` checks the project for known store problems. Each tool
+//! call is a short connection to the local `rigd`, which does the work or
+//! has a paired machine do it.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -51,14 +51,15 @@ const LOG_TAIL: usize = 40;
 /// Default for `logs`.
 const LOGS_DEFAULT: usize = 100;
 
-const INSTRUCTIONS: &str = "rig builds and runs this project's Apple app on a paired Mac, \
-and Android apps on an emulator on this machine. After editing Swift code, call `build` to \
+const INSTRUCTIONS: &str = "rig builds and runs this project's Apple app on a Mac and its \
+Android app on an emulator: on this machine when it has Xcode or the Android SDK, or on a \
+paired one (when several could, name one as `node`). After editing Swift code, call `build` to \
 compile it there: errors come back as path:line:col, relative to the working folder. Call \
 `run` to build, install and launch the app on an iOS simulator (or, with target \
 `android-emu`, on an Android emulator: the build errors come back the same way), then \
 `screenshot` to see its screen and `logs` for its output (`print`, or logcat on Android). \
 Running again replaces the earlier run; call `stop` when you are done with the app (it also \
-stops when this session ends). Builds on the Mac, and Gradle builds, can take minutes. \
+stops when this session ends). Builds can take minutes, and wait for others on their machine. \
 `audit` checks the project's files for known App Store and Google Play problems, without a \
 Mac. To check a layout on Apple's foldable iPhone Duo, `run` with device `iphone-duo` runs the app on two \
 simulators standing in for its cover and inner displays (layout only), and `screenshot` takes \
@@ -120,7 +121,7 @@ pub struct BuildArgs {
     /// `Debug` (the default) or `Release`.
     #[serde(default)]
     pub configuration: Option<String>,
-    /// The paired Mac's name. Default: the only paired Mac.
+    /// The machine's name. Default: the only one that can do it.
     #[serde(default)]
     pub node: Option<String>,
 }
@@ -143,10 +144,10 @@ pub struct RunArgs {
     /// iPhone, else the newest iPhone; for Android, a booted emulator.
     #[serde(default)]
     pub simulator: Option<String>,
-    /// `ios-sim` (an iOS simulator on the paired Mac), `android-emu` (an
-    /// Android emulator on this machine) or `android-device` (an Android
-    /// device connected to this machine). Default: `ios-sim` when a Mac is
-    /// paired, else `android-emu`.
+    /// `ios-sim` (an iOS simulator), `android-emu` (an Android emulator) or
+    /// `android-device` (somebody's phone, connected to the machine).
+    /// Default: what the folder holds, else `ios-sim` when a Mac can run
+    /// it, else `android-emu`.
     #[serde(default)]
     pub target: Option<String>,
     /// `iphone-duo` emulates Apple's foldable iPhone Duo for layout testing:
@@ -156,7 +157,7 @@ pub struct RunArgs {
     /// only: no hinge events or Duo-only APIs.
     #[serde(default)]
     pub device: Option<String>,
-    /// The paired Mac's name. Default: the only paired Mac.
+    /// The machine's name. Default: the only one that can do it.
     #[serde(default)]
     pub node: Option<String>,
 }
@@ -171,7 +172,7 @@ pub struct ScreenshotArgs {
     /// `cover` (the folded phone, the default) or `inner` (unfolded).
     #[serde(default)]
     pub display: Option<String>,
-    /// The paired Mac's name. Default: the only paired Mac.
+    /// The machine's name. Default: the only one that can do it.
     #[serde(default)]
     pub node: Option<String>,
 }
@@ -186,7 +187,7 @@ pub struct ScreenArgs {
     /// For an emulated iPhone Duo run: `cover` (the default) or `inner`.
     #[serde(default)]
     pub display: Option<String>,
-    /// The paired Mac's name. Default: the only paired Mac.
+    /// The machine's name. Default: the only one that can do it.
     #[serde(default)]
     pub node: Option<String>,
 }
@@ -306,7 +307,7 @@ fn target(
 
 #[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
 pub struct NodeArgs {
-    /// The paired Mac's name. Default: the only paired Mac.
+    /// The machine's name. Default: the only one that can do it.
     #[serde(default)]
     pub node: Option<String>,
 }
@@ -361,8 +362,8 @@ impl RigMcp {
     }
 
     #[tool(
-        description = "Build the Apple project on the paired Mac (syncing changed files \
-first) and wait for the result: success, or the errors and warnings as path:line:col."
+        description = "Build the Apple project on this Mac or the paired one (syncing changed \
+files first) and wait for the result: success, or the errors and warnings as path:line:col."
     )]
     async fn build(&self, Parameters(args): Parameters<BuildArgs>) -> ToolResult {
         let client = match self.connect().await {
@@ -375,8 +376,8 @@ first) and wait for the result: success, or the errors and warnings as path:line
     }
 
     #[tool(
-        description = "Build the app for an iOS simulator on the paired Mac (or, with target \
-`android-emu`, for an Android emulator on this machine), install it and launch it. Returns \
+        description = "Build the app for an iOS simulator (or, with target `android-emu`, for \
+an Android emulator), on this machine or a paired one, install it and launch it. Returns \
 once the app is running (with its first output) or the build failed (with the errors). The \
 app keeps running until `stop` or the next `run`."
     )]
@@ -391,9 +392,8 @@ app keeps running until `stop` or the next `run`."
     }
 
     #[tool(
-        description = "A PNG of an iOS simulator's screen on the paired Mac, or of an \
-Android emulator's or device's screen on this machine: by default, the one the newest `run` \
-used."
+        description = "A PNG of an iOS simulator's, Android emulator's or device's screen: by \
+default, the one the newest `run` used."
     )]
     async fn screenshot(&self, Parameters(args): Parameters<ScreenshotArgs>) -> ToolResult {
         let client = match self.connect().await {
@@ -407,9 +407,10 @@ used."
         } else {
             Vec::new()
         };
+        let mut node = args.node;
         let simulator = match (args.simulator, args.display.as_deref()) {
             (Some(simulator), _) => Some(simulator),
-            (None, Some(display)) => match duo_display(&jobs, args.node.as_deref(), display) {
+            (None, Some(display)) => match duo_display(&jobs, node.as_deref(), display) {
                 Ok(udid) => Some(udid),
                 Err(e) => {
                     client.close().await;
@@ -418,14 +419,15 @@ used."
             },
             (None, None) => jobs
                 .into_iter()
-                .filter(|job| args.node.as_ref().is_none_or(|node| *node == job.node))
-                .find_map(|job| job.simulator.map(|s| s.udid)),
+                .filter(|job| node.as_ref().is_none_or(|node| *node == job.node))
+                .find_map(|job| job.simulator.map(|s| (job.node, s.udid)))
+                .map(|(on, udid)| {
+                    node = Some(on);
+                    udid
+                }),
         };
         let shot = client
-            .call::<SimScreenshot>(SimParams {
-                node: args.node,
-                simulator,
-            })
+            .call::<SimScreenshot>(SimParams { node, simulator })
             .await;
         client.close().await;
         match shot {
@@ -453,8 +455,8 @@ used."
     }
 
     #[tool(
-        description = "The iOS simulators on the paired Mac and the Android emulators and \
-devices on this machine, and which are booted."
+        description = "The iOS simulators and the Android emulators and devices of this \
+machine and the paired ones, and which are booted."
     )]
     async fn simulators(&self, Parameters(args): Parameters<NodeArgs>) -> ToolResult {
         let client = match self.connect().await {
@@ -701,8 +703,8 @@ impl RigMcp {
                 .map_err(|e| e.to_string())?;
             tokio::time::sleep(SETTLE).await;
             let params = SimParams {
-                node: params.node,
-                simulator: Some(acted.simulator.udid.clone()),
+                node: acted.simulator.node.or(params.node),
+                simulator: Some(acted.simulator.udid),
             };
             Ok::<_, String>(match client.call::<SimSnapshot>(params).await {
                 Ok(shot) => format!("{}.\n\nThe screen now:\n{}", acted.done, shot.tree),
@@ -1140,7 +1142,12 @@ fn format_simulators(list: &[Simulator]) -> String {
             } else {
                 s.runtime.as_str()
             };
-            format!("{} ({runtime}{booted}) {}", s.name, s.udid)
+            let on = s
+                .node
+                .as_ref()
+                .map_or_else(String::new, |n| format!(" on {n}"));
+            let phone = if s.physical { ", a real device" } else { "" };
+            format!("{} ({runtime}{booted}{phone}) {}{on}", s.name, s.udid)
         })
         .collect::<Vec<_>>()
         .join("\n")
@@ -1161,6 +1168,8 @@ mod tests {
             runtime: "iOS 26.2".into(),
             state: "Booted".into(),
             platform: "ios".into(),
+            physical: false,
+            node: None,
         };
         let job = |id: &str, duo: bool| JobInfo {
             id: id.into(),
@@ -1178,6 +1187,7 @@ mod tests {
                 cover: sim("C"),
                 inner: sim("I"),
             }),
+            queued: None,
         };
         let jobs = [job("2", false), job("1", true)];
         assert_eq!(duo_display(&jobs, None, "inner").unwrap(), "I");

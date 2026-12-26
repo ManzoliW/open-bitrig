@@ -37,9 +37,10 @@ struct Cli {
 enum Command {
     /// Show whether the local rigd is running and which nodes it knows.
     Status,
-    /// On a Mac build node: print a one-time pairing code.
+    /// On a machine to build on (a Mac, or one with an Android SDK): print a
+    /// one-time pairing code.
     Pair,
-    /// Manage Mac build nodes.
+    /// Manage paired machines.
     #[command(subcommand)]
     Node(NodeCommand),
     /// Open and inspect projects.
@@ -69,9 +70,9 @@ enum Command {
         #[arg(long)]
         strict: bool,
     },
-    /// Build, install and launch the app on an iOS simulator (on the Mac)
-    /// or an Android emulator (here), and stream its output. Ctrl-C stops
-    /// the app.
+    /// Build, install and launch the app on an iOS simulator or an Android
+    /// emulator, here or on a paired machine, and stream its output. Ctrl-C
+    /// stops the app.
     Run(RunArgs),
     /// Save a PNG screenshot of a running simulator or Android device.
     Shot {
@@ -86,7 +87,8 @@ enum Command {
         /// or `inner` (unfolded) [default: cover].
         #[arg(long, value_parser = ["cover", "inner"])]
         display: Option<String>,
-        /// Node [default: the only paired node].
+        /// Machine, this one's name included [default: the run's, else the
+        /// only one that has it].
         #[arg(long)]
         node: Option<String>,
     },
@@ -156,7 +158,7 @@ enum Command {
         #[command(flatten)]
         which: screen::Which,
     },
-    /// List or boot iOS simulators (on the Mac) and Android emulators and
+    /// List or boot iOS simulators and Android emulators and
     /// devices (here).
     #[command(subcommand)]
     Sim(SimCommand),
@@ -262,12 +264,12 @@ enum ProjectCommand {
         #[arg(default_value = ".")]
         path: PathBuf,
     },
-    /// List the Xcode schemes of the project in a folder (on the node).
+    /// List the Xcode schemes of the project in a folder.
     Schemes {
         /// Folder holding the .xcodeproj, .xcworkspace or Package.swift.
         #[arg(default_value = ".")]
         path: PathBuf,
-        /// Node to ask [default: the only paired node].
+        /// Machine to ask [default: the only one that can].
         #[arg(long)]
         node: Option<String>,
     },
@@ -297,7 +299,7 @@ struct BuildArgs {
     /// Build configuration [default: Debug].
     #[arg(short = 'c', long)]
     configuration: Option<String>,
-    /// Node to build on [default: the only paired node].
+    /// Machine to build on [default: the only one that can].
     #[arg(long)]
     node: Option<String>,
 }
@@ -319,8 +321,8 @@ struct RunArgs {
     /// else the newest iPhone; for Android, a booted emulator].
     #[arg(short = 'd', long, visible_alias = "destination")]
     simulator: Option<String>,
-    /// What to run on [default: an Android device named with -d; else
-    /// ios-sim when a Mac is paired; else android-emu].
+    /// What to run on [default: what -d names; else what the folder holds;
+    /// else ios-sim when a Mac can run it; else android-emu].
     #[arg(short, long, value_parser = rig_proto::methods::TARGETS)]
     target: Option<String>,
     /// Emulate Apple's foldable iPhone Duo (layout only): run on two iOS
@@ -328,7 +330,7 @@ struct RunArgs {
     /// mini for its inner display. The Mac picks them, or creates them.
     #[arg(long, conflicts_with = "simulator")]
     duo: bool,
-    /// Node to run on [default: the only paired node].
+    /// Machine to run on [default: the only one that can].
     #[arg(long)]
     node: Option<String>,
     /// Return once the app is launching and leave it running (for scripts
@@ -705,7 +707,7 @@ async fn status(config: &Config) -> anyhow::Result<()> {
     println!("  uptime    {}", format_uptime(info.uptime_ms));
     println!("  targets   {}", targets_text(&info.targets));
     if nodes.paired.is_empty() {
-        println!("  nodes     none paired (`rig pair` on the Mac, then `rig node add`)");
+        println!("  nodes     none paired (`rig pair` on the other machine, then `rig node add`)");
     }
     for node in &nodes.paired {
         let targets = match &node.link {

@@ -7,7 +7,7 @@ export type BuildStartParams = {
  */
 path: string, 
 /**
- * Node name; may be left out when exactly one node is paired.
+ * Machine name; may be left out when only one has Xcode.
  */
 node?: string, 
 /**
