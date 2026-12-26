@@ -11,6 +11,7 @@ import { AgentList } from "../agents/AgentList";
 import { ProjectSettings } from "../projects/ProjectSettings";
 import { NewAgentDialog } from "../../shell/lazy";
 import { IconTooltip } from "../../components/ui/icon-tooltip";
+import { ThreadList } from "../chat/ThreadList";
 import { BuildList } from "../build/BuildList";
 import { ADD_PROJECT_INPUT, addProject, inDesktopApp, readCollapsed, writeCollapsed } from "./folders";
 import "./sidebar.css";
@@ -92,6 +93,7 @@ export function Sidebar({ onSearch, onNew }: { onSearch: () => void; onNew: (pro
             <AgentList agents={others} active={ws.active} onSelect={ws.openTab} />
           </section>
         )}
+        <ThreadList />
         <BuildList
           jobs={sortedJobs(ws.jobs).slice(0, 8)}
           active={ws.active}
