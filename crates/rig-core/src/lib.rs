@@ -7,12 +7,14 @@ pub mod auth;
 pub mod client;
 pub mod config;
 pub mod diagnostics;
+pub mod hub;
 pub mod logging;
 pub mod pairing;
 pub mod projects;
 pub mod service;
 pub mod sync;
 pub mod tls;
+pub mod wire;
 pub mod worktree;
 
 pub use config::Config;

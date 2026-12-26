@@ -10,6 +10,7 @@
 
 pub mod audit;
 pub mod frame;
+pub mod hub;
 pub mod methods;
 pub mod presets;
 pub mod rpc;
@@ -27,3 +28,6 @@ pub const PROTOCOL_VERSION: u32 = 1;
 
 /// Default TCP port of a node's TLS listener (node-to-node links).
 pub const DEFAULT_NODE_PORT: u16 = 7421;
+
+/// Default TCP port of a hub's listener for people, behind a reverse proxy.
+pub const DEFAULT_HUB_PORT: u16 = 7422;

@@ -35,7 +35,43 @@ pub enum ConfigError {
 pub struct Config {
     pub daemon: DaemonConfig,
     pub node: NodeConfig,
+    pub hub: HubConfig,
     pub log: LogConfig,
+}
+
+/// This `rigd` as the hub of an organization. See
+/// docs/decisions/025-hub-and-organizations.md.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct HubConfig {
+    pub enabled: bool,
+    /// Address the listener for people binds to: plain HTTP, for a reverse
+    /// proxy that ends TLS.
+    pub listen: String,
+    /// The address people open, such as `https://rig.example.com`. The
+    /// proxy must pass the `Host` header on unchanged. Left out, only
+    /// browsers on this machine are served.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub public_url: Option<String>,
+    /// Allows `listen` to be a non-loopback address, for a proxy in another
+    /// container. Everything that reaches it must come through the proxy.
+    pub behind_proxy: bool,
+    /// `host:port` where machines reach the node listener, for invites
+    /// [default: `public_url`'s host and `node.port`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub node_address: Option<String>,
+}
+
+impl Default for HubConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            listen: format!("127.0.0.1:{}", rig_proto::DEFAULT_HUB_PORT),
+            public_url: None,
+            behind_proxy: false,
+            node_address: None,
+        }
+    }
 }
 
 /// The TLS listener other rig machines connect to. It opens only while a

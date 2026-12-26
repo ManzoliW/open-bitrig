@@ -11,6 +11,7 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+base64.workspace = true
 blake3.workspace = true
 dirs.workspace = true
 futures-util.workspace = true
@@ -18,6 +19,7 @@ getrandom.workspace = true
 ignore.workspace = true
 rcgen.workspace = true
 rig-proto.workspace = true
+rusqlite.workspace = true
 rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true

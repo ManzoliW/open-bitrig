@@ -8,6 +8,7 @@ use std::collections::BTreeSet;
 
 use ts_rs::{Config, TS, TypeVisitor};
 
+use crate::hub::*;
 use crate::methods::*;
 
 /// A TypeScript type expression and the exported types it names.
@@ -133,6 +134,26 @@ pub(crate) fn render(cfg: &Config) -> String {
         method::<AgentDiscard>(cfg, &mut imports),
         method::<AgentPr>(cfg, &mut imports),
         method::<AgentSeen>(cfg, &mut imports),
+        method::<OrgCreate>(cfg, &mut imports),
+        method::<OrgInfoMethod>(cfg, &mut imports),
+        method::<InviteCreate>(cfg, &mut imports),
+        method::<InviteList>(cfg, &mut imports),
+        method::<InviteRevoke>(cfg, &mut imports),
+        method::<InviteClaim>(cfg, &mut imports),
+        method::<MemberList>(cfg, &mut imports),
+        method::<MemberRemove>(cfg, &mut imports),
+        method::<MemberSetRole>(cfg, &mut imports),
+        method::<MachineList>(cfg, &mut imports),
+        method::<MachineRemove>(cfg, &mut imports),
+        method::<MachineShare>(cfg, &mut imports),
+        method::<MachineAllow>(cfg, &mut imports),
+        method::<AuditList>(cfg, &mut imports),
+        method::<HubJoin>(cfg, &mut imports),
+        method::<HubLeave>(cfg, &mut imports),
+        method::<LinkOpen>(cfg, &mut imports),
+        method::<RelayOpen>(cfg, &mut imports),
+        method::<RelayAccept>(cfg, &mut imports),
+        method::<RelayJoin>(cfg, &mut imports),
     ]
     .concat();
     let notifications = [
@@ -147,6 +168,9 @@ pub(crate) fn render(cfg: &Config) -> String {
         notification::<AgentRemoved>(cfg, &mut imports),
         notification::<ProjectChanged>(cfg, &mut imports),
         notification::<NodeChanged>(cfg, &mut imports),
+        notification::<OrgChanged>(cfg, &mut imports),
+        notification::<LinkChanged>(cfg, &mut imports),
+        notification::<LinkMachines>(cfg, &mut imports),
     ]
     .concat();
 

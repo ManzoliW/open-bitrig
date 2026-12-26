@@ -153,6 +153,8 @@ pub mod code {
     pub const NOT_FOUND: i32 = -32002;
     /// The request was valid but doing it failed; the message says why.
     pub const FAILED: i32 = -32003;
+    /// The caller is known, and may not do this.
+    pub const FORBIDDEN: i32 = -32004;
 }
 
 impl RpcError {
@@ -183,6 +185,9 @@ impl RpcError {
     }
     pub fn failed(message: impl Into<String>) -> Self {
         Self::new(code::FAILED, message)
+    }
+    pub fn forbidden(message: impl Into<String>) -> Self {
+        Self::new(code::FORBIDDEN, message)
     }
     pub fn unauthorized() -> Self {
         Self::new(code::UNAUTHORIZED, "unauthorized")
