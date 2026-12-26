@@ -25,6 +25,9 @@ export const PairDialog = lazy(() => loadPairDialog().then((m) => ({ default: m.
 /** The emulated iPhone Duo: two screens in a foldable frame (decision 012). Only for Duo runs. */
 export const DuoPreview = lazy(() => loadDuoPreview().then((m) => ({ default: m.DuoPreview })));
 
+/** Members and machines of the organization (decision 025). */
+export const OrgDialog = lazy(() => import("../features/org/OrgDialog"));
+
 /**
  * Fetch the likely-next chunks once the browser is idle, so the first
  * terminal, Ctrl+K or "+ Agent" opens without waiting on the network.

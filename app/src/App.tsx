@@ -125,7 +125,8 @@ function TokenPrompt({ error, onToken }: { error?: string; onToken: (t: string) 
       <h2>Connect to rigd</h2>
       <p>
         Run <code>rig ui</code> in a terminal to open this page signed in, or paste the
-        token from <code>~/.rig/local-token</code>.
+        token from <code>~/.rig/local-token</code>. On a shared hub, open your invite link
+        instead.
       </p>
       {error && <p className="error">{error}</p>}
       <form onSubmit={submit} className="row">

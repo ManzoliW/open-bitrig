@@ -11,7 +11,7 @@ const exe = process.platform === "win32" ? "rigd.exe" : "rigd";
 
 export type Rigd = { base: string; token: string; home: string; stop: () => Promise<void> };
 
-function freePort(): Promise<number> {
+export function freePort(): Promise<number> {
   return new Promise((done, fail) => {
     const server = createServer();
     server.listen(0, "127.0.0.1", () => {
@@ -23,7 +23,8 @@ function freePort(): Promise<number> {
   });
 }
 
-export async function startRigd(): Promise<Rigd> {
+/** `extra` is added to the end of its config.toml. */
+export async function startRigd(extra = ""): Promise<Rigd> {
   // RIGD_BIN points at a rigd built elsewhere (for example the main
   // checkout's, from a git worktree that has not built its own).
   const binary = process.env.RIGD_BIN || join(root, "target", "debug", exe);
@@ -38,7 +39,7 @@ export async function startRigd(): Promise<Rigd> {
   // TOML basic strings take backslashes as escapes; literal strings do not.
   writeFileSync(
     join(home, "config.toml"),
-    `[daemon]\nbind = "127.0.0.1"\nport = ${port}\nui_dir = '${ui}'\n[node]\nbind = "127.0.0.1"\ndiscovery = false\n`,
+    `[daemon]\nbind = "127.0.0.1"\nport = ${port}\nui_dir = '${ui}'\n[node]\nbind = "127.0.0.1"\ndiscovery = false\nport = ${await freePort()}\n${extra}`,
   );
   const child: ChildProcess = spawn(binary, ["--config", join(home, "config.toml")], {
     env: { ...process.env, RIG_HOME: home, RUST_LOG: "info" },

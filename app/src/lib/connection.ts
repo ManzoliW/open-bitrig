@@ -27,8 +27,7 @@ export async function findConnection(onStarting?: () => void): Promise<Connectio
     await invoke("start_rigd");
     return invoke<ShellConnection>("connection");
   }
-  const scheme = location.protocol === "https:" ? "wss" : "ws";
-  const url = `${scheme}://${location.host}/rpc`;
+  const url = rpcUrl();
   const fragment = new URLSearchParams(location.hash.slice(1));
   const fromUrl = fragment.get("token");
   if (fromUrl) {
@@ -36,6 +35,12 @@ export async function findConnection(onStarting?: () => void): Promise<Connectio
     history.replaceState(null, "", location.pathname + location.search);
   }
   return { url, token: fromUrl ?? localStorage.getItem(TOKEN_KEY) };
+}
+
+/** rigd's socket, for a page rigd served. */
+export function rpcUrl(): string {
+  const scheme = location.protocol === "https:" ? "wss" : "ws";
+  return `${scheme}://${location.host}/rpc`;
 }
 
 export function saveToken(token: string) {

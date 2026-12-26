@@ -24,7 +24,7 @@ import { Home } from "../features/home/Home";
 import { SetupGate, useMacSetup } from "../features/onboarding/SetupGate";
 import { ProjectDialog } from "../features/projects/ProjectDialog";
 import { addProject } from "../features/sidebar/folders";
-import { NewAgentDialog } from "./lazy";
+import { NewAgentDialog, OrgDialog } from "./lazy";
 import type { Project } from "../proto/Project";
 import { clearErrorNotifications, WorkspaceProvider, useWorkspace } from "./store";
 import { Tabs } from "./Tabs";
@@ -259,6 +259,7 @@ function Layout() {
         </motion.div>
       </div>
       {ws.active && <StatusBar />}
+      {ws.orgOpen && <Suspense fallback={null}><OrgDialog /></Suspense>}
       <Toaster />
       {dialog && <ProjectDialog mode={dialog} onClose={() => setDialog(null)} onCreated={async path => { const project = await ws.openProject(path); if (!project) throw new Error(`Project created at ${path}, but could not be opened. Use Project → Open Project to retry.`); openChat(project, pendingDraft, pendingModel, pendingEffort, pendingPlan); }} />}
       {claudeSource && <Suspense fallback={null}><NewAgentDialog repo={claudeSource.repo} initialCheckout={claudeSource.checkout} initialProvider="claude" initialClaudeModel={claudeSource.model} initialPrompt={claudeSource.draft} onClose={() => setClaudeSource(null)} /></Suspense>}
