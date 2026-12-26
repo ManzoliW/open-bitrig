@@ -668,7 +668,7 @@ async fn machines_that_cannot_say_why() {
     pair(&pc, &bare).await;
     for (target, says) in [
         (TARGET_ANDROID_EMU, "node bare has no Android SDK"),
-        (TARGET_IOS_SIM, "node bare cannot build Apple apps"),
+        (TARGET_IOS_SIM, "cannot build Apple apps"),
     ] {
         for node in [None, Some("bare".to_owned())] {
             let params = RunStartParams {

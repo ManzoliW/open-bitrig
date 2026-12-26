@@ -229,12 +229,18 @@ async fn cancel_stops_a_build() {
 async fn a_node_without_xcode_says_so() {
     let (_mac, _pc_server, pc) = paired(None).await;
     let repo = app_repo();
-    // At once, before anything is synced.
-    let error = pc
-        .call::<BuildStart>(start_params(repo.path()))
-        .await
-        .unwrap_err();
-    assert!(error.to_string().contains("not a Mac"), "{error}");
+    let says = "not a Mac";
+    match pc.call::<BuildStart>(start_params(repo.path())).await {
+        // At once, before anything is synced.
+        Err(error) => assert!(error.to_string().contains(says), "{error}"),
+        // A Mac that names no targets may have an old rigd, so it is asked.
+        Ok(job) => {
+            assert_eq!(std::env::consts::OS, "macos");
+            let job = common::job_until(&pc, &job.id, |j| j.info.status.is_finished()).await;
+            assert_eq!(job.info.status, JobStatus::Failed);
+            assert!(job.log.contains(says), "{}", job.log);
+        }
+    }
 }
 
 #[tokio::test]
