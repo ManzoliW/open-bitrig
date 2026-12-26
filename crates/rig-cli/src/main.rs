@@ -15,6 +15,7 @@ mod audit;
 mod build;
 mod new;
 mod node;
+mod org;
 mod project;
 mod run;
 mod screen;
@@ -42,6 +43,22 @@ enum Command {
     /// Manage Mac build nodes.
     #[command(subcommand)]
     Node(NodeCommand),
+    /// Create or show the organization of a hub.
+    #[command(subcommand)]
+    Org(org::OrgCommand),
+    /// Print a code that lets someone into the organization (admins).
+    #[command(args_conflicts_with_subcommands = true)]
+    Invite(org::InviteArgs),
+    /// Add this machine to the organization that an invite code names.
+    Join(org::JoinArgs),
+    /// Take this machine out of its organization.
+    Leave,
+    /// Manage the organization's members.
+    #[command(subcommand)]
+    Member(org::MemberCommand),
+    /// Manage the organization's machines, and who may use this one.
+    #[command(subcommand)]
+    Machine(org::MachineCommand),
     /// Open and inspect projects.
     #[command(subcommand)]
     Project(ProjectCommand),
@@ -239,7 +256,7 @@ enum NodeCommand {
         /// Host name, IP address, or a name from `rig node list`.
         host: String,
         /// One-time pairing code.
-        code: String,
+        code: org::Secret,
         /// Port of the Mac's node listener [default: 7421].
         #[arg(long)]
         port: Option<u16>,
@@ -586,11 +603,30 @@ async fn main() -> anyhow::Result<()> {
             let result = match cli.command {
                 Command::Pair => node::pair(&client).await,
                 Command::Node(NodeCommand::Add { host, code, port }) => {
-                    node::add(&client, host, code, port).await
+                    node::add(&client, host, code.0, port).await
                 }
                 Command::Node(NodeCommand::List) => node::list(&client).await,
                 Command::Node(NodeCommand::Remove { node }) => node::remove(&client, node).await,
                 Command::Sync { path, node } => node::sync(&client, &path, node).await,
+                _ => unreachable!("matched above"),
+            };
+            client.close().await;
+            result
+        }
+        Command::Org(_)
+        | Command::Invite(_)
+        | Command::Join(_)
+        | Command::Leave
+        | Command::Member(_)
+        | Command::Machine(_) => {
+            let client = connect_local(&config).await?;
+            let result = match cli.command {
+                Command::Org(command) => org::org(&client, command).await,
+                Command::Invite(args) => org::invite(&client, args).await,
+                Command::Join(args) => org::join(&client, args).await,
+                Command::Leave => org::leave(&client).await,
+                Command::Member(command) => org::member(&client, command).await,
+                Command::Machine(command) => org::machine(&client, command).await,
                 _ => unreachable!("matched above"),
             };
             client.close().await;
@@ -765,6 +801,24 @@ mod tests {
             &["rig", "pair"],
             &["rig", "node", "add", "mac.local", "123456"],
             &["rig", "node", "list"],
+            &["rig", "org", "create", "Acme", "--owner", "Olga"],
+            &["rig", "org", "show"],
+            &["rig", "org", "audit"],
+            &["rig", "invite"],
+            &["rig", "invite", "--role", "admin", "--expires", "7d"],
+            &["rig", "invite", "--device"],
+            &["rig", "invite", "list"],
+            &["rig", "invite", "revoke", "i-1"],
+            &["rig", "join", "rig1.abc", "--name", "Ana"],
+            &["rig", "join", "-"],
+            &["rig", "leave"],
+            &["rig", "member", "list"],
+            &["rig", "member", "remove", "Ana"],
+            &["rig", "member", "role", "Ana", "admin"],
+            &["rig", "machine", "list"],
+            &["rig", "machine", "remove", "mac"],
+            &["rig", "machine", "share", "ask"],
+            &["rig", "machine", "allow", "Ana", "--revoke"],
             &["rig", "node", "remove", "mac"],
             &["rig", "project", "open", "examples/HelloRig"],
             &["rig", "project", "list"],

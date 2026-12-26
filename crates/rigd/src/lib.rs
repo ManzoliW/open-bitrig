@@ -388,7 +388,7 @@ enum Origin {
 /// The server's side of a socket.
 fn accepted(socket: WebSocket) -> Duplex {
     let (sink, stream) = socket.split();
-    let sink = sink.sink_map_err(|_| Gone).with(|wire: Wire| {
+    let sink = sink.with(|wire: Wire| {
         std::future::ready(Ok::<_, Gone>(match wire {
             Wire::Text(text) => WsMessage::Text(text.into()),
             Wire::Binary(bytes) => WsMessage::Binary(bytes.into()),

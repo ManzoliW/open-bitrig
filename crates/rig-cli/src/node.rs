@@ -81,6 +81,15 @@ fn format_list(nodes: &NodeListResult) -> String {
     } else {
         out.push_str("Paired:\n");
         for node in &nodes.paired {
+            if let Some(machine) = &node.machine {
+                out.push_str(&format!(
+                    "  {}  {}'s, through the hub  {}\n",
+                    node.entry.name,
+                    machine.owner.name,
+                    link_text(&node.link)
+                ));
+                continue;
+            }
             out.push_str(&format!(
                 "  {}  {}:{}  {}\n",
                 name_text(node),

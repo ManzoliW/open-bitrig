@@ -31,9 +31,17 @@ pub enum Wire {
 }
 
 /// The socket is gone; there is nothing more to say about it.
-#[derive(Debug, Clone, Copy, thiserror::Error)]
-#[error("the connection is closed")]
+///
+/// Any library's error turns into it, which is why it is not an error type
+/// itself. (`sink_map_err` would not do: it panics on a second error.)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Gone;
+
+impl<E: std::error::Error> From<E> for Gone {
+    fn from(_: E) -> Self {
+        Self
+    }
+}
 
 pub type WireSink = Pin<Box<dyn Sink<Wire, Error = Gone> + Send>>;
 pub type WireStream = Pin<Box<dyn Stream<Item = Wire> + Send>>;
@@ -51,9 +59,7 @@ impl Duplex {
         S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     {
         let (sink, stream) = socket.split();
-        let sink = sink
-            .sink_map_err(|_| Gone)
-            .with(|wire: Wire| std::future::ready(Ok::<_, Gone>(to_ws(wire))));
+        let sink = sink.with(|wire: Wire| std::future::ready(Ok::<_, Gone>(to_ws(wire))));
         let stream = stream
             .take_while(|message| std::future::ready(message.is_ok()))
             .filter_map(|message| std::future::ready(message.ok().and_then(from_ws)));
@@ -120,4 +126,22 @@ fn from_ws(message: WsMessage) -> Option<Wire> {
         }
         WsMessage::Frame(_) => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio_tungstenite::tungstenite::protocol::Role;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn sending_on_a_dead_socket_fails_every_time() {
+        let (near, far) = tokio::io::duplex(64);
+        let socket = WebSocketStream::from_raw_socket(near, Role::Client, None).await;
+        let mut socket = Duplex::dialled(socket);
+        drop(far);
+        for _ in 0..3 {
+            assert_eq!(socket.send_text("hello".into()).await, Err(Gone));
+        }
+    }
 }
