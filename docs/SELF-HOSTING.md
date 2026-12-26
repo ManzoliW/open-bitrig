@@ -189,6 +189,8 @@ docker compose up -d
   keys. It is as secret as the hub itself: whoever has it can pose as the hub.
 - **Not in it:** the projects' files, agents' worktrees, and agents' own
   logins. Push your work to a git server.
+- **Restoring brings back members and invites that you removed since** the
+  backup. Check `sudo rig hub exec member list` and remove them again.
 - Copy it off the server. Every night, for example, with
   `/etc/cron.d/rig-hub` (it also deletes backups older than 14 days):
 
