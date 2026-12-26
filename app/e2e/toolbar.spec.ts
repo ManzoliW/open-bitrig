@@ -82,10 +82,12 @@ test("the toolbar picks, remembers and starts", async ({ page }) => {
   // Nothing runs, so there is nothing to stop.
   await expect(toolbar(page).getByRole("button", { name: "Stop" })).toBeDisabled();
 
-  // Build reaches rigd, which has no Mac paired here.
-  const notice = page.locator("[data-sonner-toast]").filter({ hasText: "no node is paired" });
+  // Build reaches rigd, which has no Mac paired here. On a Mac with Xcode it
+  // would build itself, but there is no such folder.
+  const answer = /build\.start: .*(no node is paired|is not a folder)/;
+  const notice = page.locator("[data-sonner-toast]").filter({ hasText: answer });
   const dismissNotice = async () => {
-    await expect(notice.getByRole("alert")).toContainText("no node is paired");
+    await expect(notice.getByRole("alert")).toContainText(answer);
     await notice.hover();
     await notice.locator("[data-close-button]").click();
     await expect(notice.getByRole("alert")).toHaveCount(0);
