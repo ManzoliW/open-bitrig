@@ -6,6 +6,12 @@ export type PairClaimParams = {
  */
 secret: string, 
 /**
- * Name of the machine pairing, such as the PC's host name.
+ * Name of the machine pairing, such as the PC's host name. The node
+ * adds a number when another machine paired under it.
  */
-name: string, };
+name: string, 
+/**
+ * The token this machine got when it last paired with this very node
+ * (same certificate), which the new one takes the place of.
+ */
+replaces?: string, };

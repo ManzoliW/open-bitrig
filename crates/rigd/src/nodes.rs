@@ -351,10 +351,17 @@ impl Nodes {
             .seen()
             .ok_or_else(|| RpcError::internal("the certificate was not recorded"))?;
 
+        // Pairing again with the same node: it keeps its name here, and this
+        // machine keeps its name there.
+        let known = lock(&self.nodes)
+            .values()
+            .find(|l| l.stored.fingerprint == fingerprint)
+            .map(|l| l.stored.clone());
         let claimed = client
             .call::<PairClaim>(PairClaimParams {
                 secret: code.secret,
                 name: self.my_name.clone(),
+                replaces: known.as_ref().map(|k| k.token.clone()),
             })
             .await
             .map_err(|e| match e {
@@ -368,13 +375,23 @@ impl Nodes {
             })?;
         client.close().await;
 
-        // A machine of the organization may be in use under this name.
-        let mut name = claimed.name.clone();
-        let mut n = 2;
-        while lock(&self.machines).contains_key(&name) {
-            name = format!("{}-{n}", claimed.name);
-            n += 1;
-        }
+        // Another node, or a machine of the organization, may be in use
+        // under this name.
+        let taken = |name: &str| {
+            lock(&self.nodes).contains_key(name) || lock(&self.machines).contains_key(name)
+        };
+        let name = known.map_or_else(
+            || {
+                let mut name = claimed.name.clone();
+                let mut n = 2;
+                while taken(&name) {
+                    name = format!("{}-{n}", claimed.name);
+                    n += 1;
+                }
+                name
+            },
+            |known| known.name,
+        );
         let stored = StoredNode {
             name,
             host,

@@ -103,6 +103,18 @@ impl TokenStore {
         });
     }
 
+    /// `wanted`, or with a number after it when another token has that name.
+    pub fn free_name(&self, wanted: &str) -> String {
+        let taken = |name: &str| self.tokens.iter().any(|t| t.name == name);
+        let mut name = wanted.to_owned();
+        let mut n = 2;
+        while taken(&name) {
+            name = format!("{wanted}-{n}");
+            n += 1;
+        }
+        name
+    }
+
     /// Returns the name of the matching token, if `token` is accepted.
     ///
     /// Comparing hashes means the time taken does not reveal how much of a

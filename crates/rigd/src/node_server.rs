@@ -273,9 +273,9 @@ pub fn claim(
     drop(slot);
 
     let token = generate_token().map_err(|e| RpcError::internal(e.to_string()))?;
-    let peer = format!("{PEER_PREFIX}{}", rig_core::sync::peer_folder(&params.name));
-    state
-        .add_token(&peer, &token)
+    let wanted = format!("{PEER_PREFIX}{}", rig_core::sync::peer_folder(&params.name));
+    let peer = state
+        .add_peer(&wanted, &token, params.replaces.as_deref())
         .map_err(|e| RpcError::failed(e.to_string()))?;
     tracing::info!(peer, "paired with a new machine");
     Ok((

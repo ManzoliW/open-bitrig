@@ -183,6 +183,7 @@ async fn wrong_secrets_spend_the_code() {
                 .call::<PairClaim>(PairClaimParams {
                     secret,
                     name: "intruder".into(),
+                    replaces: None,
                 })
                 .await
         }
@@ -227,4 +228,58 @@ async fn the_node_listener_serves_only_paired_machines_and_node_methods() {
     assert!(matches!(err, ClientError::Rpc(e) if e.code == code::METHOD_NOT_FOUND));
     let err = client.call::<PairStart>(()).await.unwrap_err();
     assert!(matches!(err, ClientError::Rpc(e) if e.code == code::METHOD_NOT_FOUND));
+}
+
+/// The names of the tokens a node accepts from paired machines.
+fn peers(node: &Server) -> Vec<String> {
+    let store = rig_core::auth::TokenStore::load(node.home.path()).unwrap();
+    let names = store.tokens.into_iter().map(|t| t.name);
+    names.filter(|name| name != "local").collect()
+}
+
+#[tokio::test]
+async fn a_second_machine_of_the_same_name_does_not_replace_the_first() {
+    let (mac_server, first, second) = (mac().await, pc().await, pc().await);
+    let mac = local(&mac_server).await;
+    let (first, second) = (local(&first).await, local(&second).await);
+    let repo = test_repo();
+    for pc in [&first, &second] {
+        let code = pair_code(&mac).await;
+        pc.call::<NodeAdd>(add_params(&code, &code.code))
+            .await
+            .unwrap();
+        wait_connected(pc).await;
+        sync(pc, repo.path()).await;
+    }
+    assert_eq!(peers(&mac_server), ["node:pc", "node:pc-2"]);
+    assert!(mac_server.home.path().join("sync").join("pc-2").is_dir());
+
+    // The first is still let in, on a new connection too, and pairing it
+    // again gives it a new token under its old name.
+    let code = pair_code(&mac).await;
+    first
+        .call::<NodeAdd>(add_params(&code, &code.code))
+        .await
+        .unwrap();
+    wait_connected(&first).await;
+    let mut names = peers(&mac_server);
+    names.sort_unstable();
+    assert_eq!(names, ["node:pc", "node:pc-2"]);
+    assert_eq!(first.call::<NodeList>(()).await.unwrap().paired.len(), 1);
+    let again = sync(&first, repo.path()).await;
+    assert!(again.sent.is_empty(), "its copy is still there: {again:?}");
+}
+
+#[tokio::test]
+async fn two_nodes_of_the_same_name_are_both_kept() {
+    let (one, two, pc_server) = (mac().await, mac().await, pc().await);
+    let pc = local(&pc_server).await;
+    let mut names = Vec::new();
+    for node in [&one, &two, &one] {
+        let code = pair_code(&local(node).await).await;
+        let added = pc.call::<NodeAdd>(add_params(&code, &code.code));
+        names.push(added.await.unwrap().name);
+    }
+    assert_eq!(names, ["mac", "mac-2", "mac"]);
+    assert_eq!(pc.call::<NodeList>(()).await.unwrap().paired.len(), 2);
 }

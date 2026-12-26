@@ -33,14 +33,20 @@ with the MSVC compiler and prebuilt NASM objects, with no CMake.
    to go on unless the certificate's fingerprint starts with the code's
    second half. A machine in the middle would need a key whose fingerprint
    matches 40 chosen bits within 10 minutes, which is not practical.
-4. The PC sends `pair.claim { secret, name }` as its first message. The Mac
-   checks the secret in constant time, stores a new token's hash under
+4. The PC sends `pair.claim { secret, name, replaces? }` as its first message.
+   The Mac checks the secret in constant time, stores a new token's hash under
    `node:<pc name>`, and returns the token, its own name and its full
    fingerprint.
 5. The PC stores `{ name, host, port, fingerprint, token }` in
    `~/.rig/nodes.toml` (readable only by the user), and keeps a link to the
    node: TLS pinned to the full fingerprint, then `auth { token }`. It
    reconnects with backoff when the link drops.
+
+A second PC of the same name becomes `node:<pc name>-2`, with a token and
+synced copies of its own; before, it silently took the first one's place. A PC
+that pairs again with the same node (same certificate) sends its old token in
+`replaces` and keeps its name. The PC likewise numbers a second node of the
+same name. Existing pairings are not touched.
 
 `rig node list` shows paired nodes with their link state, and nodes found
 on the LAN. `rig node remove` forgets one; the node keeps the token until

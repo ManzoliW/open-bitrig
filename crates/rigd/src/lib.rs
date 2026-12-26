@@ -291,11 +291,25 @@ impl ServerState {
         self.tokens.read().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// Accepts `token` under `name` from now on, and saves the token store.
-    fn add_token(&self, name: &str, token: &str) -> Result<(), AuthError> {
+    /// Accepts `token` from a machine that paired as `wanted`; returns the
+    /// name it goes by here. Another machine of that name keeps its own
+    /// token and copies, so this one gets a name of its own, unless it shows
+    /// with `replaces` that it is the same machine pairing again.
+    fn add_peer(
+        &self,
+        wanted: &str,
+        token: &str,
+        replaces: Option<&str>,
+    ) -> Result<String, AuthError> {
         let mut tokens = self.tokens.write().unwrap_or_else(|p| p.into_inner());
-        tokens.set(name, token);
-        tokens.save(&self.home)
+        let known = replaces
+            .and_then(|old| tokens.verify(old))
+            .filter(|name| name.starts_with(node_server::PEER_PREFIX))
+            .map(str::to_owned);
+        let name = known.unwrap_or_else(|| tokens.free_name(wanted));
+        tokens.set(&name, token);
+        tokens.save(&self.home)?;
+        Ok(name)
     }
 
     /// This machine's name, as nodes and the LAN see it.

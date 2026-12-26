@@ -998,6 +998,11 @@ pub struct PairClaimParams {
     /// Name of the machine pairing, such as the PC's host name. The node
     /// adds a number when another machine paired under it.
     pub name: String,
+    /// The token this machine got when it last paired with this very node
+    /// (same certificate), which the new one takes the place of.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub replaces: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
